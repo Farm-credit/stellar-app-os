@@ -10,7 +10,7 @@
  * comparison once the hex strings are parsed to bigint.
  */
 
-import { hexToBits, PHASH_HEX_LENGTH, type PHashBits, type PHashHex } from './phash';
+import { hexToBits, PHASH_HEX_LENGTH, type PHashBits, type PHashHex } from './dct-core';
 
 /** 64-bit unsigned mask. */
 const MASK_64 = (BigInt(1) << BigInt(64)) - BigInt(1);
