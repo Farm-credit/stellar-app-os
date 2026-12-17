@@ -218,6 +218,20 @@ export default function PlanterGuidePage() {
           </div>
         </section>
 
+        {/* Planting handbook (issue #1920) */}
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-6 text-center">
+          <h3 className="text-lg font-semibold text-foreground">Planting a new species?</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Identify each species and follow its soil preparation, watering and pruning tips.
+          </p>
+          <Link
+            href="/planter/handbook"
+            className="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600/90"
+          >
+            Open Planting Handbook &rarr;
+          </Link>
+        </div>
+
         {/* Link to Full Documentation */}
         <div className="rounded-xl border border-stellar-blue/30 bg-stellar-blue/5 p-6 text-center">
           <h3 className="text-lg font-semibold text-foreground">Need full documentation?</h3>
