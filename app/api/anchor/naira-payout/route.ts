@@ -22,6 +22,8 @@ import {
 import type { OffRampCurrency, Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
 import { buildTrackerFromAnchorStatus } from '@/lib/stellar/offramp-tracker';
 import { FUNDABLE_HOME_DOMAIN } from '@/lib/config/fundable';
+import { PlanterBlacklistedError } from '@/lib/planter-blacklist/errors';
+import { assertAddressAllowedForEscrow } from '@/lib/planter-blacklist/service';
 import Stripe from 'stripe';
 
 interface NairaPayoutRequestBody {
@@ -98,6 +100,10 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    // ── Blacklist guard (Issue #2022) ────────────────────────────────────────
+    // Blacklisted addresses are blocked from new escrow disbursements/payouts.
+    await assertAddressAllowedForEscrow(farmerPublicKey);
 
     console.log(
       '[AUDIT] naira_payout initiated',
@@ -233,6 +239,17 @@ export async function POST(request: Request) {
       tracker: buildTrackerFromAnchorStatus(result.status, { currency }),
     });
   } catch (error) {
+    if (error instanceof PlanterBlacklistedError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          reasonCode: error.reasonCode,
+          blacklisted: true,
+        },
+        { status: 403 }
+      );
+    }
     console.error('[naira-payout] error:', error);
     console.log(
       '[AUDIT] naira_payout failed',
