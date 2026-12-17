@@ -38,6 +38,12 @@ const adminNavItems: AdminNavItem[] = [
     description:
       'Match sponsor tree planting region preferences to available planting zones and notify sponsors.',
   },
+  {
+    href: '/admin/blacklist-appeals',
+    label: 'Blacklist Appeals',
+    description:
+      'Review planter blacklist appeals and reinstate or uphold flags with on-chain transaction proof.',
+  },
 ];
 
 export default async function AdminLayout({ children }: AdminLayoutProps) {
