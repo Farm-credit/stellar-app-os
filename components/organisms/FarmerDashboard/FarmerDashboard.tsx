@@ -9,6 +9,7 @@ import { Badge } from '@/components/atoms/Badge';
 import { Text } from '@/components/atoms/Text';
 import { Skeleton } from '@/components/atoms/Skeleton';
 import { Button } from '@/components/atoms/Button';
+import { StreakBonusPanel } from '@/components/organisms/StreakBonusPanel/StreakBonusPanel';
 import {
   Coins,
   Clock,
@@ -245,6 +246,9 @@ export function FarmerDashboard({ farmerId }: { farmerId?: string }) {
           </>
         )}
       </div>
+
+      {/* ── Streak bonus & reward pool ── */}
+      <StreakBonusPanel farmerAddress={walletAddress} />
 
       {/* ── Cash out to local currency ── */}
       <Card className="border-none shadow-sm rounded-3xl">
