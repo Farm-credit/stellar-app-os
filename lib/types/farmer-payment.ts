@@ -21,6 +21,7 @@ export type {
   PayoutQuote,
   InitiatePayoutRequest,
   FarmerPayoutRecord,
+  PayoutStatusHistoryEntry,
 } from '@/lib/farmers/paymentProcessing';
 
 export {
@@ -31,4 +32,16 @@ export {
   processFarmerPayout,
   getFarmerPayoutById,
   listFarmerPayouts,
+  getFarmerPayoutTracker,
+  updateFarmerPayoutStatus,
+  retryFarmerPayout,
+  escalateFarmerPayout,
+  getPayoutSupportActions,
 } from '@/lib/farmers/paymentProcessing';
+
+export type {
+  OffRampTracker,
+  OffRampTrackerStatus,
+  OffRampStep,
+  OffRampAction,
+} from '@/lib/stellar/offramp-tracker';
