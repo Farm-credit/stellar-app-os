@@ -10,7 +10,7 @@
  */
 
 import { sendDeforestationAlertEmail } from '@/lib/email/sendgrid';
-import { affectedAreaPolygonFor } from './geometry';
+import { affectedAreaPolygonFor, closeRing, ringIntersectsArea } from './geometry';
 import { resolveAlertRecipients } from './recipients';
 import { isGfwConfigured } from './providers/gfw-client';
 import { getDeforestationProvider, getFallbackProvider } from './provider';
@@ -21,6 +21,7 @@ import {
   upsertAlert,
   resetDeforestationStore,
 } from './store';
+import type { ProjectBufferZone } from '@/lib/types/adminProject';
 import type {
   DeforestationAlert,
   DeforestationProvider,
@@ -176,6 +177,15 @@ export async function ensureDeforestationAlertsSeeded(): Promise<void> {
 /** Stored alerts for one project, newest detection first. */
 export function getProjectAlerts(projectId: string): DeforestationAlert[] {
   return listAlerts({ projectId });
+}
+
+/** True when an alert's affected area overlaps the project's buffer polygon. */
+export function isAlertInsideBufferZone(
+  alert: DeforestationAlert,
+  bufferZone: ProjectBufferZone
+): boolean {
+  if (bufferZone.polygonCoordinates.length < 3) return false;
+  return ringIntersectsArea(alert.affectedAreaPolygon, closeRing(bufferZone.polygonCoordinates));
 }
 
 /** All stored alerts, newest detection first. */
