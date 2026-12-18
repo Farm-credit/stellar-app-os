@@ -77,12 +77,14 @@ export async function deliver(
   url: string,
   secret: string,
   envelope: WebhookEnvelope,
-  timeoutMs: number = getDispatchConfig().timeoutMs
+  timeoutMs: number = getDispatchConfig().timeoutMs,
+  idempotencyKey?: string
 ): Promise<AttemptResult> {
   const rawBody = JSON.stringify(envelope);
   const headers = {
     'Content-Type': 'application/json',
     'User-Agent': 'Harvesta-Webhooks/1',
+    'Idempotency-Key': idempotencyKey ?? envelope.id,
     ...buildSignatureHeaders(rawBody, secret, envelope.id),
   };
 
@@ -134,11 +136,18 @@ export async function deliver(
 export async function attemptDelivery(
   pool: Pool,
   delivery: WebhookDeliveryRow,
-  subscription: WebhookSubscriptionRow
+  subscription: WebhookSubscriptionRow,
+  idempotencyKey?: string
 ): Promise<WebhookDeliveryRow> {
   const config = getDispatchConfig();
   const envelope = buildEnvelope(delivery);
-  const result = await deliver(subscription.url, subscription.secret, envelope, config.timeoutMs);
+  const result = await deliver(
+    subscription.url,
+    subscription.secret,
+    envelope,
+    config.timeoutMs,
+    idempotencyKey
+  );
 
   const attemptCount = delivery.attempt_count + 1;
 
@@ -213,6 +222,13 @@ export function isRetryable(delivery: WebhookDeliveryRow): boolean {
   return delivery.status !== 'success' && delivery.attempt_count < delivery.max_attempts;
 }
 
+export interface RetryDeliveryOptions {
+  /** Optional idempotency key forwarded as the Idempotency-Key header. */
+  idempotencyKey?: string;
+  /** Allow manual retry even when automatic max_attempts has been reached. */
+  force?: boolean;
+}
+
 /**
  * Manually retry a single delivery (e.g. from the admin viewer). Returns the
  * updated row, or null if the delivery / subscription no longer exists or the
@@ -220,17 +236,22 @@ export function isRetryable(delivery: WebhookDeliveryRow): boolean {
  */
 export async function retryDelivery(
   pool: Pool,
-  deliveryId: number
+  deliveryId: number,
+  options: RetryDeliveryOptions = {}
 ): Promise<WebhookDeliveryRow | null> {
   const delivery = await getDeliveryById(pool, deliveryId);
-  if (!delivery || !isRetryable(delivery)) {
+  if (!delivery) {
+    return null;
+  }
+  const canRetry = options.force ? delivery.status !== 'success' : isRetryable(delivery);
+  if (!canRetry) {
     return null;
   }
   const subscription = await getSubscriptionById(pool, delivery.subscription_id);
   if (!subscription) {
     return null;
   }
-  return attemptDelivery(pool, delivery, subscription);
+  return attemptDelivery(pool, delivery, subscription, options.idempotencyKey);
 }
 
 /**
