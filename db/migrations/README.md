@@ -38,6 +38,7 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `029_create_planter_referral_rewards.sql` - Stores planter referral rewards (2 XLM per referred planter who completes their first job) (#1015)
 - `036_add_planter_payout_anchor_status.sql` - Adds SEP-24/SEP-31 anchor status tracking columns and idempotent callback indexes to `planter_payouts` (#2026)
 - `038_create_streak_bonus_rewards.sql` - Stores farmer streak bonus pool claims per reward epoch with idempotent unique constraint (#2024)
+- `038_create_verifier_pool.sql` - Creates `verifier_pool` table of registered auditors eligible for random assignment, with region affinity and load-balancing support (#1928)
 
 ## Running Migrations
 
