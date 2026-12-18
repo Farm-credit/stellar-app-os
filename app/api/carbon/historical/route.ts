@@ -1,11 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { historicalCarbonDataService } from '@/lib/services/historicalCarbonDataService';
-import type { HistoricalCarbonDataResponse } from '@/types/carbon';
+import {
+  getTimeframeRange,
+  historicalCarbonDataService,
+  VALID_TIMEFRAMES,
+  type ChartTimeframe,
+  type HistoricalCarbonDataResponse,
+  type HistoricalGranularity,
+} from '@/lib/services/historicalCarbonDataService';
 
 export const dynamic = 'force-dynamic';
 
-const VALID_GRANULARITIES = ['daily', 'weekly', 'monthly', 'quarterly', 'yearly'] as const;
-type Granularity = (typeof VALID_GRANULARITIES)[number];
+const VALID_GRANULARITIES: readonly HistoricalGranularity[] = [
+  'daily',
+  'weekly',
+  'monthly',
+  'quarterly',
+  'yearly',
+] as const;
 
 function isValidDate(value: string): boolean {
   if (!value) return false;
@@ -17,11 +28,32 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
     const { searchParams } = new URL(request.url);
 
-    const startDate = searchParams.get('startDate');
-    const endDate = searchParams.get('endDate');
-    const granularityParam = searchParams.get('granularity') ?? 'monthly';
+    const timeframeParam = searchParams.get('timeframe');
     const region = searchParams.get('region') ?? undefined;
     const projectType = searchParams.get('projectType') ?? undefined;
+
+    let startDate = searchParams.get('startDate');
+    let endDate = searchParams.get('endDate');
+    let granularityParam = searchParams.get('granularity') ?? 'monthly';
+    let timeframe: ChartTimeframe | undefined;
+
+    if (timeframeParam) {
+      if (!VALID_TIMEFRAMES.includes(timeframeParam as ChartTimeframe)) {
+        return NextResponse.json(
+          {
+            error: `Invalid timeframe parameter. Expected one of: ${VALID_TIMEFRAMES.join(', ')}.`,
+          },
+          { status: 400 },
+        );
+      }
+      timeframe = timeframeParam as ChartTimeframe;
+      const derived = getTimeframeRange(timeframe);
+      startDate = startDate ?? derived.startDate;
+      endDate = endDate ?? derived.endDate;
+      if (!searchParams.get('granularity')) {
+        granularityParam = derived.granularity;
+      }
+    }
 
     if (!startDate || !isValidDate(startDate)) {
       return NextResponse.json(
@@ -44,7 +76,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    if (!VALID_GRANULARITIES.includes(granularityParam as Granularity)) {
+    if (!VALID_GRANULARITIES.includes(granularityParam as HistoricalGranularity)) {
       return NextResponse.json(
         {
           error: `Invalid granularity parameter. Expected one of: ${VALID_GRANULARITIES.join(', ')}.`,
@@ -53,12 +85,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       );
     }
 
-    const granularity = granularityParam as Granularity;
+    const granularity = granularityParam as HistoricalGranularity;
 
     const data: HistoricalCarbonDataResponse = await historicalCarbonDataService.getHistoricalData({
       startDate,
       endDate,
       granularity,
+      timeframe,
       region,
       projectType,
     });
