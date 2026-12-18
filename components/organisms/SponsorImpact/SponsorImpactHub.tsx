@@ -13,6 +13,7 @@ import {
   Star,
   TreePine,
   Users,
+  Wallet,
 } from 'lucide-react';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -23,7 +24,7 @@ import {
   CardTitle,
 } from '@/components/molecules/Card';
 import { Button } from '@/components/atoms/Button';
-import { mockAllTimeSponsors } from '@/lib/api/mock/leaderboard';
+import { useWalletContext } from '@/contexts/WalletContext';
 import { ImpactReportsTab } from './ImpactReportsTab';
 
 const MapContainer = dynamic(() => import('react-leaflet').then((mod) => mod.MapContainer), {
@@ -394,17 +395,20 @@ function Portfolio() {
     </div>
   );
 }
-// TODO: replace with the authenticated sponsor once sponsor sessions exist.
-const DEFAULT_SPONSOR_ADDRESS = mockAllTimeSponsors[0]?.address ?? '';
-
 export function SponsorImpactHub({
   initialTab = 'overview',
-  sponsorAddress = DEFAULT_SPONSOR_ADDRESS,
+  sponsorAddress,
 }: {
   initialTab?: Tab;
   sponsorAddress?: string;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab);
+  const { wallet, connect, isLoading } = useWalletContext();
+
+  const resolvedSponsorAddress =
+    sponsorAddress?.trim() || (wallet?.isConnected && wallet.publicKey ? wallet.publicKey : '');
+  const isAuthenticated = Boolean(resolvedSponsorAddress);
+
   return (
     <div className="space-y-8">
       <div>
@@ -416,34 +420,64 @@ export function SponsorImpactHub({
           Track verified impact, earn rewards, and stay close to every tree you sponsor.
         </p>
       </div>
-      <div className="flex flex-wrap gap-2 border-b pb-2">
-        <Button
-          variant={tab === 'overview' ? 'default' : 'ghost'}
-          onClick={() => setTab('overview')}
-        >
-          Overview
-        </Button>
-        <Button
-          variant={tab === 'portfolio' ? 'default' : 'ghost'}
-          onClick={() => setTab('portfolio')}
-        >
-          Portfolio
-        </Button>
-        <Button variant={tab === 'rewards' ? 'default' : 'ghost'} onClick={() => setTab('rewards')}>
-          Rewards
-        </Button>
-        <Button variant={tab === 'reports' ? 'default' : 'ghost'} onClick={() => setTab('reports')}>
-          Impact Reports
-        </Button>
-      </div>
-      {tab === 'overview' ? (
-        <Overview />
-      ) : tab === 'portfolio' ? (
-        <Portfolio />
-      ) : tab === 'reports' ? (
-        <ImpactReportsTab sponsorAddress={sponsorAddress} />
+      {!isAuthenticated ? (
+        <Card className="border-dashed border-stellar-blue/30 bg-stellar-blue/5">
+          <CardContent className="flex flex-col items-center justify-center px-6 py-12 text-center">
+            <Wallet className="mb-4 h-12 w-12 text-stellar-blue" aria-hidden="true" />
+            <h2 className="text-xl font-bold">Connect your wallet to view sponsor impact</h2>
+            <p className="mt-2 max-w-md text-sm text-muted-foreground">
+              Sign in or connect your Stellar wallet to access your verified trees, portfolio
+              footprint, loyalty rewards, and annual impact reports.
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Button
+                stellar="primary"
+                disabled={isLoading}
+                onClick={() => void connect('freighter')}
+              >
+                {isLoading ? 'Connecting…' : 'Connect Wallet'}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
       ) : (
-        <Rewards />
+        <>
+          <div className="flex flex-wrap gap-2 border-b pb-2">
+            <Button
+              variant={tab === 'overview' ? 'default' : 'ghost'}
+              onClick={() => setTab('overview')}
+            >
+              Overview
+            </Button>
+            <Button
+              variant={tab === 'portfolio' ? 'default' : 'ghost'}
+              onClick={() => setTab('portfolio')}
+            >
+              Portfolio
+            </Button>
+            <Button
+              variant={tab === 'rewards' ? 'default' : 'ghost'}
+              onClick={() => setTab('rewards')}
+            >
+              Rewards
+            </Button>
+            <Button
+              variant={tab === 'reports' ? 'default' : 'ghost'}
+              onClick={() => setTab('reports')}
+            >
+              Impact Reports
+            </Button>
+          </div>
+          {tab === 'overview' ? (
+            <Overview />
+          ) : tab === 'portfolio' ? (
+            <Portfolio />
+          ) : tab === 'reports' ? (
+            <ImpactReportsTab sponsorAddress={resolvedSponsorAddress} />
+          ) : (
+            <Rewards />
+          )}
+        </>
       )}
     </div>
   );
