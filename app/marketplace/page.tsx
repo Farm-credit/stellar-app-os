@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useMemo, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MarketplaceGrid } from '@/components/organisms/MarketplaceGrid/MarketplaceGrid';
 import { MarketplaceNewsFeed } from '@/components/organisms/MarketplaceNewsFeed/MarketplaceNewsFeed';
@@ -15,6 +16,19 @@ import { CertificationFilter } from '@/components/marketplace/CertificationFilte
 import { credentialsForListing } from '@/lib/services/farmer-credentials';
 import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
+
+const MarketplaceChart = dynamic(
+  () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        className="h-[380px] w-full animate-pulse rounded-3xl border border-border bg-background/60 p-6"
+        aria-label="Loading market price chart"
+      />
+    ),
+  },
+);
 
 type ListingKind = 'fixed' | 'auction';
 type CertificationProvider = 'verra' | 'gold-standard';
@@ -311,6 +325,10 @@ function MarketplacePageContent() {
       </header>
 
       <MarketplaceNewsFeed />
+
+      <div className="my-8">
+        <MarketplaceChart />
+      </div>
 
       <div className="my-8">
         <VerifiedFieldMarketplace />
