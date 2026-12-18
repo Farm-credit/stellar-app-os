@@ -15,7 +15,8 @@
  * routes or the hooks.
  */
 
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
+import { getPool } from '@/lib/db/client';
+import type { ProjectType, VerificationStatus } from '@/lib/types/carbon';
 import type {
   AddMemberInput,
   AddPooledProjectInput,
@@ -387,10 +388,143 @@ function pooledForProject(cooperative: Cooperative, projectId: string): number {
     .reduce((sum, item) => sum + item.quantityTons, 0);
 }
 
-export function addPooledProject(
+export interface CooperativeMarketplaceProject {
+  id: string;
+  name: string;
+  type: ProjectType;
+  pricePerTon: number;
+  availableSupply: number;
+  isOutOfStock: boolean;
+  verificationStatus: VerificationStatus;
+}
+
+export interface CooperativeProjectQueryFilters {
+  from?: string;
+  to?: string;
+  region?: string;
+}
+
+interface CooperativeProjectDbRow {
+  project_id: string;
+  project_name: string | null;
+  project_type: string | null;
+  project_location: string | null;
+  price_per_ton: string | number | null;
+  available_supply: string | number | null;
+  verification_status: string | null;
+}
+
+function toFiniteNumber(value: string | number | null | undefined): number {
+  if (value === null || value === undefined) return 0;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Resolves a marketplace project and its available supply by aggregating
+ * PostgreSQL tables (`indexed_transactions`, `corporate_offset_purchases`,
+ * `retirement_receipts`, and `auctions`) via parameterized SQL.
+ */
+export async function loadMarketplaceProjectFromDb(
+  projectId: string,
+  filters: CooperativeProjectQueryFilters = {}
+): Promise<CooperativeMarketplaceProject | null> {
+  const normalizedId = projectId.trim();
+  if (!normalizedId) return null;
+
+  const pool = getPool();
+  const normalizedRegion = filters.region?.trim() || null;
+
+  const result = await pool.query<CooperativeProjectDbRow>(
+    `WITH purchase_stats AS (
+       SELECT project_id,
+              COALESCE(SUM(quantity_tco2e), 0) AS purchased_tons,
+              AVG(unit_price) AS avg_unit_price
+       FROM corporate_offset_purchases
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR purchase_date >= $2)
+         AND ($3::timestamptz IS NULL OR purchase_date <= $3)
+       GROUP BY project_id
+     ),
+     retirement_stats AS (
+       SELECT project_id,
+              MAX(project_name) AS project_name,
+              MAX(project_type) AS project_type,
+              MAX(project_location) AS project_location,
+              COALESCE(SUM(credit_amount), 0) AS retired_tons
+       FROM retirement_receipts
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+         AND ($4::text IS NULL OR project_location ILIKE '%' || $4 || '%')
+       GROUP BY project_id
+     ),
+     tx_stats AS (
+       SELECT $1::text AS project_id,
+              COALESCE(SUM(amount), 0) AS minted_tons
+       FROM indexed_transactions
+       WHERE tx_type = 'token_mint'
+         AND memo = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+     ),
+     auction_stats AS (
+       SELECT project_id,
+              MAX(project_type) AS project_type,
+              MAX(region) AS region,
+              COALESCE(SUM(quantity), 0) AS listed_tons,
+              AVG(reserve_price) AS avg_reserve_price
+       FROM auctions
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+         AND ($4::text IS NULL OR region ILIKE '%' || $4 || '%')
+       GROUP BY project_id
+     )
+     SELECT $1::text AS project_id,
+            COALESCE(r.project_name, $1::text) AS project_name,
+            COALESCE(r.project_type, a.project_type, 'Reforestation') AS project_type,
+            COALESCE(r.project_location, a.region) AS project_location,
+            COALESCE(p.avg_unit_price, a.avg_reserve_price, 0) AS price_per_ton,
+            GREATEST(
+              0,
+              COALESCE(t.minted_tons, 0) + COALESCE(a.listed_tons, 0)
+                - COALESCE(p.purchased_tons, 0) - COALESCE(r.retired_tons, 0)
+            ) AS available_supply,
+            CASE
+              WHEN r.project_id IS NOT NULL THEN 'Gold Standard'
+              ELSE 'Verra (VCS)'
+            END AS verification_status
+     FROM tx_stats t
+     LEFT JOIN purchase_stats p ON p.project_id = t.project_id
+     LEFT JOIN retirement_stats r ON r.project_id = t.project_id
+     LEFT JOIN auction_stats a ON a.project_id = t.project_id
+     WHERE p.project_id IS NOT NULL
+        OR r.project_id IS NOT NULL
+        OR a.project_id IS NOT NULL
+        OR t.minted_tons > 0`,
+    [normalizedId, filters.from ?? null, filters.to ?? null, normalizedRegion]
+  );
+
+  const row = result.rows[0];
+  if (!row) return null;
+
+  const availableSupply = round4(toFiniteNumber(row.available_supply));
+  return {
+    id: row.project_id,
+    name: row.project_name || row.project_id,
+    type: (row.project_type || 'Reforestation') as ProjectType,
+    pricePerTon: round2(toFiniteNumber(row.price_per_ton)),
+    availableSupply,
+    isOutOfStock: availableSupply <= 0,
+    verificationStatus: (row.verification_status || 'Verra (VCS)') as VerificationStatus,
+  };
+}
+
+export async function addPooledProject(
   cooperativeId: string,
   input: AddPooledProjectInput
-): PooledProject {
+): Promise<PooledProject> {
   const cooperative = requireCooperative(cooperativeId);
 
   const contributorId = (input.contributorId ?? '').trim();
@@ -402,7 +536,7 @@ export function addPooledProject(
     throw invalid('quantityTons must be greater than zero');
   }
 
-  const project = mockCarbonProjects.find((candidate) => candidate.id === input.projectId);
+  const project = await loadMarketplaceProjectFromDb(input.projectId);
   if (!project) throw invalid(`Project ${input.projectId} was not found in the marketplace`);
   if (project.isOutOfStock) throw invalid(`Project ${project.id} is out of stock`);
 
