@@ -46,6 +46,7 @@
     "fire-risk:daily": "tsx lib/workers/fire-risk.ts --once",
     "email:anniversaries:send": "tsx lib/workers/anniversary-reminders.ts --once",
     "email:annual-impact:send": "tsx lib/workers/annual-impact-summary.ts --once",
+    "email:forest-newsletter:send": "tsx lib/workers/forest-health-newsletter.ts --once",
     "test:load": "k6 run infra/load-tests/sponsor-load-test.js"
   },
   "dependencies": {

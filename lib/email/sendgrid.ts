@@ -312,6 +312,7 @@ export async function sendSponsorshipAnniversaryEmail(
 }
 
 export interface AnnualImpactSummaryEmailParams {
+export interface ForestHealthNewsletterEmailParams {
   to: string;
   subject: string;
   text: string;
@@ -327,6 +328,16 @@ export interface AnnualImpactSummaryEmailParams {
  */
 export async function sendAnnualImpactSummaryEmail(
   params: AnnualImpactSummaryEmailParams
+  /** Signed one-click unsubscribe link (RFC 8058), when configured. */
+  unsubscribeUrl?: string | null;
+}
+
+/**
+ * Monthly forest health newsletter — Issue #1703.
+ * Returns true when the provider accepted the message.
+ */
+export async function sendForestHealthNewsletterEmail(
+  params: ForestHealthNewsletterEmailParams
 ): Promise<boolean> {
   if (!isEmailConfigured()) return false;
   await sgMail.send({
@@ -335,6 +346,14 @@ export async function sendAnnualImpactSummaryEmail(
     subject: params.subject,
     text: params.text,
     html: params.html,
+    ...(params.unsubscribeUrl
+      ? {
+          headers: {
+            'List-Unsubscribe': `<${params.unsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }
+      : {}),
   });
   return true;
 }
