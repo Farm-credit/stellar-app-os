@@ -6,6 +6,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { query } = vi.hoisted(() => ({ query: vi.fn() }));
+
+vi.mock('@/lib/db/client', () => ({
+  getPool: () => ({ query }),
+}));
+
 import {
   COOPERATIVE_DISCOUNT_TIERS,
   CooperativeError,
@@ -21,6 +28,7 @@ import {
   getQuorumRequired,
   listBargainingRounds,
   listCooperatives,
+  loadMarketplaceProjectFromDb,
   removeMember,
   removePooledProject,
   resetCooperativeStore,
@@ -28,7 +36,65 @@ import {
   voteOnOffer,
 } from '@/lib/api/cooperatives';
 
-// Marketplace fixtures (see lib/api/mock/carbonProjects.ts)
+const DB_PROJECTS: Record<
+  string,
+  {
+    project_id: string;
+    project_name: string;
+    project_type: string;
+    project_location: string;
+    price_per_ton: string;
+    available_supply: string;
+    verification_status: string;
+  }
+> = {
+  'proj-001': {
+    project_id: 'proj-001',
+    project_name: 'Amazon Rainforest Reforestation',
+    project_type: 'Reforestation',
+    project_location: 'Brazil, Amazon Basin',
+    price_per_ton: '45.50',
+    available_supply: '1250.75',
+    verification_status: 'Gold Standard',
+  },
+  'proj-002': {
+    project_id: 'proj-002',
+    project_name: 'Wind Energy Farm - Texas',
+    project_type: 'Renewable Energy',
+    project_location: 'Texas, USA',
+    price_per_ton: '38.25',
+    available_supply: '850.30',
+    verification_status: 'Verra (VCS)',
+  },
+  'proj-003': {
+    project_id: 'proj-003',
+    project_name: 'Solar Power Initiative - India',
+    project_type: 'Renewable Energy',
+    project_location: 'Rural India',
+    price_per_ton: '42.00',
+    available_supply: '0',
+    verification_status: 'Climate Action Reserve',
+  },
+  'proj-004': {
+    project_id: 'proj-004',
+    project_name: 'Mangrove Restoration - Indonesia',
+    project_type: 'Mangrove Restoration',
+    project_location: 'Indonesia, Coastal Regions',
+    price_per_ton: '55.75',
+    available_supply: '2100.50',
+    verification_status: 'Plan Vivo',
+  },
+  'proj-005': {
+    project_id: 'proj-005',
+    project_name: 'Agroforestry Initiative - Kenya',
+    project_type: 'Agroforestry',
+    project_location: 'Kenya',
+    price_per_ton: '35.00',
+    available_supply: '450.20',
+    verification_status: 'Gold Standard',
+  },
+};
+
 const PROJ_REFOREST = 'proj-001'; // $45.50 / t, 1250.75 t available
 const PROJ_WIND = 'proj-002'; // $38.25 / t, 850.30 t available
 const PROJ_MANGROVE = 'proj-004'; // $55.75 / t, 2100.50 t available
@@ -56,6 +122,12 @@ function makeThreeMemberCoop() {
 
 beforeEach(() => {
   resetCooperativeStore();
+  query.mockReset();
+  query.mockImplementation((_sql: string, params: unknown[]) => {
+    const projectId = String(params?.[0] ?? '');
+    const row = DB_PROJECTS[projectId];
+    return Promise.resolve({ rows: row ? [row] : [] });
+  });
 });
 
 afterEach(() => {
@@ -142,10 +214,10 @@ describe('listCooperatives', () => {
     expect(listCooperatives({ memberId: 'nobody' })).toHaveLength(0);
   });
 
-  it('returns summaries sorted by name with pool metrics', () => {
+  it('returns summaries sorted by name with pool metrics', async () => {
     makeCoop({ name: 'Zeta Coop' });
     const alpha = makeCoop({ name: 'Alpha Coop', founderId: 'f2' });
-    addPooledProject(alpha.id, {
+    await addPooledProject(alpha.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'f2',
       quantityTons: 600,
@@ -206,9 +278,9 @@ describe('membership', () => {
     expect(() => removeMember(coop.id, 'farmer-founder')).toThrow(/founder cannot be removed/);
   });
 
-  it('refuses to remove a member with pooled contributions', () => {
+  it('refuses to remove a member with pooled contributions', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-2',
       quantityTons: 10,
@@ -225,9 +297,9 @@ describe('membership', () => {
 // ── Project pooling ───────────────────────────────────────────────────────────
 
 describe('pooled projects', () => {
-  it('pools a project and records the contributor tonnage', () => {
+  it('pools a project and records the contributor tonnage', async () => {
     const coop = makeThreeMemberCoop();
-    const pooled = addPooledProject(coop.id, {
+    const pooled = await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-2',
       quantityTons: 250,
@@ -246,66 +318,66 @@ describe('pooled projects', () => {
     expect(reloaded.members.find((m) => m.userId === 'farmer-2')?.contributedTons).toBe(250);
   });
 
-  it('rejects unknown projects', () => {
+  it('rejects unknown projects', async () => {
     const coop = makeThreeMemberCoop();
-    expect(() =>
+    await expect(
       addPooledProject(coop.id, { projectId: 'nope', contributorId: 'farmer-2', quantityTons: 5 })
-    ).toThrow(/was not found in the marketplace/);
+    ).rejects.toThrow(/was not found in the marketplace/);
   });
 
-  it('rejects out-of-stock projects', () => {
+  it('rejects out-of-stock projects', async () => {
     const coop = makeThreeMemberCoop();
-    expect(() =>
+    await expect(
       addPooledProject(coop.id, {
         projectId: PROJ_OUT_OF_STOCK,
         contributorId: 'farmer-2',
         quantityTons: 5,
       })
-    ).toThrow(/out of stock/);
+    ).rejects.toThrow(/out of stock/);
   });
 
-  it('only lets members contribute', () => {
+  it('only lets members contribute', async () => {
     const coop = makeThreeMemberCoop();
-    expect(() =>
+    await expect(
       addPooledProject(coop.id, {
         projectId: PROJ_REFOREST,
         contributorId: 'outsider',
         quantityTons: 5,
       })
-    ).toThrow(/Only cooperative members/);
+    ).rejects.toThrow(/Only cooperative members/);
   });
 
-  it('rejects non-positive quantities', () => {
+  it('rejects non-positive quantities', async () => {
     const coop = makeThreeMemberCoop();
     for (const quantityTons of [0, -5, Number.NaN]) {
-      expect(() =>
+      await expect(
         addPooledProject(coop.id, {
           projectId: PROJ_REFOREST,
           contributorId: 'farmer-2',
           quantityTons,
         })
-      ).toThrow(/greater than zero/);
+      ).rejects.toThrow(/greater than zero/);
     }
   });
 
-  it('caps contributions at the marketplace supply across members', () => {
+  it('caps contributions at the marketplace supply across members', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_KENYA,
       contributorId: 'farmer-2',
       quantityTons: 400,
     });
 
     // proj-005 only has 450.2 t available → 60 t more is fine, 61 is not.
-    expect(() =>
+    await expect(
       addPooledProject(coop.id, {
         projectId: PROJ_KENYA,
         contributorId: 'farmer-3',
         quantityTons: 61,
       })
-    ).toThrow(/remain available to pool/);
+    ).rejects.toThrow(/remain available to pool/);
 
-    const pooled = addPooledProject(coop.id, {
+    const pooled = await addPooledProject(coop.id, {
       projectId: PROJ_KENYA,
       contributorId: 'farmer-3',
       quantityTons: 50.2,
@@ -313,9 +385,9 @@ describe('pooled projects', () => {
     expect(pooled.quantityTons).toBe(50.2);
   });
 
-  it('restores contributor tonnage when a pooled project is withdrawn', () => {
+  it('restores contributor tonnage when a pooled project is withdrawn', async () => {
     const coop = makeThreeMemberCoop();
-    const pooled = addPooledProject(coop.id, {
+    const pooled = await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-2',
       quantityTons: 100,
@@ -326,10 +398,10 @@ describe('pooled projects', () => {
     expect(updated.members.find((m) => m.userId === 'farmer-2')?.contributedTons).toBe(0);
   });
 
-  it('lets the contributor, admins and the founder withdraw a contribution', () => {
+  it('lets the contributor, admins and the founder withdraw a contribution', async () => {
     const coop = makeThreeMemberCoop();
     addMember(coop.id, { userId: 'farmer-4', role: 'admin' });
-    const pooled = addPooledProject(coop.id, {
+    const pooled = await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-2',
       quantityTons: 10,
@@ -391,14 +463,14 @@ describe('computeCollectiveBargainingTerms', () => {
     });
   });
 
-  it('computes the weighted blended price and 6 % discount at exactly 1 000 t', () => {
+  it('computes the weighted blended price and 6 % discount at exactly 1 000 t', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 600,
     });
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_KENYA,
       contributorId: 'farmer-2',
       quantityTons: 400,
@@ -415,9 +487,9 @@ describe('computeCollectiveBargainingTerms', () => {
     expect(terms.missingTonsForNextTier).toBe(1_500);
   });
 
-  it('reports the 3 % tier at exactly 500 t', () => {
+  it('reports the 3 % tier at exactly 500 t', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 500,
@@ -430,9 +502,9 @@ describe('computeCollectiveBargainingTerms', () => {
     expect(terms.missingTonsForNextTier).toBe(500);
   });
 
-  it('evaluates what-if target quantities without changing the pool', () => {
+  it('evaluates what-if target quantities without changing the pool', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 500,
@@ -447,9 +519,9 @@ describe('computeCollectiveBargainingTerms', () => {
     expect(terms.missingTonsForNextTier).toBe(2_500);
   });
 
-  it('has no next tier at the top of the curve', () => {
+  it('has no next tier at the top of the curve', async () => {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 500,
@@ -471,14 +543,14 @@ describe('computeCollectiveBargainingTerms', () => {
 // ── Bargaining rounds ─────────────────────────────────────────────────────────
 
 describe('bargaining rounds', () => {
-  function readyCoop() {
+  async function readyCoop() {
     const coop = makeThreeMemberCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 400,
     });
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_MANGROVE,
       contributorId: 'farmer-2',
       quantityTons: 600,
@@ -486,9 +558,9 @@ describe('bargaining rounds', () => {
     return coop.id;
   }
 
-  it('refuses to start before the member minimum is met', () => {
+  it('refuses to start before the member minimum is met', async () => {
     const coop = makeCoop();
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 100,
@@ -501,8 +573,8 @@ describe('bargaining rounds', () => {
     expect(() => createBargainingRound(coop.id)).toThrow(/Pool at least one project/);
   });
 
-  it('opens a round defaulting to the pooled quantity and a 72 h deadline', () => {
-    const id = readyCoop();
+  it('opens a round defaulting to the pooled quantity and a 72 h deadline', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
 
     expect(round.status).toBe('open');
@@ -512,14 +584,14 @@ describe('bargaining rounds', () => {
     expect(Date.parse(round.deadline)).toBeGreaterThan(Date.now());
   });
 
-  it('refuses a second in-flight round', () => {
-    const id = readyCoop();
+  it('refuses a second in-flight round', async () => {
+    const id = await readyCoop();
     createBargainingRound(id);
     expect(() => createBargainingRound(id)).toThrow(/already in progress/);
   });
 
-  it('validates round targets and deadlines', () => {
-    const id = readyCoop();
+  it('validates round targets and deadlines', async () => {
+    const id = await readyCoop();
     expect(() => createBargainingRound(id, { targetQuantityTons: 0 })).toThrow(
       /targetQuantityTons must be greater than zero/
     );
@@ -528,8 +600,8 @@ describe('bargaining rounds', () => {
     );
   });
 
-  it('records a buyer offer and moves the round to offer_received', () => {
-    const id = readyCoop();
+  it('records a buyer offer and moves the round to offer_received', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
 
     const updated = submitBuyerOffer(id, round.id, {
@@ -550,8 +622,8 @@ describe('bargaining rounds', () => {
     });
   });
 
-  it('rejects offers with non-positive price or quantity', () => {
-    const id = readyCoop();
+  it('rejects offers with non-positive price or quantity', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     expect(() =>
       submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 0, quantityTons: 10 })
@@ -561,8 +633,8 @@ describe('bargaining rounds', () => {
     ).toThrow(/quantityTons must be greater than zero/);
   });
 
-  it('invalidates earlier votes when a revised buyer offer arrives', () => {
-    const id = readyCoop();
+  it('invalidates earlier votes when a revised buyer offer arrives', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     submitBuyerOffer(id, round.id, { buyerId: 'b1', pricePerTon: 40, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
@@ -576,16 +648,16 @@ describe('bargaining rounds', () => {
     expect(revised.votes).toEqual([]);
   });
 
-  it('requires an offer before members can vote', () => {
-    const id = readyCoop();
+  it('requires an offer before members can vote', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     expect(() => voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' })).toThrow(
       /no buyer offer to vote on/
     );
   });
 
-  it('records member votes and auto-resolves once every member has voted', () => {
-    const id = readyCoop();
+  it('records member votes and auto-resolves once every member has voted', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
 
@@ -604,11 +676,11 @@ describe('bargaining rounds', () => {
     expect(afterThird.resolvedAt).not.toBeNull();
   });
 
-  it('rejects an offer when quorum of members votes against it', () => {
+  it('rejects an offer when quorum of members votes against it', async () => {
     const coop = makeCoop({ bargainingQuorumPercent: 100 });
     addMember(coop.id, { userId: 'farmer-2' });
     addMember(coop.id, { userId: 'farmer-3' });
-    addPooledProject(coop.id, {
+    await addPooledProject(coop.id, {
       projectId: PROJ_REFOREST,
       contributorId: 'farmer-founder',
       quantityTons: 300,
@@ -625,8 +697,8 @@ describe('bargaining rounds', () => {
     expect(resolved.status).toBe('rejected');
   });
 
-  it('rejects duplicate votes, non-member votes and votes on resolved rounds', () => {
-    const id = readyCoop();
+  it('rejects duplicate votes, non-member votes and votes on resolved rounds', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
@@ -649,8 +721,8 @@ describe('bargaining rounds', () => {
     );
   });
 
-  it('requires quorum to finalize', () => {
-    const id = readyCoop();
+  it('requires quorum to finalize', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
@@ -658,8 +730,8 @@ describe('bargaining rounds', () => {
     expect(() => finalizeBargainingRound(id, round.id)).toThrow(/Quorum not reached: 1\/2/);
   });
 
-  it('finalizes a round early once quorum is cast', () => {
-    const id = readyCoop();
+  it('finalizes a round early once quorum is cast', async () => {
+    const id = await readyCoop();
     const round = createBargainingRound(id);
     submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
 
@@ -674,11 +746,11 @@ describe('bargaining rounds', () => {
     expect(finalized.votes).toHaveLength(2);
   });
 
-  it('expires in-flight rounds whose deadline has passed', () => {
+  it('expires in-flight rounds whose deadline has passed', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-26T00:00:00Z'));
 
-    const id = readyCoop();
+    const id = await readyCoop();
     const round = createBargainingRound(id, { deadlineHours: 1 });
     expect(round.status).toBe('open');
 
@@ -690,5 +762,32 @@ describe('bargaining rounds', () => {
     expect(() =>
       submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 })
     ).toThrow(/expired/);
+  });
+});
+
+describe('loadMarketplaceProjectFromDb', () => {
+  it('passes parameterized SQL filters for projectId, date window, and region', async () => {
+    const project = await loadMarketplaceProjectFromDb(PROJ_REFOREST, {
+      from: '2026-01-01T00:00:00.000Z',
+      to: '2026-12-31T23:59:59.000Z',
+      region: 'Brazil',
+    });
+
+    expect(project).toMatchObject({
+      id: PROJ_REFOREST,
+      name: 'Amazon Rainforest Reforestation',
+      pricePerTon: 45.5,
+      availableSupply: 1250.75,
+      isOutOfStock: false,
+    });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('indexed_transactions'),
+      [PROJ_REFOREST, '2026-01-01T00:00:00.000Z', '2026-12-31T23:59:59.000Z', 'Brazil']
+    );
+  });
+
+  it('propagates database errors cleanly', async () => {
+    query.mockRejectedValueOnce(new Error('connection refused'));
+    await expect(loadMarketplaceProjectFromDb(PROJ_REFOREST)).rejects.toThrow('connection refused');
   });
 });

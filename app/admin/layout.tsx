@@ -26,6 +26,18 @@ const adminNavItems: AdminNavItem[] = [
     description:
       'Create and track seed batches through collection, storage, distribution, and planting.',
   },
+  {
+    href: '/admin/verifier-metrics',
+    label: 'Verifier Performance',
+    description:
+      'Review audit accuracy, disputes, turnaround time, and indexed collateral slashes.',
+  },
+  {
+    href: '/admin/location-requests',
+    label: 'Location Requests',
+    description:
+      'Match sponsor tree planting region preferences to available planting zones and notify sponsors.',
+  },
 ];
 
 export default async function AdminLayout({ children }: AdminLayoutProps) {

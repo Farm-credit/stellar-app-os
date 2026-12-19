@@ -48,7 +48,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const body = await readJsonBody<AddPooledProjectInput>(request);
     if (!body) return invalidJsonResponse();
 
-    const pooled = addPooledProject(id, body);
+    const pooled = await addPooledProject(id, body);
     return NextResponse.json(
       {
         success: true,

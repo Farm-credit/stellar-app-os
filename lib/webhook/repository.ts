@@ -100,6 +100,74 @@ export async function getDeliveryById(pool: Pool, id: number): Promise<WebhookDe
   return rows[0] ?? null;
 }
 
+export interface WebhookDeliveryWithEndpointRow extends WebhookDeliveryRow {
+  endpoint_url: string;
+}
+
+export interface ListDeliveriesParams {
+  status?: DeliveryStatus;
+  eventType?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListDeliveriesResult {
+  deliveries: WebhookDeliveryWithEndpointRow[];
+  total: number;
+}
+
+/**
+ * List webhook deliveries joined with their subscription endpoint URL,
+ * supporting optional status and eventType filtering with pagination.
+ */
+export async function listDeliveries(
+  pool: Pool,
+  params: ListDeliveriesParams = {}
+): Promise<ListDeliveriesResult> {
+  const limit = Math.max(1, Math.min(params.limit ?? 50, 200));
+  const offset = Math.max(0, params.offset ?? 0);
+
+  const conditions: string[] = [];
+  const filterValues: unknown[] = [];
+
+  if (params.status) {
+    filterValues.push(params.status);
+    conditions.push(`d.status = $${filterValues.length}`);
+  }
+
+  if (params.eventType) {
+    filterValues.push(params.eventType);
+    conditions.push(`d.event_type = $${filterValues.length}`);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const countResult = await pool.query<{ total: number }>(
+    `SELECT COUNT(*)::int AS total
+       FROM webhook_deliveries d
+       ${whereClause}`,
+    filterValues
+  );
+
+  const limitParam = filterValues.length + 1;
+  const offsetParam = filterValues.length + 2;
+
+  const { rows } = await pool.query<WebhookDeliveryWithEndpointRow>(
+    `SELECT d.*, s.url AS endpoint_url
+       FROM webhook_deliveries d
+       INNER JOIN webhook_subscriptions s ON s.id = d.subscription_id
+       ${whereClause}
+      ORDER BY d.created_at DESC, d.id DESC
+      LIMIT $${limitParam} OFFSET $${offsetParam}`,
+    [...filterValues, limit, offset]
+  );
+
+  return {
+    deliveries: rows,
+    total: Number(countResult.rows[0]?.total ?? 0),
+  };
+}
+
 export async function getSubscriptionById(
   pool: Pool,
   id: number

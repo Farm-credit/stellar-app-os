@@ -15,6 +15,36 @@ export interface Briefing {
   ends_at: string;
 }
 
+/** Logistics payload for the automated email sent the moment an RSVP lands. */
+export interface RsvpConfirmation {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  title: string;
+  location: string;
+  briefing: string;
+  requirements: string;
+  capacity: number;
+  starts_at: string;
+  ends_at: string;
+}
+
+/**
+ * Automated RSVP confirmation: sent as soon as a volunteer registers so the
+ * organiser's logistics (date, location, capacity, requirements) reach the
+ * attendee immediately rather than waiting for the pre-event briefing worker.
+ */
+export async function sendRsvpConfirmation(row: RsvpConfirmation) {
+  if (!isEmailConfigured()) throw new Error('SENDGRID_API_KEY is required');
+  await sgMail.send({
+    to: row.email,
+    from: process.env.SENDGRID_FROM_EMAIL ?? 'no-reply@harvesta.app',
+    subject: `RSVP confirmed: ${row.title.replace(/[\r\n]/g, ' ')}`,
+    text: `Hi ${row.name},\n\nYour RSVP is confirmed.\n\nEvent: ${row.title}\nRole: ${row.role}\nLocation: ${row.location}\nStarts: ${new Date(row.starts_at).toISOString()}\nEnds: ${new Date(row.ends_at).toISOString()}\nTimes above are UTC.\nVolunteer capacity: ${row.capacity}\n\nRequirements:\n${row.requirements}\n\n${row.briefing}\n\nSee you there!`,
+  });
+}
+
 export async function sendBriefing(row: Briefing) {
   if (!isEmailConfigured()) throw new Error('SENDGRID_API_KEY is required');
   // Plain text keeps coordinator-supplied logistics out of HTML and link markup.

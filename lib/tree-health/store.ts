@@ -165,9 +165,10 @@ export function getTreeHealthSummary(treeId: string): TreeHealthSummary {
   };
 }
 
-export function addHealthObservation(
-  payload: CreateHealthObservationPayload
-): { observation: HealthObservation; summary: TreeHealthSummary } {
+export function addHealthObservation(payload: CreateHealthObservationPayload): {
+  observation: HealthObservation;
+  summary: TreeHealthSummary;
+} {
   const store = getStore();
   const existing = store.get(payload.treeId) ?? buildSeedObservations(payload.treeId, 1);
   const sorted = [...existing].sort(

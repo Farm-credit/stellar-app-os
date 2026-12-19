@@ -6,11 +6,13 @@ import { TreeDetail } from '@/components/organisms/TreeDetail/TreeDetail';
 import TreeSeedProvenance from '@/components/organisms/TreeSeedProvenance';
 import { TreeHealthTrendChart } from '@/components/organisms/TreeHealth/TreeHealthTrendChart';
 import { TreeStagePhotoTimeline } from '@/components/organisms/TreeStagePhotoTimeline';
+import { TreeMonthlyCheckIn } from '@/components/organisms/TreeMonthlyCheckIn/TreeMonthlyCheckIn';
 import { ConnectedTreeHealthAlertToggle } from '@/components/molecules/ConnectedTreeHealthAlertToggle';
 import { ConnectedTreeMessagePanel } from '@/components/organisms/TreeMessagePanel/ConnectedTreeMessagePanel';
 import { TreeQRLabel } from '@/components/organisms/TreeQRLabel';
 import { TreeMilestoneShareCards } from '@/components/organisms/TreeMilestoneShareCards';
 import { TreeDedicationShareCard } from '@/components/organisms/TreeDedicationShareCard';
+import { CarbonOffsetCertificateCard } from '@/components/organisms/CarbonOffsetCertificate/CarbonOffsetCertificateCard';
 import { getMockTrees } from '@/lib/api/mock/trees';
 import { getTreeById } from '@/lib/api/tree-registry';
 import {
@@ -117,6 +119,8 @@ export default async function TreeDetailPage({ params }: { params: Promise<{ id:
         />
       </div>
 
+      <TreeMonthlyCheckIn treeId={tree.id} />
+
       <div className="mx-auto max-w-3xl space-y-6 px-4 pb-8">
         {tree.dedication?.trim() ? (
           <TreeDedicationShareCard
@@ -125,6 +129,7 @@ export default async function TreeDetailPage({ params }: { params: Promise<{ id:
             dedication={tree.dedication}
           />
         ) : null}
+        <CarbonOffsetCertificateCard tree={tree} />
         <TreeQRLabel tree={tree} />
         <TreeMilestoneShareCards
           treePublicUrl={publicTreePath}

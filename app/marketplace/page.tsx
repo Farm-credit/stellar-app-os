@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useMemo, Suspense } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { MarketplaceGrid } from '@/components/organisms/MarketplaceGrid/MarketplaceGrid';
 import { MarketplaceNewsFeed } from '@/components/organisms/MarketplaceNewsFeed/MarketplaceNewsFeed';
@@ -14,18 +15,23 @@ import type { FundingStatus, ProjectType, SortOption } from '@/lib/types/marketp
 import { CertificationFilter } from '@/components/marketplace/CertificationFilter';
 import { credentialsForListing } from '@/lib/services/farmer-credentials';
 import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
-import { HistoricalCarbonTrends } from '@/components/marketplace/HistoricalCarbonTrends';
-import { useHistoricalCarbonData } from '@/lib/hooks/useHistoricalCarbonData';
-import type { CertificationProvider } from '@/lib/types/certification-integration';
-import { AuctionCard } from '@/components/marketplace/AuctionCard';
-import { BidPlacementModal } from '@/components/marketplace/BidPlacementModal';
-import { usePlaceBid } from '@/lib/hooks/usePlaceBid';
-import { getMockAuctions } from '@/lib/api/mock/auctions';
-import type { Auction } from '@/lib/types/auction';
-import { useState } from 'react';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
 
+const MarketplaceChart = dynamic(
+  () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        className="h-[380px] w-full animate-pulse rounded-3xl border border-border bg-background/60 p-6"
+        aria-label="Loading market price chart"
+      />
+    ),
+  },
+);
+
 type ListingKind = 'fixed' | 'auction';
+type CertificationProvider = 'verra' | 'gold-standard';
 const LISTING_KIND_OPTIONS: ListingKind[] = ['fixed', 'auction'];
 const CERTIFICATION_PROVIDERS: CertificationProvider[] = ['verra', 'gold-standard'];
 
@@ -93,44 +99,6 @@ function MarketplacePageContent() {
   const selectedListingKind = normalizeListingKind(searchParams.get('kind'));
   const selectedCertificationProvider = normalizeCertificationProvider(
     searchParams.get('provider')
-  );
-
-  const historical = useHistoricalCarbonData({
-    projectType: selectedType,
-    region: selectedLocation,
-  });
-
-  const [activeAuction, setActiveAuction] = useState<Auction | null>(null);
-  const { placeBid, isSubmitting, error: bidError } = usePlaceBid();
-
-  const auctions = useMemo(() => {
-    if (selectedListingKind === 'fixed') {
-      return [];
-    }
-
-    return getMockAuctions({
-      projectType: selectedType,
-      region: selectedLocation,
-    });
-  }, [selectedListingKind, selectedType, selectedLocation]);
-
-  const handleOpenBidModal = useCallback((auction: Auction) => {
-    setActiveAuction(auction);
-  }, []);
-
-  const handleCloseBidModal = useCallback(() => {
-    setActiveAuction(null);
-  }, []);
-
-  const handleSubmitBid = useCallback(
-    async (amount: number) => {
-      if (!activeAuction) return;
-      const result = await placeBid({ auctionId: activeAuction.id, amount });
-      if (result) {
-        setActiveAuction(null);
-      }
-    },
-    [activeAuction, placeBid]
   );
 
   const data = useMemo(
@@ -359,6 +327,10 @@ function MarketplacePageContent() {
       <MarketplaceNewsFeed />
 
       <div className="my-8">
+        <MarketplaceChart />
+      </div>
+
+      <div className="my-8">
         <VerifiedFieldMarketplace />
       </div>
 
@@ -462,29 +434,7 @@ function MarketplacePageContent() {
             </Text>
           </div>
 
-          {auctions.length > 0 && (
-            <div className="space-y-4">
-              <Text variant="h3" as="h2">
-                Live Auctions
-              </Text>
-              <div className="grid gap-4 sm:grid-cols-2">
-                {auctions.map((auction) => (
-                  <AuctionCard key={auction.id} auction={auction} onPlaceBid={handleOpenBidModal} />
-                ))}
-              </div>
-            </div>
-          )}
-
           <MarketplaceGrid listings={certificationFilteredListings} currentUserId={null} />
-
-          <HistoricalCarbonTrends
-            priceHistory={historical.priceHistory}
-            buyerTrends={historical.buyerTrends}
-            isLoading={historical.isLoading}
-            error={historical.error}
-            projectType={selectedType}
-            region={selectedLocation}
-          />
 
           {data.pagination.totalPages > 1 && (
             <div className="mt-8">
@@ -497,16 +447,6 @@ function MarketplacePageContent() {
           )}
         </section>
       </div>
-
-      {activeAuction && (
-        <BidPlacementModal
-          auction={activeAuction}
-          isSubmitting={isSubmitting}
-          error={bidError}
-          onClose={handleCloseBidModal}
-          onSubmit={handleSubmitBid}
-        />
-      )}
     </main>
   );
 }

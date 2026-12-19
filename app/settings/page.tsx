@@ -16,13 +16,14 @@ import {
 import { hasCompletedOnboardingTour, requestOnboardingTourRestart } from '@/lib/onboardingTour';
 import { cn } from '@/lib/utils';
 import { PreferencesSection } from '@/components/organisms/settings/PreferencesSection';
+import { LeaderboardSection } from '@/components/organisms/settings/LeaderboardSection';
+import { NewsletterSection } from '@/components/organisms/settings/NewsletterSection';
 import { RecognitionSection } from '@/components/organisms/settings/RecognitionSection';
 import { useTimeZone } from '@/contexts/TimeZoneContext';
 import { nextDigestSendTime } from '@/lib/digest';
-import { useNotifications } from '@/contexts/NotificationContext';
 import { settingsApi } from '@/lib/api/settings';
 
-type TabId = 'profile' | 'notifications' | 'preferences' | 'recognition' | 'danger';
+type TabId = 'profile' | 'notifications' | 'preferences' | 'recognition' | 'leaderboard' | 'danger';
 
 interface NavItem {
   id: TabId;
@@ -31,6 +32,7 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { id: 'leaderboard', label: 'Leaderboard' },
   { id: 'profile', label: 'Profile', icon: '👤' },
   { id: 'notifications', label: 'Notifications', icon: '🔔' },
   { id: 'preferences', label: 'Preferences', icon: '⚙️' },
@@ -39,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 const SECTION_TITLES: Record<TabId, string> = {
+  leaderboard: 'Leaderboard',
   profile: 'Profile',
   notifications: 'Notifications',
   preferences: 'Preferences',
@@ -87,7 +90,6 @@ function formatSendTime(date: Date | null): string {
 
 function NotificationSection() {
   const { timeZone, setTimeZone } = useTimeZone();
-  const { newsletterOptIn, setNewsletterOptIn, refresh: refreshNotifications } = useNotifications();
   const [digestEnabled, setDigestEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -116,22 +118,18 @@ function NotificationSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const persist = useCallback(
-    async (next: DigestPreferences) => {
-      setSaving(true);
-      setError(null);
-      try {
-        await settingsApi.updateNotificationPreferences(next);
-        setSavedAt(new Date());
-        await refreshNotifications();
-      } catch {
-        setError('Unable to save notification preferences.');
-      } finally {
-        setSaving(false);
-      }
-    },
-    [refreshNotifications],
-  );
+  const persist = useCallback(async (next: DigestPreferences) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await settingsApi.updateNotificationPreferences(next);
+      setSavedAt(new Date());
+    } catch {
+      setError('Unable to save notification preferences.');
+    } finally {
+      setSaving(false);
+    }
+  }, []);
 
   const handleToggleDigest = () => {
     const next = !digestEnabled;
@@ -160,31 +158,7 @@ function NotificationSection() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-start justify-between gap-4 rounded-lg border p-4">
-        <div className="min-w-0">
-          <Text variant="small" as="p" className="font-medium text-foreground">
-            Monthly Forest Health Newsletter
-          </Text>
-          <Text variant="muted" as="p" className="mt-1 text-sm">
-            Receive a curated monthly newsletter with platform news, featured reforestation
-            stories, species spotlights, conservation tips, and a personalised section with
-            updates on your own trees.
-          </Text>
-        </div>
-        <label className="flex shrink-0 cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="Opt in to the monthly forest health newsletter"
-            checked={newsletterOptIn}
-            onChange={(event) => setNewsletterOptIn(event.target.checked)}
-            className="h-5 w-5 cursor-pointer accent-primary"
-          />
-          <span className="text-sm text-muted-foreground">
-            {newsletterOptIn ? 'Opted in' : 'Opted out'}
-          </span>
-        </label>
-      </div>
+      <NewsletterSection />
 
       <div className="space-y-2">
         <Text variant="h4" as="h3">
@@ -216,13 +190,13 @@ function NotificationSection() {
           onClick={handleToggleDigest}
           className={cn(
             'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50',
-            digestEnabled ? 'bg-primary' : 'bg-muted',
+            digestEnabled ? 'bg-primary' : 'bg-muted'
           )}
         >
           <span
             className={cn(
               'inline-block h-5 w-5 transform rounded-full bg-background shadow transition-transform',
-              digestEnabled ? 'translate-x-5' : 'translate-x-0.5',
+              digestEnabled ? 'translate-x-5' : 'translate-x-0.5'
             )}
           />
         </button>
@@ -301,7 +275,11 @@ export default function SettingsPage(): ReactNode {
       <div className="rounded-lg border bg-background p-6">
         <div className="flex flex-col gap-6 sm:flex-row sm:gap-8">
           <aside className="w-full shrink-0 sm:w-48 lg:w-52">
-            <nav className="flex flex-row gap-1 sm:flex-col" role="tablist" aria-label="Settings sections">
+            <nav
+              className="flex flex-row gap-1 sm:flex-col"
+              role="tablist"
+              aria-label="Settings sections"
+            >
               {NAV_ITEMS.map((item) => (
                 <button
                   key={item.id}
@@ -326,11 +304,14 @@ export default function SettingsPage(): ReactNode {
           </aside>
 
           <div className="flex-1 min-w-0" role="tabpanel">
-            <h2 className="mb-6 text-lg font-semibold text-foreground">{SECTION_TITLES[activeTab]}</h2>
+            <h2 className="mb-6 text-lg font-semibold text-foreground">
+              {SECTION_TITLES[activeTab]}
+            </h2>
             {activeTab === 'profile' && <ProfileSection />}
             {activeTab === 'notifications' && <NotificationSection />}
             {activeTab === 'preferences' && <PreferencesSection />}
             {activeTab === 'recognition' && <RecognitionSection />}
+            {activeTab === 'leaderboard' && <LeaderboardSection />}
             {activeTab === 'danger' && <DeleteAccountSection />}
           </div>
         </div>
