@@ -28,6 +28,24 @@ export default async function PartnerAdminPage({ params }: Props): Promise<React
   return (
     <WhiteLabelFrame config={config}>
       <div className="mx-auto max-w-5xl space-y-10">
+        <section className="space-y-3" data-testid="seed-bank-dashboard-link">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-black/10 bg-white p-4 dark:bg-card">
+            <div>
+              <h2 className="text-lg font-semibold">Seed bank inventory</h2>
+              <p className="text-sm text-muted-foreground">
+                Track native seed batches, storage capacity, and provenance for your organisation.
+              </p>
+            </div>
+            <a
+              href={`/partner/${encodeURIComponent(partnerId)}/seed-bank`}
+              className="rounded-md px-4 py-2 text-sm font-semibold text-white"
+              style={{ backgroundColor: 'var(--wl-accent)' }}
+            >
+              Open seed bank dashboard
+            </a>
+          </div>
+        </section>
+
         <section className="space-y-4" data-testid="wl-impact-feed">
           <div>
             <h1 className="text-2xl font-bold" style={{ color: 'var(--wl-primary)' }}>
