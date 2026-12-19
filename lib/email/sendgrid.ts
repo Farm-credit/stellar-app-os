@@ -1,4 +1,9 @@
 import sgMail from '@sendgrid/mail';
+import {
+  buildTreeVerifiedDedupKey,
+  claimNotificationSend,
+  releaseNotificationClaim,
+} from '@/lib/email/notification-dedup';
 
 const apiKey = process.env.SENDGRID_API_KEY;
 if (apiKey) sgMail.setApiKey(apiKey);
@@ -102,6 +107,7 @@ export interface TreeVerifiedParams {
   treeId: string;
   species: string;
   co2KgPerYear: number;
+  source?: string;
 }
 
 export interface CarbonMilestoneParams {
@@ -149,14 +155,31 @@ export async function sendPhotoUploadedEmail(params: PhotoUploadedParams): Promi
 
 export async function sendTreeVerifiedEmail(params: TreeVerifiedParams): Promise<void> {
   if (!isEmailConfigured()) return;
-  const { sponsorEmail, sponsorName, treeId, species, co2KgPerYear } = params;
-  await sgMail.send({
-    to: sponsorEmail,
-    from: FROM,
-    subject: `Your tree has been verified ✅`,
-    text: `Hi ${sponsorName},\n\nYour ${species} tree (${treeId}) has been verified on-chain! It will offset approximately ${co2KgPerYear} kg of CO₂ per year.\n\nThanks,\nThe Harvesta Team`,
-    html: `<p>Hi ${sponsorName},</p><p>Your <strong>${species}</strong> tree (<strong>${treeId}</strong>) has been verified on-chain! It will offset approximately <strong>${co2KgPerYear} kg</strong> of CO₂ per year.</p><p>Thanks,<br/>The Harvesta Team</p>`,
+  const { sponsorEmail, sponsorName, treeId, species, co2KgPerYear, source } = params;
+  const dedupKey = buildTreeVerifiedDedupKey(treeId, sponsorEmail);
+  const claimed = await claimNotificationSend({
+    dedupKey,
+    notificationType: 'tree_verified',
+    treeId,
+    recipientEmail: sponsorEmail,
+    source,
   });
+  if (!claimed) {
+    return;
+  }
+
+  try {
+    await sgMail.send({
+      to: sponsorEmail,
+      from: FROM,
+      subject: `Your tree has been verified ✅`,
+      text: `Hi ${sponsorName},\n\nYour ${species} tree (${treeId}) has been verified on-chain! It will offset approximately ${co2KgPerYear} kg of CO₂ per year.\n\nThanks,\nThe Harvesta Team`,
+      html: `<p>Hi ${sponsorName},</p><p>Your <strong>${species}</strong> tree (<strong>${treeId}</strong>) has been verified on-chain! It will offset approximately <strong>${co2KgPerYear} kg</strong> of CO₂ per year.</p><p>Thanks,<br/>The Harvesta Team</p>`,
+    });
+  } catch (err) {
+    await releaseNotificationClaim(dedupKey);
+    throw err;
+  }
 }
 
 export interface WaitlistNotificationParams {
