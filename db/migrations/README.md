@@ -36,6 +36,7 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `020_create_sponsor_email_campaigns.sql` - Stores segmented newsletter campaigns and delivery attempts (#1117), plus digest-generation indexes (#1110)
 - `025_create_carbon_methodologies.sql` - Stores the carbon methodology library (Verra/CDM/Gold Standard/IPCC methodology summaries in 5 categories); seeded by `pnpm seed:methodologies` (see `docs/carbon-methodologies.md`)
 - `029_create_planter_referral_rewards.sql` - Stores planter referral rewards (2 XLM per referred planter who completes their first job) (#1015)
+- `031_create_seed_distribution_module.sql` - Extends seed banks, batches, and distributions, and adds provenance events and tree-profile links for native seed tracking (#1709)
 
 ## Running Migrations
 

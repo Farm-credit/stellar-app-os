@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowRight, Smartphone } from 'lucide-react';
 import { TreeDetail } from '@/components/organisms/TreeDetail/TreeDetail';
+import TreeSeedProvenance from '@/components/organisms/TreeSeedProvenance';
 import { TreeHealthTrendChart } from '@/components/organisms/TreeHealth/TreeHealthTrendChart';
 import { TreeStagePhotoTimeline } from '@/components/organisms/TreeStagePhotoTimeline';
 import { ConnectedTreeHealthAlertToggle } from '@/components/molecules/ConnectedTreeHealthAlertToggle';
@@ -97,6 +98,9 @@ export default async function TreeDetailPage({ params }: { params: Promise<{ id:
   return (
     <>
       <TreeDetail tree={tree} sequestration={sequestration} />
+
+      {/* Native seed provenance trail (Issue #1709) */}
+      <TreeSeedProvenance treeId={tree.id} />
 
       {/* Tree health trend chart synced from field team observations */}
       <div className="mx-auto max-w-3xl px-4 pb-6">
