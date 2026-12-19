@@ -311,11 +311,23 @@ export async function sendSponsorshipAnniversaryEmail(
   return true;
 }
 
+export interface AnnualImpactSummaryEmailParams {
 export interface ForestHealthNewsletterEmailParams {
   to: string;
   subject: string;
   text: string;
   html: string;
+  shareText?: string;
+  shareUrls?: { twitter: string; facebook: string; linkedin: string };
+}
+
+/**
+ * Annual sponsor impact summary — Issue #1712.
+ * Year-in-review email sent on December 20. Returns true when the provider
+ * accepted the message.
+ */
+export async function sendAnnualImpactSummaryEmail(
+  params: AnnualImpactSummaryEmailParams
   /** Signed one-click unsubscribe link (RFC 8058), when configured. */
   unsubscribeUrl?: string | null;
 }
