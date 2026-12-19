@@ -5,6 +5,8 @@ import { notFound } from 'next/navigation';
 import { ProjectDetailView } from '@/components/organisms/ProjectDetailView/ProjectDetailView';
 import { ForestRegenerationSimulation } from '@/components/organisms/ForestRegenerationSimulation/ForestRegenerationSimulation';
 import { ForestProtectionZone } from '@/components/organisms/ForestProtectionZone/ForestProtectionZone';
+import { SatelliteCanopyTimelapse } from '@/components/organisms/SatelliteCanopyTimelapse/SatelliteCanopyTimelapse';
+import { fetchAnnualSatelliteSnapshots } from '@/lib/satellite/timelapse';
 import { mockAdminProjectDetails } from '@/lib/api/mock/adminProjectDetails';
 import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
 import { getMockProjectCoverage } from '@/lib/api/mock/projectCoverage';
@@ -86,6 +88,14 @@ export default async function ProjectPage({ params }: Props) {
   const hasDeforestationAlert =
     Boolean(bufferZone?.deforestationAlert) || bufferZoneAlerts.length > 0;
 
+  const satelliteTimelapse = await fetchAnnualSatelliteSnapshots({
+    projectId: adminProject.id,
+    projectName: adminProject.name,
+    startDate: adminProject.startDate,
+    polygonCoordinates: bufferZone?.polygonCoordinates,
+    baselineCanopyPercent: bufferZone?.forestBaseline?.forestCoverPercent,
+  });
+
   return (
     <>
       {hasDeforestationAlert && (
@@ -137,6 +147,13 @@ export default async function ProjectPage({ params }: Props) {
         <ForestRegenerationSimulation
           species={adminProject.primarySpecies ?? 'Mixed Native Species'}
           climateZone={adminProject.climateZone ?? 'Tropical'}
+        />
+
+        <SatelliteCanopyTimelapse
+          projectId={adminProject.id}
+          projectName={adminProject.name}
+          location={adminProject.location}
+          initialData={satelliteTimelapse}
         />
 
         {bufferZone && (
