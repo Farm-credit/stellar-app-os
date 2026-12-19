@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { useSeedBatches } from '@/hooks/useSeedBatches';
+import SeedBankInventory from '@/components/seed-batches/SeedBankInventory';
+import { SEED_BATCH_STAGES, type SeedBatch, type SeedBatchStage } from '@/types/seed-batch';
 import SeedBankInventory from '@/components/organisms/SeedBankInventory';
 import type { SeedBatch, SeedBatchStage, CreateSeedBatchInput } from '@/hooks/useSeedBatches';
 
@@ -15,9 +17,9 @@ const STAGE_LABELS: Record<SeedBatchStage, string> = {
 };
 
 function nextStage(stage: SeedBatchStage): SeedBatchStage | null {
-  const idx = STAGES.indexOf(stage);
-  if (idx < 0 || idx >= STAGES.length - 1) return null;
-  return STAGES[idx + 1];
+  const index = SEED_BATCH_STAGES.indexOf(stage);
+  if (index < 0 || index >= SEED_BATCH_STAGES.length - 1) return null;
+  return SEED_BATCH_STAGES[index + 1];
 }
 
 export default function SeedBatchesPage() {
@@ -32,29 +34,37 @@ export default function SeedBatchesPage() {
     linkTreeProfile,
   } = useSeedBatches();
 
-  const [form, setForm] = useState<CreateSeedBatchInput>({
+  const [selectedBankId, setSelectedBankId] = useState('');
+  const [form, setForm] = useState({
     species: '',
+    scientificName: '',
     collectionSite: '',
-    quantity: 0,
-    seedBankId: '',
+    quantityKg: 0,
   });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [advancingId, setAdvancingId] = useState<string | null>(null);
   const [treeProfileInputs, setTreeProfileInputs] = useState<Record<string, string>>({});
 
-  const activeSeedBankId = form.seedBankId || seedBanks[0]?.id || '';
+  const activeSeedBankId = selectedBankId || seedBanks[0]?.id || '';
+  const activeSeedBank = useMemo(
+    () => seedBanks.find((bank) => bank.id === activeSeedBankId) ?? null,
+    [seedBanks, activeSeedBankId]
+  );
 
-  const partnerBatches = useMemo(() => {
-    if (!activeSeedBankId) return batches;
-    return batches.filter((b) => b.seedBankId === activeSeedBankId);
-  }, [batches, activeSeedBankId]);
+  const partnerBatches = useMemo(
+    () =>
+      activeSeedBankId ? batches.filter((batch) => batch.seedBankId === activeSeedBankId) : batches,
+    [batches, activeSeedBankId]
+  );
 
   const partnerDistributions = useMemo(() => {
-    if (!activeSeedBankId) return distributions;
-    return distributions.filter((d) => d.seedBankId === activeSeedBankId);
-  }, [distributions, activeSeedBankId]);
+    const batchIds = new Set(partnerBatches.map((batch) => batch.id));
+    return distributions.filter((distribution) => batchIds.has(distribution.batchId));
+  }, [distributions, partnerBatches]);
 
+  async function handleCreate(event: FormEvent) {
+    event.preventDefault();
   const activeSeedBank = useMemo(
     () => seedBanks.find((sb) => sb.id === activeSeedBankId) ?? null,
     [seedBanks, activeSeedBankId]
@@ -72,23 +82,32 @@ export default function SeedBatchesPage() {
       setFormError('Collection site is required.');
       return;
     }
-    if (!form.quantity || form.quantity <= 0) {
+    if (!form.quantityKg || form.quantityKg <= 0) {
       setFormError('Quantity must be greater than zero.');
       return;
     }
-    if (!form.seedBankId) {
+    if (!activeSeedBankId) {
       setFormError('Please select a seed bank.');
       return;
     }
 
     setSubmitting(true);
     try {
-      await createBatch({
+      const created = await createBatch({
         species: form.species.trim(),
+        scientificName: form.scientificName.trim() || undefined,
         collectionSite: form.collectionSite.trim(),
-        quantity: form.quantity,
-        seedBankId: form.seedBankId,
+        quantityKg: form.quantityKg,
+        seedBankId: activeSeedBankId,
       });
+      if (created) {
+        setForm({
+          species: '',
+          scientificName: '',
+          collectionSite: '',
+          quantityKg: 0,
+        });
+      }
       setForm({
         species: '',
         collectionSite: '',
@@ -120,6 +139,10 @@ export default function SeedBatchesPage() {
     if (!treeProfileId) return;
     setAdvancingId(batch.id);
     try {
+      const updated = await linkTreeProfile(batch.id, treeProfileId);
+      if (updated) {
+        setTreeProfileInputs((prev) => ({ ...prev, [batch.id]: '' }));
+      }
       await linkTreeProfile(batch.id, treeProfileId);
       setTreeProfileInputs((prev) => ({ ...prev, [batch.id]: '' }));
     } catch (err) {
@@ -139,14 +162,14 @@ export default function SeedBatchesPage() {
         </p>
       </header>
 
-      {error && (
+      {error ? (
         <div
           role="alert"
           className="mb-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
         >
-          {error}
+          {error.message}
         </div>
-      )}
+      ) : null}
 
       <section className="mb-8">
         <label htmlFor="seed-bank-select" className="mb-1 block text-sm font-medium text-gray-700">
@@ -155,20 +178,20 @@ export default function SeedBatchesPage() {
         <select
           id="seed-bank-select"
           value={activeSeedBankId}
+          onChange={(event) => setSelectedBankId(event.target.value)}
           onChange={(e) => setForm((prev) => ({ ...prev, seedBankId: e.target.value }))}
           className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
         >
-          {seedBanks.length === 0 && <option value="">No seed banks</option>}
-          {seedBanks.map((sb) => (
-            <option key={sb.id} value={sb.id}>
-              {sb.name}
+          {seedBanks.length === 0 ? <option value="">No seed banks</option> : null}
+          {seedBanks.map((bank) => (
+            <option key={bank.id} value={bank.id}>
+              {bank.name} ({bank.partnerOrg})
             </option>
           ))}
         </select>
       </section>
 
       <section className="mb-10">
-        <h2 className="mb-4 text-lg font-semibold text-gray-900">Inventory</h2>
         {loading ? (
           <p className="text-sm text-gray-500">Loading inventory…</p>
         ) : (
@@ -194,8 +217,27 @@ export default function SeedBatchesPage() {
               id="species"
               type="text"
               value={form.species}
+              onChange={(event) => setForm((prev) => ({ ...prev, species: event.target.value }))}
               onChange={(e) => setForm((prev) => ({ ...prev, species: e.target.value }))}
               placeholder="e.g. Quercus robur"
+              className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="scientificName"
+              className="mb-1 block text-sm font-medium text-gray-700"
+            >
+              Scientific name (optional)
+            </label>
+            <input
+              id="scientificName"
+              type="text"
+              value={form.scientificName}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, scientificName: event.target.value }))
+              }
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
             />
           </div>
@@ -206,16 +248,15 @@ export default function SeedBatchesPage() {
               className="mb-1 block text-sm font-medium text-gray-700"
             >
               Collection site
+            <label htmlFor="quantity" className="mb-1 block text-sm font-medium text-gray-700">
+              Quantity (seeds)
             </label>
             <input
               id="collectionSite"
               type="text"
               value={form.collectionSite}
-              onChange={(e) =>
-                setForm((prev) => ({
-                  ...prev,
-                  collectionSite: e.target.value,
-                }))
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, collectionSite: event.target.value }))
               }
               placeholder="e.g. Riverside Woodland"
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
@@ -223,25 +264,18 @@ export default function SeedBatchesPage() {
           </div>
 
           <div>
-            <label htmlFor="quantity" className="mb-1 block text-sm font-medium text-gray-700">
-              Quantity (seeds)
+            <label htmlFor="quantityKg" className="mb-1 block text-sm font-medium text-gray-700">
+              Quantity (kg)
             </label>
             <input
-              id="quantity"
+              id="quantityKg"
               type="number"
-              min={1}
-              value={form.quantity || ''}
-              onChange={(e) =>
-                setForm((prev) => ({
-                  ...prev,
-                  quantity: Number(e.target.value),
-                }))
+              min={0.001}
+              step="0.001"
+              value={form.quantityKg || ''}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, quantityKg: Number(event.target.value) }))
               }
-              className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
-            />
-          </div>
-
-          <div>
             <label htmlFor="seedBankId" className="mb-1 block text-sm font-medium text-gray-700">
               Seed bank
             </label>
@@ -250,22 +284,16 @@ export default function SeedBatchesPage() {
               value={form.seedBankId}
               onChange={(e) => setForm((prev) => ({ ...prev, seedBankId: e.target.value }))}
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
-            >
-              <option value="">Select a seed bank</option>
-              {seedBanks.map((sb) => (
-                <option key={sb.id} value={sb.id}>
-                  {sb.name}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
+          {formError ? <p className="text-sm text-red-600 sm:col-span-2">{formError}</p> : null}
           {formError && <p className="sm:col-span-2 text-sm text-red-600">{formError}</p>}
 
           <div className="sm:col-span-2">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || !activeSeedBankId}
               className="rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? 'Creating…' : 'Create batch'}
@@ -290,16 +318,20 @@ export default function SeedBatchesPage() {
                     <div>
                       <p className="font-medium text-gray-900">{batch.species}</p>
                       <p className="text-sm text-gray-600">
-                        {batch.quantity} seeds · {batch.collectionSite}
+                        {batch.batchCode} · {batch.quantityKg} kg · {batch.collectionSite}
                       </p>
-                      {batch.treeProfileId && (
+                      {batch.treeProfileId ? (
                         <p className="mt-1 text-xs text-green-700">
                           Linked tree profile: {batch.treeProfileId}
                         </p>
-                      )}
+                      ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {SEED_BATCH_STAGES.map((stage) => {
+                        const reached =
+                          SEED_BATCH_STAGES.indexOf(stage) <=
+                          SEED_BATCH_STAGES.indexOf(batch.stage);
                       {STAGES.map((stage) => {
                         const reached = STAGES.indexOf(stage) <= STAGES.indexOf(batch.stage);
                         return (
@@ -332,7 +364,7 @@ export default function SeedBatchesPage() {
                       <span className="text-sm text-gray-500">Fully planted</span>
                     )}
 
-                    {batch.stage === 'planting' && !batch.treeProfileId && (
+                    {batch.stage === 'planting' && !batch.treeProfileId ? (
                       <div className="flex items-end gap-2">
                         <div>
                           <label
@@ -345,10 +377,10 @@ export default function SeedBatchesPage() {
                             id={`tree-profile-${batch.id}`}
                             type="text"
                             value={treeProfileInputs[batch.id] ?? ''}
-                            onChange={(e) =>
+                            onChange={(event) =>
                               setTreeProfileInputs((prev) => ({
                                 ...prev,
-                                [batch.id]: e.target.value,
+                                [batch.id]: event.target.value,
                               }))
                             }
                             placeholder="tree-profile-id"
@@ -366,7 +398,7 @@ export default function SeedBatchesPage() {
                           Link
                         </button>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 </li>
               );
