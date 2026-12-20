@@ -48,6 +48,11 @@ pub enum VerifierStakingError {
     InvalidEvidence = 109,
     AppealNotPending = 110,
     SlashPending = 111,
+    LockupAmountMustBePositive = 112,
+    LockupDurationMustBePositive = 113,
+    LockupActive = 114,
+    RewardOverflow = 115,
+    LockupDurationTooLong = 116,
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -108,6 +113,16 @@ pub struct Delegation {
     pub delegated_at: u64,
 }
 
+/// A verifier's stake committed until `unlock_at`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StakeLockup {
+    pub verifier: Address,
+    pub amount: i128,
+    pub locked_at: u64,
+    pub unlock_at: u64,
+}
+
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -127,12 +142,17 @@ enum DataKey {
     PendingSlashCount(Address),
     Unbond(Address),
     Delegation(Address, Address),
+    Lockup(Address),
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
 
 const UNBONDING_PERIOD_DAYS: u64 = 14;
 const UNBONDING_PERIOD_SECONDS: u64 = UNBONDING_PERIOD_DAYS * 24 * 60 * 60;
+const ONE_YEAR_SECONDS: u64 = 365 * 24 * 60 * 60;
+const BASE_REWARD_MULTIPLIER_BPS: i128 = 10_000;
+const MAX_REWARD_MULTIPLIER_BPS: i128 = 25_000;
+const LOCKUP_TTL_BUFFER_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 #[contract]
 pub struct VerifierStaking;
@@ -266,6 +286,107 @@ impl VerifierStaking {
 
         env.events()
             .publish((symbol_short!("staked"), verifier), amount);
+    }
+
+    /// Locks an additional stake amount for a commitment period.
+    ///
+    /// The reward multiplier grows linearly from 1.0x at zero duration to a
+    /// capped 2.5x at twelve months. The amount is transferred before the
+    /// lockup record is written; Soroban transaction atomicity prevents a
+    /// partial deposit if either operation fails.
+    pub fn lock_stake(env: Env, verifier: Address, amount: i128, lockup_seconds: u64) {
+        verifier.require_auth();
+        if amount <= 0 {
+            panic_with_error!(&env, VerifierStakingError::LockupAmountMustBePositive);
+        }
+        if lockup_seconds == 0 {
+            panic_with_error!(&env, VerifierStakingError::LockupDurationMustBePositive);
+        }
+        if lockup_seconds > ONE_YEAR_SECONDS {
+            panic_with_error!(&env, VerifierStakingError::LockupDurationTooLong);
+        }
+        if !Self::is_registered(env.clone(), verifier.clone()) {
+            panic_with_error!(&env, VerifierStakingError::NotRegistered);
+        }
+
+        let (_, stake_token, _, _, _, _) = Self::config(&env);
+        let stake_key = DataKey::Stake(verifier.clone());
+        let mut stake: VerifierStake = env
+            .storage()
+            .persistent()
+            .get(&stake_key)
+            .unwrap_or_else(|| panic_with_error!(&env, VerifierStakingError::VerifierNotStaked));
+        let lockup_key = DataKey::Lockup(verifier.clone());
+        if env.storage().persistent().has(&lockup_key) {
+            panic_with_error!(&env, VerifierStakingError::LockupActive);
+        }
+
+        token::Client::new(&env, &stake_token).transfer(
+            &verifier,
+            &env.current_contract_address(),
+            &amount,
+        );
+        stake.amount = stake
+            .amount
+            .checked_add(amount)
+            .unwrap_or_else(|| panic_with_error!(&env, VerifierStakingError::RewardOverflow));
+        env.storage().persistent().set(&stake_key, &stake);
+
+        let locked_at = env.ledger().timestamp();
+        let lockup = StakeLockup {
+            verifier: verifier.clone(),
+            amount,
+            locked_at,
+            unlock_at: locked_at.saturating_add(lockup_seconds),
+        };
+        env.storage().persistent().set(&lockup_key, &lockup);
+        let ttl = lockup_seconds.saturating_add(LOCKUP_TTL_BUFFER_SECONDS);
+        env.storage().persistent().extend_ttl(
+            &lockup_key,
+            ttl.min(u32::MAX as u64) as u32,
+            ttl.min(u32::MAX as u64) as u32,
+        );
+        env.events().publish(
+            (symbol_short!("locked"), verifier),
+            (amount, lockup.unlock_at),
+        );
+    }
+
+    /// Returns the active reward multiplier in basis points for a verifier.
+    pub fn reward_multiplier_bps(env: Env, verifier: Address) -> i128 {
+        let Some(lockup) = env
+            .storage()
+            .persistent()
+            .get::<_, StakeLockup>(&DataKey::Lockup(verifier))
+        else {
+            return BASE_REWARD_MULTIPLIER_BPS;
+        };
+        if env.ledger().timestamp() >= lockup.unlock_at {
+            return BASE_REWARD_MULTIPLIER_BPS;
+        }
+        let duration = lockup
+            .unlock_at
+            .saturating_sub(lockup.locked_at)
+            .min(ONE_YEAR_SECONDS);
+        BASE_REWARD_MULTIPLIER_BPS
+            + (MAX_REWARD_MULTIPLIER_BPS - BASE_REWARD_MULTIPLIER_BPS) * duration as i128
+                / ONE_YEAR_SECONDS as i128
+    }
+
+    /// Applies the verifier's active lockup multiplier to a base reward.
+    pub fn calculate_reward(env: Env, verifier: Address, base_reward: i128) -> i128 {
+        if base_reward < 0 {
+            panic_with_error!(&env, VerifierStakingError::RewardOverflow);
+        }
+        base_reward
+            .checked_mul(Self::reward_multiplier_bps(env.clone(), verifier))
+            .and_then(|value| value.checked_div(BASE_REWARD_MULTIPLIER_BPS))
+            .unwrap_or_else(|| panic_with_error!(&env, VerifierStakingError::RewardOverflow))
+    }
+
+    /// Returns the active lockup, if the verifier has one.
+    pub fn get_lockup(env: Env, verifier: Address) -> Option<StakeLockup> {
+        env.storage().persistent().get(&DataKey::Lockup(verifier))
     }
 
     /// Admin slashes `slash_amount` from a verifier's bond on proven fraud.
@@ -574,6 +695,19 @@ impl VerifierStaking {
             env.storage().persistent().get(&key).unwrap_or_else(|| {
                 panic_with_error!(&env, VerifierStakingError::VerifierNotStaked)
             });
+
+        if let Some(lockup) = env
+            .storage()
+            .persistent()
+            .get::<_, StakeLockup>(&DataKey::Lockup(verifier.clone()))
+        {
+            if env.ledger().timestamp() < lockup.unlock_at {
+                panic_with_error!(&env, VerifierStakingError::LockupActive);
+            }
+            env.storage()
+                .persistent()
+                .remove(&DataKey::Lockup(verifier.clone()));
+        }
 
         let pending_slashes: u32 = env
             .storage()
@@ -1499,5 +1633,31 @@ mod tests {
         let slashed_3 = ctx.client.slash_escalated(&ctx.verifier, &1_000i128);
         assert_eq!(slashed_3, 4_000);
         assert_eq!(ctx.client.get_offense_count(&ctx.verifier), 3);
+    }
+
+    #[test]
+    fn test_twelve_month_lockup_applies_two_point_five_x_reward_multiplier() {
+        let ctx = setup();
+        ctx.client.register(&ctx.verifier);
+        let amount = 10_000i128;
+        ctx.client
+            .lock_stake(&ctx.verifier, &amount, &ONE_YEAR_SECONDS);
+
+        assert_eq!(ctx.client.reward_multiplier_bps(&ctx.verifier), 25_000);
+        assert_eq!(
+            ctx.client.calculate_reward(&ctx.verifier, &4_000i128),
+            10_000
+        );
+        assert_eq!(ctx.client.get_lockup(&ctx.verifier).unwrap().amount, amount);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #114)")]
+    fn test_unstake_rejected_while_lockup_is_active() {
+        let ctx = setup();
+        ctx.client.register(&ctx.verifier);
+        ctx.client
+            .lock_stake(&ctx.verifier, &1_000i128, &ONE_YEAR_SECONDS);
+        ctx.client.unstake(&ctx.verifier);
     }
 }
