@@ -9,6 +9,8 @@ import type { ListingCardProps } from '@/lib/types/marketplace';
 import { cn } from '@/lib/utils';
 import { FarmerCertificationBadges } from '@/components/marketplace/FarmerCertificationBadges';
 import { BidModal } from '@/components/marketplace/BidModal';
+import { SellerTrustBadge } from '@/components/molecules/SellerTrustBadge';
+import { VintageBadge } from '@/components/molecules/VintageBadge';
 import { useEffect, useState } from 'react';
 
 /**
@@ -153,7 +155,14 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
             <Text variant="muted" as="p" className="text-xs truncate">
               {location}
             </Text>
-            <FarmerCertificationBadges farmerId={listing.sellerId} />
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <SellerTrustBadge
+                sellerId={listing.sellerId}
+                sellerName={sellerName}
+                trustScore={listing.sellerTrustScore}
+              />
+              <FarmerCertificationBadges farmerId={listing.sellerId} />
+            </div>
           </div>
         </div>
 
@@ -252,12 +261,10 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
 
         {/* Metadata */}
         <div className="space-y-2 text-xs text-muted-foreground">
+          <VintageBadge vintageYear={vintageYear} />
           <div className="flex flex-wrap items-center gap-2">
-            <span>Vintage {vintageYear}</span>
-            <span>•</span>
             <span>{verificationStatus}</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+            <span>•</span>
             <span>{fundingStatus}</span>
             <span>•</span>
             <span>Closes {formatClosingDate(closingAt)}</span>
