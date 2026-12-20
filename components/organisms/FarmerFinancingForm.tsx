@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { useWalletContext } from '@/contexts/WalletContext';
 import { Sprout, Calculator, CheckCircle2, ArrowRight, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { Text } from '@/components/atoms/Text';
@@ -17,11 +18,48 @@ import { Badge } from '@/components/atoms/Badge';
 export function FarmerFinancingForm() {
   const [requestedAmount, setRequestedAmount] = useState<number>(5000);
   const [projectedCredits, setProjectedCredits] = useState<number>(250);
+  const [purpose, setPurpose] = useState('clearing');
+  const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { walletAddress } = useWalletContext();
 
-  const handleApply = (e: React.FormEvent) => {
+  const handleApply = async (e: React.FormEvent) => {
     e.preventDefault();
-    // TODO: Connect to Stellar smart contract or backend API for financing
-    alert(`Application submitted for $${requestedAmount} at 0% interest.`);
+    setError(null);
+    setStatus(null);
+    if (!walletAddress) {
+      setError('Connect a verified Stellar wallet before applying.');
+      return;
+    }
+    if (requestedAmount < 50 || requestedAmount > 5000) {
+      setError('Amount must be between $50 and $5,000.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const response = await fetch('/api/farmer-financing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          farmerId: walletAddress,
+          farmerWalletAddress: walletAddress,
+          projectId: 'current-project',
+          purpose,
+          amountUsd: requestedAmount,
+          collateralizedCredits: projectedCredits,
+        }),
+      });
+      const body = (await response.json()) as { error?: string; creditLine?: { id: string } };
+      if (!response.ok) throw new Error(body.error ?? 'Unable to submit financing application');
+      setStatus(
+        `Application ${body.creditLine?.id ?? ''} submitted. Escrow setup is pending approval.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit financing application');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -78,12 +116,14 @@ export function FarmerFinancingForm() {
                 </label>
                 <select
                   id="purpose"
+                  value={purpose}
+                  onChange={(e) => setPurpose(e.target.value)}
                   className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <option>Soil treatment and clearing</option>
-                  <option>Sapling purchasing</option>
-                  <option>Irrigation setup</option>
-                  <option>Labor costs</option>
+                  <option value="clearing">Soil treatment and clearing</option>
+                  <option value="seedlings">Sapling purchasing</option>
+                  <option value="irrigation">Irrigation setup</option>
+                  <option value="other">Labor costs</option>
                 </select>
               </div>
             </div>
@@ -91,9 +131,19 @@ export function FarmerFinancingForm() {
         </CardContent>
         <CardFooter className="border-t pt-6 flex justify-end">
           <Button type="submit" form="financing-form" stellar="primary" className="gap-2">
-            Submit Application <ArrowRight className="size-4" />
+            {isSubmitting ? 'Submitting…' : 'Submit Application'} <ArrowRight className="size-4" />
           </Button>
         </CardFooter>
+        {status && (
+          <p role="status" className="px-6 pb-6 text-sm text-stellar-green">
+            {status}
+          </p>
+        )}
+        {error && (
+          <p role="alert" className="px-6 pb-6 text-sm text-destructive">
+            {error}
+          </p>
+        )}
       </Card>
 
       {/* Terms Summary Sidebar */}

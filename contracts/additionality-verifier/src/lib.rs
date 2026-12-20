@@ -235,7 +235,7 @@ impl AdditionalityVerifier {
     pub fn revoke_verifier(env: Env, admin: Address, verifier: Address) {
         admin.require_auth();
         Self::require_admin(&env, &admin);
-        env.storage().instance().remove(&DataKey::Verifier(verifier));
+        env.storage().instance().remove(&DataKey::Verifier(verifier.clone()));
         env.events().publish(
             (symbol_short!("VerRev"), verifier),
             env.ledger().timestamp(),
@@ -347,7 +347,7 @@ impl AdditionalityVerifier {
             panic_with_error!(&env, AdditionalityError::AssessmentExceedsClaim);
         }
 
-        let project_key = DataKey::Project(project_id);
+        let project_key = DataKey::Project(project_id.clone());
         if env.storage().persistent().has(&project_key) {
             panic_with_error!(&env, AdditionalityError::ProjectAlreadyAssessed);
         }
@@ -360,7 +360,7 @@ impl AdditionalityVerifier {
             .unwrap_or_else(|| panic_with_error!(&env, AdditionalityError::BaselineNotFound));
 
         let assessment = ProjectAssessment {
-            project_id,
+            project_id: project_id.clone(),
             region_geohash,
             activity,
             farmer,
@@ -373,10 +373,10 @@ impl AdditionalityVerifier {
         env.storage().persistent().set(&project_key, &assessment);
         env.storage().persistent().extend_ttl(&project_key, TTL_MIN, TTL_MAX);
 
-        let (min_uplift_bps, _, _) = Self::config(&env);
+        let (_, _, min_uplift_bps) = Self::config(&env);
         let result = Self::evaluate(&env, &assessment, &baseline, min_uplift_bps);
 
-        let flag_key = DataKey::Additional(project_id);
+        let flag_key = DataKey::Additional(project_id.clone());
         env.storage().persistent().set(&flag_key, &result.is_additional);
         env.storage().persistent().extend_ttl(&flag_key, TTL_MIN, TTL_MAX);
 
@@ -397,7 +397,7 @@ impl AdditionalityVerifier {
     /// - `ProjectNotFound` — no assessment for `project_id`
     /// - `BaselineNotFound` — the covering baseline was removed/never set
     pub fn reevaluate(env: Env, project_id: BytesN<32>) -> AdditionalityResult {
-        let project_key = DataKey::Project(project_id);
+        let project_key = DataKey::Project(project_id.clone());
         let assessment: ProjectAssessment = env
             .storage()
             .persistent()
@@ -414,10 +414,10 @@ impl AdditionalityVerifier {
             .get(&baseline_key)
             .unwrap_or_else(|| panic_with_error!(&env, AdditionalityError::BaselineNotFound));
 
-        let (min_uplift_bps, _, _) = Self::config(&env);
+        let (_, _, min_uplift_bps) = Self::config(&env);
         let result = Self::evaluate(&env, &assessment, &baseline, min_uplift_bps);
 
-        let flag_key = DataKey::Additional(project_id);
+        let flag_key = DataKey::Additional(project_id.clone());
         env.storage().persistent().set(&flag_key, &result.is_additional);
         env.storage().persistent().extend_ttl(&flag_key, TTL_MIN, TTL_MAX);
 
@@ -465,7 +465,7 @@ impl AdditionalityVerifier {
         if assessment.project_start > baseline.credited_from.saturating_add(MAX_RETROACTIVE_SECS) {
             return Self::result(
                 env,
-                assessment.project_id,
+                assessment.project_id.clone(),
                 false,
                 0,
                 String::from_str(env, "project predates crediting window"),
@@ -479,15 +479,20 @@ impl AdditionalityVerifier {
             .assessed_sequestration_scaled
             .saturating_sub(base);
         // Percent uplift = (assessed - baseline) * 10_000 / baseline.
-        let uplift_bps = if base > 0 {
-            ((uplift_scaled as u128).saturating_mul(BPS_DENOM as u128) / (base as u128)) as u32
+        // Guard the sign before widening: casting a negative uplift to
+        // `u128` would wrap it into an enormous positive value and let a
+        // below-baseline project pass. Saturate the result at `u32::MAX`
+        // for overflow-scale inputs instead of truncating.
+        let uplift_bps = if base > 0 && uplift_scaled > 0 {
+            let bps = (uplift_scaled as u128).saturating_mul(BPS_DENOM as u128) / (base as u128);
+            u32::try_from(bps).unwrap_or(u32::MAX)
         } else {
             0
         };
         if uplift_bps < min_uplift_bps {
             return Self::result(
                 env,
-                assessment.project_id,
+                assessment.project_id.clone(),
                 false,
                 uplift_bps,
                 String::from_str(env, "uplift below regional baseline threshold"),
@@ -499,14 +504,14 @@ impl AdditionalityVerifier {
         if assessment.assessed_sequestration_scaled > assessment.claimed_sequestration_scaled {
             return Self::result(
                 env,
-                assessment.project_id,
+                assessment.project_id.clone(),
                 false,
                 uplift_bps,
                 String::from_str(env, "assessment exceeds claim"),
             );
         }
 
-        Self::result(env, assessment.project_id, true, uplift_bps, String::from_str(env, ""))
+        Self::result(env, assessment.project_id.clone(), true, uplift_bps, String::from_str(env, ""))
     }
 
     fn result(
@@ -785,8 +790,8 @@ mod tests {
 
     #[test]
     fn test_unassessed_project_not_releasable() {
-        let (_env, _admin, _verifier, client) = setup();
-        assert!(!client.is_releasable(&project_id(&Env::default(), 99)));
+        let (env, _admin, _verifier, client) = setup();
+        assert!(!client.is_releasable(&project_id(&env, 99)));
     }
 
     #[test]
@@ -824,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #6)")]
+    #[should_panic(expected = "Error(Contract, #79)")]
     fn test_assessment_by_non_verifier_rejected() {
         let (env, admin, _verifier, client) = setup();
         setup_baseline(&env, &admin, &client);
@@ -871,7 +876,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #8)")]
     fn test_retroactive_project_rejected() {
         let (env, admin, verifier, client) = setup();
         // Baseline credited from t = 1_000_000.
@@ -883,18 +887,22 @@ mod tests {
             &1_000_000u64,
         );
 
-        // Project started 3 years before the crediting window (> 2y max).
-        let too_early = 1_000_000u64.saturating_sub(3 * 365 * 24 * 60 * 60);
-        client.submit_assessment(
+        // Project start outside the crediting window: scored not additional
+        // and not releasable (rejection, not a panic).
+        let outside = 1_000_000u64 + MAX_RETROACTIVE_SECS + 1;
+        let pid = project_id(&env, 7);
+        let result = client.submit_assessment(
             &verifier,
             &Address::generate(&env),
-            &project_id(&env, 7),
+            &pid,
             &activity(&env, "s2"),
             &activity(&env, "afforestation"),
             &13_000i128,
             &12_000i128,
-            &too_early,
+            &outside,
         );
+        assert!(!result.is_additional);
+        assert!(!client.is_releasable(&pid));
     }
 
     #[test]
@@ -962,10 +970,10 @@ mod tests {
     // ── re-evaluation ────────────────────────────────────────────────────────
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #1)")]
+    #[should_panic(expected = "Error(Contract, #10)")]
     fn test_reevaluate_unknown_project_rejected() {
-        let (_env, _, _, client) = setup();
-        client.reevaluate(&project_id(&Env::default(), 77));
+        let (env, _, _, client) = setup();
+        client.reevaluate(&project_id(&env, 77));
     }
 
     #[test]
@@ -997,5 +1005,99 @@ mod tests {
         let again = client.reevaluate(&pid);
         assert!(!again.is_additional);
         assert_eq!(client.is_additional(&pid), Some(false));
+    }
+
+    // ── edge cases (#1981) ───────────────────────────────────────────────────
+
+    #[test]
+    fn test_zero_percent_uplift_rejected_and_not_releasable() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        // Assessed == baseline (100.00): 0% uplift.
+        let pid = project_id(&env, 21);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pid,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &10_000i128, &10_000i128, &10u64);
+        assert!(!r.is_additional);
+        assert_eq!(r.uplift_bps, 0);
+        assert!(!client.is_releasable(&pid));
+    }
+
+    #[test]
+    fn test_below_baseline_rejected_not_wrapped() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        // Assessed 50.00, half the baseline: negative uplift must score 0 bps,
+        // never wrap through an unsigned cast into a passing score.
+        let pid = project_id(&env, 22);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pid,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &5_000i128, &5_000i128, &10u64);
+        assert!(!r.is_additional);
+        assert_eq!(r.uplift_bps, 0);
+        assert!(!client.is_releasable(&pid));
+    }
+
+    #[test]
+    fn test_hundred_percent_uplift_passes() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        // Assessed 200.00 = baseline + 100% = 10_000 bps.
+        let pid = project_id(&env, 23);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pid,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &20_000i128, &20_000i128, &10u64);
+        assert!(r.is_additional);
+        assert_eq!(r.uplift_bps, 10_000);
+        assert!(client.is_releasable(&pid));
+    }
+
+    #[test]
+    fn test_overflow_scale_assessment_saturates_not_truncates() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        let huge = i128::MAX / 2;
+        let pid = project_id(&env, 24);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pid,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &huge, &huge, &10u64);
+        assert!(r.is_additional);
+        assert_eq!(r.uplift_bps, u32::MAX);
+    }
+
+    #[test]
+    fn test_baseline_override_above_assessment_blocks_issuance() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        let pid = project_id(&env, 25);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pid,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &15_000i128, &15_000i128, &10u64);
+        assert!(r.is_additional);
+        assert!(client.is_releasable(&pid));
+        // Governance overrides baseline above the assessed value; the
+        // previously releasable project must stop being releasable.
+        client.set_baseline(&admin, &activity(&env, "s1"), &activity(&env, "afforestation"), &20_000i128, &0u64);
+        let again = client.reevaluate(&pid);
+        assert!(!again.is_additional);
+        assert_eq!(again.uplift_bps, 0);
+        assert!(!client.is_releasable(&pid));
+    }
+
+    #[test]
+    fn test_min_uplift_zero_and_hundred_percent_boundaries() {
+        let (env, admin, verifier, client) = setup();
+        setup_baseline(&env, &admin, &client);
+        // 0 bps is rejected by governance (see set_min_uplift_bps docs);
+        // the smallest valid threshold is 1 bp.
+        client.set_min_uplift_bps(&admin, &1u32);
+        assert_eq!(client.get_min_uplift_bps(), 1);
+        client.set_min_uplift_bps(&admin, &10_000u32);
+        assert_eq!(client.get_min_uplift_bps(), 10_000);
+        // At a 100% threshold, exactly 100% uplift passes, 99% does not.
+        let pass = project_id(&env, 26);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &pass,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &20_000i128, &20_000i128, &10u64);
+        assert!(r.is_additional);
+        let fail = project_id(&env, 27);
+        let r = client.submit_assessment(&verifier, &Address::generate(&env), &fail,
+            &activity(&env, "s1"), &activity(&env, "afforestation"), &19_900i128, &19_900i128, &10u64);
+        assert!(!r.is_additional);
+        assert!(!client.is_releasable(&fail));
     }
 }

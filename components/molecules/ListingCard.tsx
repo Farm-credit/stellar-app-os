@@ -9,6 +9,7 @@ import type { ListingCardProps } from '@/lib/types/marketplace';
 import { cn } from '@/lib/utils';
 import { FarmerCertificationBadges } from '@/components/marketplace/FarmerCertificationBadges';
 import { BidModal } from '@/components/marketplace/BidModal';
+import { SellerTrustBadge } from '@/components/molecules/SellerTrustBadge';
 import { VintageBadge } from '@/components/molecules/VintageBadge';
 import { useEffect, useState } from 'react';
 
@@ -154,7 +155,14 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
             <Text variant="muted" as="p" className="text-xs truncate">
               {location}
             </Text>
-            <FarmerCertificationBadges farmerId={listing.sellerId} />
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <SellerTrustBadge
+                sellerId={listing.sellerId}
+                sellerName={sellerName}
+                trustScore={listing.sellerTrustScore}
+              />
+              <FarmerCertificationBadges farmerId={listing.sellerId} />
+            </div>
           </div>
         </div>
 

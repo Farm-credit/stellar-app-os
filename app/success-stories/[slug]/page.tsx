@@ -27,13 +27,18 @@ export async function generateMetadata({ params }: FarmerStoryPageProps): Promis
   }
 
   const title = `${story.farmerName} — farmer success story | FarmCredit`;
+  const canonicalPath = `/success-stories/${story.slug}`;
   return {
     title,
     description: story.summary,
+    alternates: {
+      canonical: canonicalPath,
+    },
     openGraph: {
       title,
       description: story.summary,
       type: 'article',
+      url: canonicalPath,
     },
   };
 }
