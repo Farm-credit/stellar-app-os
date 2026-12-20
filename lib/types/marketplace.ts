@@ -9,6 +9,8 @@
  * Requirements: Issue #23 - Marketplace Listings
  */
 
+import type { SellerTrustScore } from '@/lib/marketplace/seller-trust-score';
+
 export type ProjectType =
   | 'Reforestation'
   | 'Renewable Energy'
@@ -60,6 +62,9 @@ export interface Auction {
 
   /** Seller's display name */
   sellerName: string;
+
+  /** Computed seller trust score & verification status (optional when loaded live) */
+  sellerTrustScore?: SellerTrustScore;
 
   /** Project name */
   projectName: string;
@@ -447,6 +452,9 @@ export interface MarketplaceListing {
 
   /** Seller's display name */
   sellerName: string;
+
+  /** Computed seller trust score & verification status (optional when loaded live) */
+  sellerTrustScore?: SellerTrustScore;
 
   /** Project name */
   projectName: string;
