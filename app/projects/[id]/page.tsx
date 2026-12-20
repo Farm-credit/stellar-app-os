@@ -5,6 +5,8 @@ import { notFound } from 'next/navigation';
 import { ProjectDetailView } from '@/components/organisms/ProjectDetailView/ProjectDetailView';
 import { ForestRegenerationSimulation } from '@/components/organisms/ForestRegenerationSimulation/ForestRegenerationSimulation';
 import { ForestProtectionZone } from '@/components/organisms/ForestProtectionZone/ForestProtectionZone';
+import { SatelliteCanopyTimelapse } from '@/components/organisms/SatelliteCanopyTimelapse/SatelliteCanopyTimelapse';
+import { fetchAnnualSatelliteSnapshots } from '@/lib/satellite/timelapse';
 import { mockAdminProjectDetails } from '@/lib/api/mock/adminProjectDetails';
 import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
 import { getMockProjectCoverage } from '@/lib/api/mock/projectCoverage';
@@ -59,31 +61,6 @@ export async function generateMetadata(
   };
 }
 
-/**
- * Approximate geodesic area (in hectares) of a polygon given as [lat, lng] pairs.
- * Uses the spherical excess formula; falls back to 0 for degenerate polygons.
- */
-function computePolygonAreaHectares(
-  polygon: ReadonlyArray<readonly [number, number]> | undefined
-): number | undefined {
-  if (!polygon || polygon.length < 3) {
-    return undefined;
-  }
-
-  const EARTH_RADIUS_M = 6_378_137;
-  const toRad = (deg: number) => (deg * Math.PI) / 180;
-
-  let total = 0;
-  for (let i = 0; i < polygon.length; i += 1) {
-    const [lat1, lng1] = polygon[i];
-    const [lat2, lng2] = polygon[(i + 1) % polygon.length];
-    total += toRad(lng2 - lng1) * (2 + Math.sin(toRad(lat1)) + Math.sin(toRad(lat2)));
-  }
-
-  const areaM2 = Math.abs((total * EARTH_RADIUS_M * EARTH_RADIUS_M) / 2);
-  return Math.round((areaM2 / 10_000) * 100) / 100;
-}
-
 export default async function ProjectPage({ params }: Props) {
   const { id } = await params;
   const adminProject = mockAdminProjectDetails.find((p) => p.id === id || p.slug === id);
@@ -99,10 +76,7 @@ export default async function ProjectPage({ params }: Props) {
   }
 
   const bufferZone = adminProject.bufferZone;
-  const protectionZoneAreaHa =
-    typeof bufferZone?.areaHectares === 'number'
-      ? bufferZone.areaHectares
-      : computePolygonAreaHectares(bufferZone?.polygon);
+  const protectionZoneAreaHa = bufferZone?.areaHectares;
 
   // Live satellite alerts for this project's monitored zone (issue #672).
   await ensureDeforestationAlertsSeeded();
@@ -113,6 +87,14 @@ export default async function ProjectPage({ params }: Props) {
   const latestAlert = bufferZoneAlerts[0];
   const hasDeforestationAlert =
     Boolean(bufferZone?.deforestationAlert) || bufferZoneAlerts.length > 0;
+
+  const satelliteTimelapse = await fetchAnnualSatelliteSnapshots({
+    projectId: adminProject.id,
+    projectName: adminProject.name,
+    startDate: adminProject.startDate,
+    polygonCoordinates: bufferZone?.polygonCoordinates,
+    baselineCanopyPercent: bufferZone?.forestBaseline?.forestCoverPercent,
+  });
 
   return (
     <>
@@ -165,6 +147,13 @@ export default async function ProjectPage({ params }: Props) {
         <ForestRegenerationSimulation
           species={adminProject.primarySpecies ?? 'Mixed Native Species'}
           climateZone={adminProject.climateZone ?? 'Tropical'}
+        />
+
+        <SatelliteCanopyTimelapse
+          projectId={adminProject.id}
+          projectName={adminProject.name}
+          location={adminProject.location}
+          initialData={satelliteTimelapse}
         />
 
         {bufferZone && (

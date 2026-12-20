@@ -45,6 +45,8 @@
     "deforestation:pull": "tsx lib/workers/deforestation-alerts.ts --once",
     "fire-risk:daily": "tsx lib/workers/fire-risk.ts --once",
     "email:anniversaries:send": "tsx lib/workers/anniversary-reminders.ts --once",
+    "email:annual-impact:send": "tsx lib/workers/annual-impact-summary.ts --once",
+    "email:forest-newsletter:send": "tsx lib/workers/forest-health-newsletter.ts --once",
     "test:load": "k6 run infra/load-tests/sponsor-load-test.js"
   },
   "dependencies": {
@@ -117,6 +119,7 @@
   "devDependencies": {
     "@commitlint/cli": "^20.4.2",
     "@commitlint/config-conventional": "^20.4.2",
+    "@electric-sql/pglite": "^0.6.0",
     "@playwright/test": "^1.40.0",
     "@tailwindcss/postcss": "^4",
     "@testing-library/dom": "^10.4.1",

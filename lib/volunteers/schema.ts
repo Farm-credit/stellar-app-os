@@ -7,6 +7,8 @@ export const eventSchema = z
     title: z.string().trim().min(1).max(120),
     location: z.string().trim().min(1).max(300),
     briefing: z.string().trim().min(1).max(5000),
+    capacity: z.number().int().min(1).max(10000),
+    requirements: z.string().trim().min(1).max(2000),
     startsAt: z.iso.datetime({ offset: true }),
     endsAt: z.iso.datetime({ offset: true }),
   })
@@ -40,8 +42,14 @@ export interface PlantingEvent {
   title: string;
   location: string;
   briefing: string;
+  /** Maximum number of volunteers that may RSVP. */
+  capacity: number;
+  /** What attendees must bring or satisfy to take part. */
+  requirements: string;
   starts_at: string;
   ends_at: string;
+  /** Number of RSVPs recorded so far (attached by list/detail queries). */
+  volunteer_count: number;
 }
 export interface Volunteer {
   id: string;
@@ -52,4 +60,15 @@ export interface Volunteer {
   role: (typeof VOLUNTEER_ROLES)[number];
   minutes: number | null;
   briefing_sent_at: string | null;
+  confirmation_sent_at: string | null;
+}
+export interface EventPhoto {
+  id: string;
+  event_id: string;
+  uploader_wallet: string;
+  storage_ref: string;
+  caption: string | null;
+  created_at: string;
+  /** Resolved at read time (CDN/signed S3 URL or IPFS gateway). */
+  url?: string | null;
 }

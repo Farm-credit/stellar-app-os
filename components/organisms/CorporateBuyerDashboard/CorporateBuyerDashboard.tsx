@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, useCallback } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AreaChart,
   Area,
@@ -77,19 +77,38 @@ const PIE_PALETTE = [
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 function fmt(n: number, digits = 0) {
-  return n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return n.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
 }
 
 function usd(n: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
+  return new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    maximumFractionDigits: 0,
+  }).format(n);
 }
 
 type TrendMetric = 'tonsRetired' | 'spend' | 'avgPricePerTon';
-type DateRange = 'all' | '2024' | '2025';
 
 // ─── CSV export helper ─────────────────────────────────────────────────────────
 function exportToCsv(purchases: OffsetPurchase[]) {
-  const headers = ['ID', 'Date', 'Project', 'Type', 'Country', 'Tons', 'Price/ton', 'Total Cost', 'Standard', 'Vintage', 'Status', 'Co-benefits'];
+  const headers = [
+    'ID',
+    'Date',
+    'Project',
+    'Type',
+    'Country',
+    'Tons',
+    'Price/ton',
+    'Total Cost',
+    'Standard',
+    'Vintage',
+    'Status',
+    'Co-benefits',
+  ];
   const rows = purchases.map((p) => [
     p.id,
     p.date,
@@ -126,13 +145,6 @@ const STATUS_LABEL: Record<OffsetPurchase['status'], string> = {
   pending: 'Pending',
 };
 
-const DATE_RANGE_LABELS: Record<DateRange, string> = {
-  '3m': 'Last 3 months',
-  '6m': 'Last 6 months',
-  '1y': 'Last 12 months',
-  all: 'All time',
-};
-
 // ─── KPI card ──────────────────────────────────────────────────────────────────
 interface KpiCardProps {
   label: string;
@@ -153,7 +165,12 @@ function KpiCard({ label, value, sub, icon: Icon, color, delta }: KpiCardProps) 
             <p className="mt-1.5 text-2xl font-bold text-white truncate">{value}</p>
             {sub && <p className="mt-0.5 text-xs text-white/40">{sub}</p>}
             {delta && (
-              <p className={cn('mt-1 text-xs font-medium', delta.positive ? 'text-stellar-green' : 'text-rose-400')}>
+              <p
+                className={cn(
+                  'mt-1 text-xs font-medium',
+                  delta.positive ? 'text-stellar-green' : 'text-rose-400'
+                )}
+              >
                 {delta.positive ? '▲' : '▼'} {delta.value} vs prior period
               </p>
             )}
@@ -177,7 +194,9 @@ function AnnualTargetCard({ purchasedTons }: { purchasedTons: number }) {
       <CardContent className="p-6">
         <div className="flex items-start justify-between gap-4 mb-4">
           <div>
-            <p className="text-xs font-medium uppercase tracking-wider text-white/50">{annualTarget.label}</p>
+            <p className="text-xs font-medium uppercase tracking-wider text-white/50">
+              {annualTarget.label}
+            </p>
             <p className="mt-1.5 text-2xl font-bold text-white">{pct}% complete</p>
             <p className="mt-0.5 text-xs text-white/40">
               {fmt(purchasedTons)} / {fmt(annualTarget.targetTons)} tCO₂e
@@ -222,23 +241,20 @@ export function CorporateBuyerDashboard() {
   const [showYoY, setShowYoY] = useState(false);
   const [dateRange, setDateRange] = useState<DateRange>('all');
   const [expandedProject, setExpandedProject] = useState<string | null>(null);
-  const [dateRange, setDateRange] = useState<DateRange>('all');
   const [typeFilter, setTypeFilter] = useState<string>('all');
 
   // Filter purchases by selected date range
-  const filteredPurchases = useMemo(() => {
-    if (dateRange === 'all') return mockPurchases;
-    return mockPurchases.filter((p) => p.date.startsWith(dateRange));
-  }, [dateRange]);
-
-  // Filter trend data by date range
-  const filteredTrends = useMemo(() => {
-    if (dateRange === 'all') return mockMonthlyTrends;
-    return mockMonthlyTrends.filter((t) => t.month.includes(dateRange.slice(2)));
-  }, [dateRange]);
+  const filteredPurchases = useMemo(
+    () => filterPurchasesByRange(mockPurchases, dateRange),
+    [dateRange]
+  );
 
   const summary = useMemo(() => computePortfolioSummary(filteredPurchases), [filteredPurchases]);
-  const allocations = useMemo(() => computeProjectAllocations(filteredPurchases), [filteredPurchases]);
+  const allTimeSummary = useMemo(() => computePortfolioSummary(mockPurchases), []);
+  const allocations = useMemo(
+    () => computeProjectAllocations(filteredPurchases),
+    [filteredPurchases]
+  );
   const coBenefits = useMemo(() => computeCoBenefits(filteredPurchases), [filteredPurchases]);
 
   // All unique project types for the filter dropdown
@@ -254,16 +270,6 @@ export function CorporateBuyerDashboard() {
   }, [allocations, typeFilter]);
 
   const handleExport = useCallback(() => exportToCsv(filteredPurchases), [filteredPurchases]);
-  // Filter purchases by selected date range
-  const filteredPurchases = useMemo(
-    () => filterPurchasesByRange(mockPurchases, dateRange),
-    [dateRange]
-  );
-
-  const summary = useMemo(() => computePortfolioSummary(filteredPurchases), [filteredPurchases]);
-  const allTimeSummary = useMemo(() => computePortfolioSummary(mockPurchases), []);
-  const allocations = useMemo(() => computeProjectAllocations(filteredPurchases), [filteredPurchases]);
-  const coBenefits = useMemo(() => computeCoBenefits(filteredPurchases), [filteredPurchases]);
 
   // Pie data: tons by project type
   const typeBreakdown = useMemo(() => {
@@ -307,13 +313,13 @@ export function CorporateBuyerDashboard() {
   const currentYearTons = mockMonthlyTrends
     .filter((m) => m.month.includes('24'))
     .reduce((s, m) => s + m.tonsRetired, 0);
-  const yoyDeltaPct = priorYearTons > 0
-    ? (((currentYearTons - priorYearTons) / priorYearTons) * 100).toFixed(0)
-    : '0';
+  const yoyDeltaPct =
+    priorYearTons > 0
+      ? (((currentYearTons - priorYearTons) / priorYearTons) * 100).toFixed(0)
+      : '0';
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700">
-
       {/* ── Header ── */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
@@ -321,39 +327,31 @@ export function CorporateBuyerDashboard() {
             Corporate Offset Dashboard
           </Text>
           <Text variant="muted" className="mt-1 text-base">
-            Acme Corp · portfolio as of {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+            Acme Corp · portfolio as of{' '}
+            {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
           </Text>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           {/* Date range filter */}
-          <div className="flex rounded-lg border border-white/10 overflow-hidden text-xs font-medium">
-            {(['all', '2024', '2025'] as DateRange[]).map((r) => (
           <div className="flex rounded-lg border border-white/10 overflow-hidden">
             {(['3m', '6m', '1y', 'all'] as DateRange[]).map((r) => (
               <button
                 key={r}
                 onClick={() => setDateRange(r)}
                 className={cn(
-                  'px-3 py-1.5 transition-colors',
-                  dateRange === r ? 'bg-white/10 text-white' : 'text-white/40 hover:text-white/70'
-                )}
-              >
-                {r === 'all' ? 'All time' : r}
-              </button>
-            ))}
-          </div>
-          <Button onClick={handleExport} variant="outline" className="gap-2 border-white/10 hover:bg-white/5">
                   'px-3 py-1.5 text-xs font-medium transition-colors',
-                  dateRange === r
-                    ? 'bg-white/10 text-white'
-                    : 'text-white/40 hover:text-white/70'
+                  dateRange === r ? 'bg-white/10 text-white' : 'text-white/40 hover:text-white/70'
                 )}
               >
                 {r === 'all' ? 'All' : r.toUpperCase()}
               </button>
             ))}
           </div>
-          <Button variant="outline" className="gap-2 border-white/10 hover:bg-white/5">
+          <Button
+            onClick={handleExport}
+            variant="outline"
+            className="gap-2 border-white/10 hover:bg-white/5"
+          >
             <Download className="h-4 w-4" />
             Export CSV
           </Button>
@@ -401,7 +399,6 @@ export function CorporateBuyerDashboard() {
 
       {/* ── Trend Analysis + Type Breakdown ── */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-
         {/* Trend chart – 2/3 width */}
         <Card className="lg:col-span-2 border-white/5 bg-stellar-navy/40">
           <CardHeader className="pb-2">
@@ -444,7 +441,6 @@ export function CorporateBuyerDashboard() {
           </CardHeader>
           <CardContent className="pt-0">
             <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={filteredTrends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <AreaChart data={trendData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="trendGradient" x1="0" y1="0" x2="0" y2="1">
@@ -467,7 +463,9 @@ export function CorporateBuyerDashboard() {
                   tick={{ fill: 'rgba(255,255,255,0.4)', fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(v) => (trendMetric === 'spend' ? `$${(v / 1000).toFixed(0)}k` : String(v))}
+                  tickFormatter={(v) =>
+                    trendMetric === 'spend' ? `$${(v / 1000).toFixed(0)}k` : String(v)
+                  }
                   width={48}
                 />
                 <Tooltip
@@ -479,8 +477,11 @@ export function CorporateBuyerDashboard() {
                   }}
                   labelStyle={{ color: 'rgba(255,255,255,0.7)' }}
                   itemStyle={{ color: trendColor[trendMetric] }}
-                  formatter={(v: number, name: string) => {
-                    const label = name.startsWith('prior') ? `Prior year ${trendLabel[trendMetric]}` : trendLabel[trendMetric];
+                  formatter={(value, name) => {
+                    const v = Number(value);
+                    const label = String(name).startsWith('prior')
+                      ? `Prior year ${trendLabel[trendMetric]}`
+                      : trendLabel[trendMetric];
                     if (trendMetric === 'spend') return [usd(v), label];
                     if (trendMetric === 'avgPricePerTon') return [`$${v.toFixed(2)}`, label];
                     return [`${fmt(v)} tCO₂e`, label];
@@ -514,7 +515,10 @@ export function CorporateBuyerDashboard() {
             {showYoY && (
               <div className="mt-2 flex items-center gap-4 text-xs text-white/40">
                 <span className="flex items-center gap-1.5">
-                  <span className="inline-block h-0.5 w-6 rounded" style={{ background: trendColor[trendMetric] }} />
+                  <span
+                    className="inline-block h-0.5 w-6 rounded"
+                    style={{ background: trendColor[trendMetric] }}
+                  />
                   Current year
                 </span>
                 <span className="flex items-center gap-1.5">
@@ -557,7 +561,7 @@ export function CorporateBuyerDashboard() {
                     borderRadius: 8,
                     fontSize: 12,
                   }}
-                  formatter={(v: number) => [`${fmt(v)} tCO₂e`]}
+                  formatter={(value) => `${fmt(Number(value))} tCO₂e`}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -581,7 +585,6 @@ export function CorporateBuyerDashboard() {
 
       {/* ── Co-benefits + Cost per ton bar ── */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-
         {/* Co-benefits panel with SDG badges */}
         <Card className="border-white/5 bg-stellar-navy/40">
           <CardHeader className="pb-2">
@@ -599,9 +602,13 @@ export function CorporateBuyerDashboard() {
                   <div className="flex items-center justify-between mb-1 gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-sm text-white/80 truncate">{cb.label}</span>
-                      {sdgs.map((n) => <SdgBadge key={n} sdg={n} />)}
+                      {sdgs.map((n) => (
+                        <SdgBadge key={n} sdg={n} />
+                      ))}
                     </div>
-                    <span className="text-xs text-white/40 shrink-0">{fmt(cb.tons)} t · {pct}%</span>
+                    <span className="text-xs text-white/40 shrink-0">
+                      {fmt(cb.tons)} t · {pct}%
+                    </span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-white/5 overflow-hidden">
                     <div
@@ -630,7 +637,11 @@ export function CorporateBuyerDashboard() {
                 layout="vertical"
                 margin={{ top: 0, right: 8, left: 0, bottom: 0 }}
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" horizontal={false} />
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  stroke="rgba(255,255,255,0.05)"
+                  horizontal={false}
+                />
                 <XAxis
                   type="number"
                   tick={{ fill: 'rgba(255,255,255,0.4)', fontSize: 11 }}
@@ -655,7 +666,7 @@ export function CorporateBuyerDashboard() {
                     fontSize: 12,
                   }}
                   cursor={{ fill: 'rgba(255,255,255,0.03)' }}
-                  formatter={(v: number) => [`$${v.toFixed(2)} / tCO₂e`]}
+                  formatter={(value) => `$${Number(value).toFixed(2)} / tCO₂e`}
                 />
                 {/* Portfolio avg price reference line */}
                 <ReferenceLine
@@ -708,8 +719,21 @@ export function CorporateBuyerDashboard() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-white/5">
-                {['Project', 'Type', 'Location', 'Standard', 'Vintage', 'Tons', 'Spend', '$/ton', 'Co-benefits'].map((h) => (
-                  <th key={h} className="pb-2 pr-4 text-left text-xs font-medium uppercase tracking-wider text-white/40 whitespace-nowrap">
+                {[
+                  'Project',
+                  'Type',
+                  'Location',
+                  'Standard',
+                  'Vintage',
+                  'Tons',
+                  'Spend',
+                  '$/ton',
+                  'Co-benefits',
+                ].map((h) => (
+                  <th
+                    key={h}
+                    className="pb-2 pr-4 text-left text-xs font-medium uppercase tracking-wider text-white/40 whitespace-nowrap"
+                  >
                     {h}
                   </th>
                 ))}
@@ -742,7 +766,9 @@ export function CorporateBuyerDashboard() {
                           {a.country}
                         </span>
                       </td>
-                      <td className="py-3 pr-4 text-white/60 whitespace-nowrap">{a.verificationStandard}</td>
+                      <td className="py-3 pr-4 text-white/60 whitespace-nowrap">
+                        {a.verificationStandard}
+                      </td>
                       <td className="py-3 pr-4 text-white/60">{a.vintage}</td>
                       <td className="py-3 pr-4 font-medium text-white">{fmt(a.tons)}</td>
                       <td className="py-3 pr-4 text-white/80">{usd(a.spend)}</td>
@@ -769,8 +795,18 @@ export function CorporateBuyerDashboard() {
                             <table className="w-full text-xs">
                               <thead>
                                 <tr className="border-b border-white/5">
-                                  {['Date', 'Tons', 'Price/t', 'Total', 'Status', 'Certificate'].map((h) => (
-                                    <th key={h} className="px-4 py-2 text-left font-medium text-white/30 uppercase tracking-wider whitespace-nowrap">
+                                  {[
+                                    'Date',
+                                    'Tons',
+                                    'Price/t',
+                                    'Total',
+                                    'Status',
+                                    'Certificate',
+                                  ].map((h) => (
+                                    <th
+                                      key={h}
+                                      className="px-4 py-2 text-left font-medium text-white/30 uppercase tracking-wider whitespace-nowrap"
+                                    >
                                       {h}
                                     </th>
                                   ))}
@@ -779,14 +815,20 @@ export function CorporateBuyerDashboard() {
                               <tbody className="divide-y divide-white/5">
                                 {purchases.map((p) => (
                                   <tr key={p.id} className="hover:bg-white/[0.02]">
-                                    <td className="px-4 py-2 text-white/50">{new Date(p.date).toLocaleDateString('en-US')}</td>
+                                    <td className="px-4 py-2 text-white/50">
+                                      {new Date(p.date).toLocaleDateString('en-US')}
+                                    </td>
                                     <td className="px-4 py-2 text-white/80">{fmt(p.tons)}</td>
-                                    <td className="px-4 py-2 text-white/80">${p.pricePerTon.toFixed(2)}</td>
+                                    <td className="px-4 py-2 text-white/80">
+                                      ${p.pricePerTon.toFixed(2)}
+                                    </td>
                                     <td className="px-4 py-2 text-white/80">{usd(p.totalCost)}</td>
                                     <td className="px-4 py-2">
                                       <span className="flex items-center gap-1">
                                         {STATUS_ICON[p.status]}
-                                        <span className="text-white/60">{STATUS_LABEL[p.status]}</span>
+                                        <span className="text-white/60">
+                                          {STATUS_LABEL[p.status]}
+                                        </span>
                                       </span>
                                     </td>
                                     <td className="px-4 py-2">
@@ -825,7 +867,7 @@ export function CorporateBuyerDashboard() {
         </CardHeader>
         <CardContent className="pt-0">
           <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={filteredTrends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <BarChart data={mockMonthlyTrends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
               <XAxis
                 dataKey="month"
@@ -857,21 +899,34 @@ export function CorporateBuyerDashboard() {
                   borderRadius: 8,
                   fontSize: 12,
                 }}
-                formatter={(v: number, name: string) =>
-                  name === 'tonsRetired' ? [`${fmt(v)} tCO₂e`, 'Tons Retired'] : [usd(v), 'Spend']
+                formatter={(value, name) =>
+                  String(name) === 'tonsRetired'
+                    ? [`${fmt(Number(value))} tCO₂e`, 'Tons Retired']
+                    : [usd(Number(value)), 'Spend']
                 }
               />
               <Legend
                 wrapperStyle={{ color: 'rgba(255,255,255,0.5)', fontSize: 12 }}
                 formatter={(v) => (v === 'tonsRetired' ? 'Tons Retired' : 'Spend')}
               />
-              <Bar yAxisId="tons" dataKey="tonsRetired" fill={COLORS.green} radius={[3, 3, 0, 0]} opacity={0.85} />
-              <Bar yAxisId="spend" dataKey="spend" fill={COLORS.blue} radius={[3, 3, 0, 0]} opacity={0.7} />
+              <Bar
+                yAxisId="tons"
+                dataKey="tonsRetired"
+                fill={COLORS.green}
+                radius={[3, 3, 0, 0]}
+                opacity={0.85}
+              />
+              <Bar
+                yAxisId="spend"
+                dataKey="spend"
+                fill={COLORS.blue}
+                radius={[3, 3, 0, 0]}
+                opacity={0.7}
+              />
             </BarChart>
           </ResponsiveContainer>
         </CardContent>
       </Card>
-
     </div>
   );
 }

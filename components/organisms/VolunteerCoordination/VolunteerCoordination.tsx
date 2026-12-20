@@ -1,7 +1,12 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
-import { VOLUNTEER_ROLES, type PlantingEvent, type Volunteer } from '@/lib/volunteers/schema';
+import {
+  VOLUNTEER_ROLES,
+  type EventPhoto,
+  type PlantingEvent,
+  type Volunteer,
+} from '@/lib/volunteers/schema';
 
 const field = 'w-full rounded-lg border border-gray-300 bg-white p-3 text-gray-900';
 const button = 'rounded-lg bg-stellar-purple px-4 py-2 font-medium text-white disabled:opacity-50';
@@ -26,6 +31,7 @@ export function VolunteerCoordination() {
   const [wallet, setWallet] = useState('');
   const [selected, setSelected] = useState<PlantingEvent | null>(null);
   const [volunteers, setVolunteers] = useState<Volunteer[]>([]);
+  const [photos, setPhotos] = useState<EventPhoto[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -54,9 +60,15 @@ export function VolunteerCoordination() {
   }
   async function loadEvent(id: string) {
     const data = await api<{ event: PlantingEvent; volunteers: Volunteer[] }>(`/${id}`);
-    setSelected(data.event);
-    setVolunteers(data.volunteers);
+    setSelected(data.event ?? null);
+    setVolunteers(data.volunteers ?? []);
     setCreating(false);
+    try {
+      const gallery = await api<{ photos: EventPhoto[] }>(`/${id}/photos`);
+      setPhotos(gallery.photos ?? []);
+    } catch {
+      setPhotos([]);
+    }
   }
   async function signIn() {
     const { requestAccess, signMessage } = await import('@stellar/freighter-api');
@@ -87,6 +99,8 @@ export function VolunteerCoordination() {
   const own = volunteers.find((volunteer) => volunteer.wallet === wallet);
   const ended = Boolean(selected && new Date(selected.ends_at).getTime() <= Date.now());
   const started = Boolean(selected && new Date(selected.starts_at).getTime() <= Date.now());
+  const signedUpCount = selected?.volunteer_count ?? 0;
+  const full = Boolean(selected && signedUpCount >= selected.capacity);
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,6 +112,8 @@ export function VolunteerCoordination() {
           title: form.get('title'),
           location: form.get('location'),
           briefing: form.get('briefing'),
+          capacity: Number(form.get('capacity')),
+          requirements: form.get('requirements'),
           startsAt: new Date(String(form.get('startsAt'))).toISOString(),
           endsAt: new Date(String(form.get('endsAt'))).toISOString(),
         }),
@@ -117,7 +133,29 @@ export function VolunteerCoordination() {
         body: JSON.stringify(Object.fromEntries(form)),
       });
       await loadEvent(selected.id);
-      setNotice('You are signed up. Your briefing will arrive by email before the event.');
+      setNotice(
+        'You are signed up. A confirmation email with the date, location, and requirements is on its way; your briefing follows before the event.'
+      );
+    });
+  }
+  function uploadPhoto(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    // Capture the element now: currentTarget is nulled once this handler returns.
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    if (!selected) return;
+    void act(async () => {
+      // Multipart upload: the browser must set the boundary, so skip JSON headers.
+      const response = await fetch(`/api/planting/events/${selected.id}/photos`, {
+        method: 'POST',
+        body: form,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Upload failed');
+      const gallery = await api<{ photos: EventPhoto[] }>(`/${selected.id}/photos`);
+      setPhotos(gallery.photos);
+      formElement.reset();
+      setNotice('Photo uploaded to the event gallery.');
     });
   }
   async function update(input: Record<string, unknown>) {
@@ -146,6 +184,7 @@ export function VolunteerCoordination() {
                 onClick={() => {
                   setCreating(true);
                   setSelected(null);
+                  setPhotos([]);
                 }}
               >
                 Create event
@@ -159,6 +198,7 @@ export function VolunteerCoordination() {
                     setWallet('');
                     setSelected(null);
                     setVolunteers([]);
+                    setPhotos([]);
                     setCreating(false);
                   })
                 }
@@ -197,6 +237,9 @@ export function VolunteerCoordination() {
               <h2 className="font-bold">{event.title}</h2>
               <p>{event.location}</p>
               <p className="mt-2 text-sm text-gray-600">{date(event.starts_at)}</p>
+              <p className="text-sm text-gray-600">
+                {event.volunteer_count ?? 0}/{event.capacity} volunteers
+              </p>
               <p className="text-sm text-stellar-purple">
                 {event.coordinator_wallet === wallet
                   ? 'You coordinate this event'
@@ -219,13 +262,38 @@ export function VolunteerCoordination() {
                 Meeting location
                 <input className={field} name="location" required maxLength={300} />
               </label>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  Starts (your local time)
+                  <input className={field} name="startsAt" type="datetime-local" required />
+                </label>
+                <label className="block">
+                  Ends (your local time)
+                  <input className={field} name="endsAt" type="datetime-local" required />
+                </label>
+              </div>
               <label className="block">
-                Starts (your local time)
-                <input className={field} name="startsAt" type="datetime-local" required />
+                Volunteer capacity
+                <input
+                  className={field}
+                  name="capacity"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  required
+                  defaultValue={40}
+                />
               </label>
               <label className="block">
-                Ends (your local time)
-                <input className={field} name="endsAt" type="datetime-local" required />
+                Requirements for volunteers
+                <textarea
+                  className={field}
+                  name="requirements"
+                  required
+                  maxLength={2000}
+                  rows={3}
+                  placeholder="What to bring, age limits, safety gear, and any skills needed"
+                />
               </label>
               <label className="block">
                 Volunteer briefing
@@ -239,8 +307,9 @@ export function VolunteerCoordination() {
                 />
               </label>
               <p className="text-sm text-gray-600">
-                Volunteers can join as diggers, photographers, or team leads. You can adjust
-                assignments before the event. Briefings are emailed within 24 hours of the start.
+                Volunteers can join as diggers, photographers, or team leads up to the capacity you
+                set. Each RSVP receives an instant confirmation email with the logistics; briefings
+                are emailed within 24 hours of the start.
               </p>
               <button className={button} disabled={busy}>
                 Create event
@@ -254,12 +323,20 @@ export function VolunteerCoordination() {
                 <p>
                   {date(selected.starts_at)} – {date(selected.ends_at)}
                 </p>
+                <p className="mt-1 text-sm font-medium text-stellar-purple">
+                  {signedUpCount} of {selected.capacity} volunteer spots filled
+                  {full && !started ? ' — event is full' : ''}
+                </p>
+              </div>
+              <div>
+                <h3 className="font-semibold">Requirements</h3>
+                <p className="whitespace-pre-wrap">{selected.requirements}</p>
               </div>
               <div>
                 <h3 className="font-semibold">Planting-day briefing</h3>
                 <p className="whitespace-pre-wrap">{selected.briefing}</p>
               </div>
-              {!own && !started && (
+              {!own && !started && !full && (
                 <form onSubmit={join} className="space-y-3">
                   <h3 className="font-bold">Join this event</h3>
                   <label className="block">
@@ -267,7 +344,7 @@ export function VolunteerCoordination() {
                     <input className={field} name="name" required maxLength={100} />
                   </label>
                   <label className="block">
-                    Briefing email
+                    Confirmation email
                     <input className={field} name="email" type="email" required maxLength={254} />
                   </label>
                   <label className="block">
@@ -281,12 +358,18 @@ export function VolunteerCoordination() {
                     </select>
                   </label>
                   <p className="text-sm">
-                    Your contact details are visible only to you and this event’s coordinator.
+                    Your contact details are visible only to you and this event’s coordinator. A
+                    confirmation email with the logistics arrives as soon as you sign up.
                   </p>
                   <button disabled={busy} className={button}>
                     Sign up
                   </button>
                 </form>
+              )}
+              {!own && !started && full && (
+                <p className="rounded-lg bg-amber-50 p-3 text-amber-900">
+                  This event has reached its volunteer capacity.
+                </p>
               )}
               {started && !own && <p>Sign-up has closed for this event.</p>}
               <h3 className="font-bold">
@@ -324,6 +407,10 @@ export function VolunteerCoordination() {
                     <p>{roleLabel(volunteer.role)}</p>
                   )}
                   <p className="text-sm">
+                    {volunteer.confirmation_sent_at
+                      ? 'Confirmation email sent'
+                      : 'Confirmation email pending'}
+                    {' · '}
                     {volunteer.briefing_sent_at
                       ? 'Briefing sent'
                       : started
@@ -377,6 +464,58 @@ export function VolunteerCoordination() {
                   )}
                 </div>
               ))}
+              {coordinator && ended && (
+                <form onSubmit={uploadPhoto} className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-bold">Post-event photos</h3>
+                  <p className="text-sm text-gray-600">
+                    Upload photos from the planting day. They appear in the public event gallery for
+                    sponsors and volunteers.
+                  </p>
+                  <label className="block">
+                    Photo (JPEG, PNG, or WebP, max 8 MB)
+                    <input
+                      className={field}
+                      type="file"
+                      name="photo"
+                      accept="image/jpeg,image/png,image/webp"
+                      required
+                    />
+                  </label>
+                  <label className="block">
+                    Caption (optional)
+                    <input className={field} name="caption" maxLength={300} />
+                  </label>
+                  <button disabled={busy} className={button}>
+                    Upload photo
+                  </button>
+                </form>
+              )}
+              {photos.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="font-bold">Event photos</h3>
+                  <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                    {photos.map((photo) => (
+                      <figure key={photo.id} className="space-y-1">
+                        {photo.url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={photo.url}
+                            alt={photo.caption ?? 'Planting event photo'}
+                            className="aspect-square w-full rounded-lg object-cover"
+                          />
+                        ) : (
+                          <div className="flex aspect-square w-full items-center justify-center rounded-lg bg-gray-100 text-sm text-gray-500">
+                            Photo
+                          </div>
+                        )}
+                        {photo.caption && (
+                          <figcaption className="text-sm text-gray-600">{photo.caption}</figcaption>
+                        )}
+                      </figure>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p>Choose an event to view its briefing, join the crew, or manage volunteer roles.</p>

@@ -39,6 +39,7 @@ const SAFE_SUBSCRIPTION_COLUMNS = `
 `;
 
 export interface WebhookDeliveryWithEndpointRow extends WebhookDeliveryRow {
+  endpoint_url?: string;
   subscription_url?: string;
   subscription_public_id?: string | null;
 }
@@ -347,56 +348,81 @@ export interface ListDeliveriesFilter {
   subscriptionId?: number;
   subscriptionPublicId?: string;
   apiKeyId?: number;
-  status?: string;
+  status?: DeliveryStatus | string;
   eventType?: string;
   limit?: number;
   offset?: number;
 }
 
+export interface ListDeliveriesResult {
+  deliveries: WebhookDeliveryWithEndpointRow[];
+  total: number;
+}
+
+/**
+ * List webhook deliveries joined with their subscription endpoint URL,
+ * supporting optional filtering and pagination.
+ */
 export async function listDeliveries(
   pool: Pool,
   filters: ListDeliveriesFilter = {}
-): Promise<WebhookDeliveryWithEndpointRow[]> {
-  const where: string[] = ['1=1'];
-  const values: unknown[] = [];
+): Promise<ListDeliveriesResult> {
+  const conditions: string[] = [];
+  const filterValues: unknown[] = [];
 
   if (filters.subscriptionId !== undefined) {
-    values.push(filters.subscriptionId);
-    where.push(`d.subscription_id = $${values.length}`);
+    filterValues.push(filters.subscriptionId);
+    conditions.push(`d.subscription_id = $${filterValues.length}`);
   }
   if (filters.subscriptionPublicId !== undefined) {
-    values.push(filters.subscriptionPublicId);
-    where.push(`s.public_id = $${values.length}`);
+    filterValues.push(filters.subscriptionPublicId);
+    conditions.push(`s.public_id = $${filterValues.length}`);
   }
   if (filters.apiKeyId !== undefined) {
-    values.push(filters.apiKeyId);
-    where.push(`s.api_key_id = $${values.length}`);
+    filterValues.push(filters.apiKeyId);
+    conditions.push(`s.api_key_id = $${filterValues.length}`);
   }
   if (filters.status && filters.status !== 'all') {
-    values.push(filters.status);
-    where.push(`d.status = $${values.length}::webhook_delivery_status`);
+    filterValues.push(filters.status);
+    conditions.push(`d.status = $${filterValues.length}::webhook_delivery_status`);
   }
   if (filters.eventType && filters.eventType !== 'all') {
-    values.push(filters.eventType);
-    where.push(`d.event_type = $${values.length}`);
+    filterValues.push(filters.eventType);
+    conditions.push(`d.event_type = $${filterValues.length}`);
   }
 
-  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const limit = Math.min(Math.max(filters.limit ?? 50, 1), 500);
   const offset = Math.max(filters.offset ?? 0, 0);
-  values.push(limit, offset);
+
+  const countResult = await pool.query<{ total: number }>(
+    `SELECT COUNT(*)::int AS total
+       FROM webhook_deliveries d
+       INNER JOIN webhook_subscriptions s ON s.id = d.subscription_id
+       ${whereClause}`,
+    filterValues
+  );
+
+  const limitParam = filterValues.length + 1;
+  const offsetParam = filterValues.length + 2;
 
   const { rows } = await pool.query<WebhookDeliveryWithEndpointRow>(
     `SELECT d.*,
+            s.url AS endpoint_url,
             s.url AS subscription_url,
             s.public_id AS subscription_public_id
        FROM webhook_deliveries d
-       JOIN webhook_subscriptions s ON s.id = d.subscription_id
-      WHERE ${where.join(' AND ')}
-      ORDER BY d.created_at DESC
-      LIMIT $${values.length - 1} OFFSET $${values.length}`,
-    values
+       INNER JOIN webhook_subscriptions s ON s.id = d.subscription_id
+       ${whereClause}
+      ORDER BY d.created_at DESC, d.id DESC
+      LIMIT $${limitParam} OFFSET $${offsetParam}`,
+    [...filterValues, limit, offset]
   );
-  return rows;
+
+  return {
+    deliveries: rows,
+    total: Number(countResult.rows[0]?.total ?? 0),
+  };
 }
 
 /**

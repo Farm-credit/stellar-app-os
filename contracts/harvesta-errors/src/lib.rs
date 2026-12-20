@@ -155,6 +155,14 @@ pub enum HarvestaError {
 
     // ── Wholesale multi-signature approval (issue #1089) ──────────────────────
     WholesaleOrderNotFound = 118,
+
+    // ── Refundable dispute fee (tree-escrow) ──────────────────────────────────
+    /// Configured dispute fee must be strictly positive.
+    InvalidDisputeFee = 119,
+    /// Caller is neither the donor nor the farmer of the target escrow.
+    NotEscrowParty = 120,
+    /// No positive dispute fee has been configured by the admin yet.
+    DisputeFeeNotConfigured = 121,
 }
 
 #[contracterror]
@@ -298,6 +306,9 @@ pub const ALL_HARVESTA_ERRORS: &[HarvestaError] = &[
     HarvestaError::InsuranceAlreadyClaimed,
     HarvestaError::InsuranceAlreadyPurchased,
     HarvestaError::WholesaleOrderNotFound,
+    HarvestaError::InvalidDisputeFee,
+    HarvestaError::NotEscrowParty,
+    HarvestaError::DisputeFeeNotConfigured,
 ];
 
 /// Every code in the shared governance error enum.

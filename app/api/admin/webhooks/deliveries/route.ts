@@ -26,7 +26,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         ? Number(rawSubId)
         : undefined;
 
-    const rows = await listDeliveries(getPool(), {
+    const { deliveries: rows, total } = await listDeliveries(getPool(), {
       subscriptionId,
       subscriptionPublicId,
       status,
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const deliveries = rows.map(toDeliveryDto);
     return NextResponse.json({
       deliveries,
-      total: deliveries.length,
+      total,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

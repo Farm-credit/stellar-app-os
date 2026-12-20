@@ -40,7 +40,7 @@ export async function GET(
     const limit = Number(url.searchParams.get('limit') ?? '50');
     const offset = Number(url.searchParams.get('offset') ?? '0');
 
-    const deliveries = await listDeliveries(pool, {
+    const { deliveries, total } = await listDeliveries(pool, {
       subscriptionId: row.id,
       apiKeyId: auth.caller.apiKeyId,
       status,
@@ -52,7 +52,7 @@ export async function GET(
     return NextResponse.json(
       {
         deliveries: deliveries.map(toDeliveryDto),
-        total: deliveries.length,
+        total,
       },
       { status: 200, headers: auth.headers }
     );

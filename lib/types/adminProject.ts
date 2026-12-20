@@ -44,6 +44,24 @@ export interface AdminActivityLogEntry {
 }
 
 /**
+ * Forest cover and counterfactual loss baseline for a buffer zone, used to
+ * estimate deforestation prevention impact (issue #1700). See
+ * `lib/deforestation/preventionImpact.ts` for the methodology.
+ */
+export interface BufferForestBaseline {
+  /** Share of the buffer under tree cover at designation, 0–100 (Hansen et al. 2013). */
+  forestCoverPercent: number;
+  /** Compound annual forest loss rate in matched unprotected land nearby, % per year. */
+  baselineAnnualLossPercent: number;
+  /** Share of baseline loss prevented by protection, 0–100 (Andam et al. 2008). */
+  protectionEffectivenessPercent: number;
+  /** ISO-8601 date protection of the buffer began. */
+  protectedSince: string;
+  /** Where the baseline figures come from, e.g. dataset and assessment year. */
+  dataSource: string;
+}
+
+/**
  * A designated forest protection buffer zone around a reforestation project.
  * Implements issue #1714.
  */
@@ -58,6 +76,8 @@ export interface ProjectBufferZone {
   lastCheckedAt?: string;
   /** Human-readable description of the protection designation. */
   designationLabel?: string;
+  /** Forest cover / loss baseline for deforestation prevention impact (issue #1700). */
+  forestBaseline?: BufferForestBaseline;
 }
 
 export interface AdminProjectDetail {

@@ -106,6 +106,8 @@ export interface DeliverOptions {
   dnsLookup?: DnsLookupFn;
   allowHttpLocalhost?: boolean;
   skipUrlValidation?: boolean;
+  /** Optional idempotency key forwarded as the Idempotency-Key header. */
+  idempotencyKey?: string;
 }
 
 export interface ExtendedAttemptResult extends AttemptResult {
@@ -150,12 +152,12 @@ export async function deliver(
       };
     }
   }
-
   const rawBody = JSON.stringify(envelope);
   const headers = {
     'Content-Type': 'application/json',
     'User-Agent': 'Harvesta-Webhooks/1',
     'X-Webhook-Event': envelope.type,
+    'Idempotency-Key': opts.idempotencyKey ?? envelope.id,
     ...buildSignatureHeaders(rawBody, secret, envelope.id, undefined, opts.previousSecret),
   };
 
@@ -220,6 +222,8 @@ export async function deliver(
 export interface DispatchRuntimeOptions {
   dnsLookup?: DnsLookupFn;
   allowHttpLocalhost?: boolean;
+  /** Optional idempotency key forwarded as the Idempotency-Key header. */
+  idempotencyKey?: string;
 }
 
 /**
@@ -272,6 +276,7 @@ export async function attemptDelivery(
     previousSecret,
     dnsLookup: runtimeOptions.dnsLookup,
     allowHttpLocalhost: runtimeOptions.allowHttpLocalhost,
+    idempotencyKey: runtimeOptions.idempotencyKey,
   });
 
   const attemptCount = delivery.attempt_count + 1;
@@ -411,6 +416,11 @@ export function isRetryable(delivery: WebhookDeliveryRow): boolean {
   return delivery.status !== 'success' && delivery.attempt_count < delivery.max_attempts;
 }
 
+export interface RetryDeliveryOptions extends DispatchRuntimeOptions {
+  /** Allow manual retry even when automatic max_attempts has been reached. */
+  force?: boolean;
+}
+
 /**
  * Manually retry a single delivery (e.g. from the admin viewer). Returns the
  * updated row, or null if the delivery / subscription no longer exists or the
@@ -419,17 +429,21 @@ export function isRetryable(delivery: WebhookDeliveryRow): boolean {
 export async function retryDelivery(
   pool: Pool,
   deliveryId: number,
-  runtimeOptions: DispatchRuntimeOptions = {}
+  options: RetryDeliveryOptions = {}
 ): Promise<WebhookDeliveryRow | null> {
   const delivery = await getDeliveryById(pool, deliveryId);
-  if (!delivery || !isRetryable(delivery)) {
+  if (!delivery) {
+    return null;
+  }
+  const canRetry = options.force ? delivery.status !== 'success' : isRetryable(delivery);
+  if (!canRetry) {
     return null;
   }
   const subscription = await getSubscriptionForDispatchById(pool, delivery.subscription_id);
   if (!subscription) {
     return null;
   }
-  return attemptDelivery(pool, delivery, subscription, runtimeOptions);
+  return attemptDelivery(pool, delivery, subscription, options);
 }
 
 /**

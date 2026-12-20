@@ -4,6 +4,12 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { dbQuery } = vi.hoisted(() => ({ dbQuery: vi.fn() }));
+
+vi.mock('@/lib/db/client', () => ({
+  getPool: () => ({ query: dbQuery }),
+}));
+
 // Keep the test hermetic: the default tree source goes through
 // `getSponsorImpact`, which only needs the kg-per-tree constant from this
 // module, so the heavy Stellar SDK import is mocked out — matching
@@ -20,6 +26,7 @@ vi.mock('@/lib/stellar/tree-asset', () => ({
 import {
   BuyerAnalyticsError,
   aggregateBuyerAnalytics,
+  loadAnalyticsProjectMetadata,
   parseBuyerAnalyticsQuery,
   parseBuyerAnalyticsRequest,
   resolveBuyerAnalyticsSources,
@@ -280,6 +287,22 @@ describe('aggregateBuyerAnalytics — totals', () => {
 
 describe('aggregateBuyerAnalytics — co-benefits', () => {
   it('aggregates co-benefits across purchased projects', async () => {
+    dbQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          project_id: 'proj-001',
+          project_type: 'Reforestation',
+          project_location: 'Brazil, Amazon Basin',
+          co_benefits: ['Biodiversity', 'Water Conservation', 'Indigenous Communities'],
+        },
+        {
+          project_id: 'proj-002',
+          project_type: 'Renewable Energy',
+          project_location: 'Texas, USA',
+          co_benefits: ['Clean Energy', 'Job Creation'],
+        },
+      ],
+    });
     const summary = await aggregate();
 
     const biodiversity = summary.coBenefits.find((entry) => entry.name === 'Biodiversity');
@@ -306,6 +329,22 @@ describe('aggregateBuyerAnalytics — co-benefits', () => {
 
 describe('aggregateBuyerAnalytics — supply chain', () => {
   it('returns a per-project chain of custody ordered by tonnes', async () => {
+    dbQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          project_id: 'proj-001',
+          project_type: 'Reforestation',
+          project_location: 'Brazil, Amazon Basin',
+          co_benefits: ['Biodiversity', 'Water Conservation', 'Indigenous Communities'],
+        },
+        {
+          project_id: 'proj-002',
+          project_type: 'Renewable Energy',
+          project_location: 'Texas, USA',
+          co_benefits: ['Clean Energy', 'Job Creation'],
+        },
+      ],
+    });
     const summary = await aggregate();
 
     expect(summary.supplyChain.map((project) => project.projectId)).toEqual([
@@ -623,5 +662,63 @@ describe('aggregateBuyerAnalytics — robustness', () => {
     expect(summary.totals.costPerTonUsd).toBeGreaterThan(0);
     expect(summary.supplyChain.length).toBeGreaterThan(0);
     expect(summary.trends.points.length).toBeGreaterThan(0);
+  });
+
+  it('queries PostgreSQL metadata with parameterized date and region filters', async () => {
+    dbQuery.mockResolvedValueOnce({
+      rows: [
+        {
+          project_id: 'proj-001',
+          project_type: 'Reforestation',
+          project_location: 'Brazil, Amazon Basin',
+          co_benefits: ['Biodiversity', 'Water Conservation'],
+        },
+      ],
+    });
+
+    const metadata = await loadAnalyticsProjectMetadata(['proj-001'], {
+      from: '2026-01-01T00:00:00.000Z',
+      to: '2026-12-31T23:59:59.000Z',
+      region: 'Brazil',
+    });
+
+    expect(metadata.get('proj-001')).toEqual({
+      type: 'Reforestation',
+      location: 'Brazil, Amazon Basin',
+      coBenefits: ['Biodiversity', 'Water Conservation'],
+    });
+    expect(dbQuery).toHaveBeenCalledWith(expect.stringContaining('indexed_transactions'), [
+      ['proj-001'],
+      '2026-01-01T00:00:00.000Z',
+      '2026-12-31T23:59:59.000Z',
+      'Brazil',
+    ]);
+  });
+
+  it('parses and applies the region filter', async () => {
+    const parsed = parseBuyerAnalyticsQuery(
+      new URLSearchParams('buyerId=buyer-demo&region=Indonesia')
+    );
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.data.region).toBe('Indonesia');
+    }
+
+    dbQuery.mockResolvedValueOnce({ rows: [] });
+    const summary = await aggregateBuyerAnalytics(
+      { buyerId: 'buyer-demo', region: 'Indonesia' },
+      {
+        sources: [
+          createSource('buyer-ledger', [
+            { ...ACTIVE_CREDIT, location: 'Brazil, Amazon Basin' },
+            { ...RETIRED_CREDIT, location: 'Indonesia, Coastal Regions' },
+          ]),
+        ],
+        now: FROZEN_NOW,
+      }
+    );
+
+    expect(summary.totals.purchaseCount).toBe(1);
+    expect(summary.supplyChain[0]?.projectId).toBe('proj-002');
   });
 });
