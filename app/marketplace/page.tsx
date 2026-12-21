@@ -9,8 +9,10 @@ import { MarketplaceFilters } from '@/components/molecules/MarketplaceFilters';
 import { PaginationControl } from '@/components/molecules/PaginationControl';
 import { Text } from '@/components/atoms/Text';
 import { Button } from '@/components/atoms/Button';
+import { Select } from '@/components/atoms/Select';
 import Link from 'next/link';
 import { getMockMarketplaceListings } from '@/lib/api/mock/marketplaceListings';
+import { filterByVintageRange } from '@/lib/utils/vintageEligibility';
 import type { FundingStatus, ProjectType, SortOption } from '@/lib/types/marketplace';
 import { CertificationFilter } from '@/components/marketplace/CertificationFilter';
 import { credentialsForListing } from '@/lib/services/farmer-credentials';
@@ -76,6 +78,14 @@ function normalizeListingKind(kind?: string | null): ListingKind | null {
   return null;
 }
 
+const VINTAGE_YEAR_OPTIONS = [2020, 2021, 2022, 2023, 2024, 2025, 2026];
+
+function normalizeVintageYear(value?: string | null): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100 ? parsed : null;
+}
+
 function normalizeCertificationProvider(provider?: string | null): CertificationProvider | null {
   if (CERTIFICATION_PROVIDERS.includes(provider as CertificationProvider)) {
     return provider as CertificationProvider;
@@ -100,6 +110,8 @@ function MarketplacePageContent() {
   const selectedCertificationProvider = normalizeCertificationProvider(
     searchParams.get('provider')
   );
+  const selectedVintageMin = normalizeVintageYear(searchParams.get('vintageMin'));
+  const selectedVintageMax = normalizeVintageYear(searchParams.get('vintageMax'));
 
   const data = useMemo(
     () =>
@@ -140,8 +152,19 @@ function MarketplacePageContent() {
       });
     }
 
+    if (selectedVintageMin !== null || selectedVintageMax !== null) {
+      listings = filterByVintageRange(listings, selectedVintageMin, selectedVintageMax);
+    }
+
     return listings;
-  }, [data.listings, selectedCertification, selectedListingKind, selectedCertificationProvider]);
+  }, [
+    data.listings,
+    selectedCertification,
+    selectedListingKind,
+    selectedCertificationProvider,
+    selectedVintageMin,
+    selectedVintageMax,
+  ]);
   const activeFilterCount = useMemo(
     () =>
       [
@@ -151,6 +174,8 @@ function MarketplacePageContent() {
         selectedCertification,
         selectedListingKind,
         selectedCertificationProvider,
+        selectedVintageMin,
+        selectedVintageMax,
         searchQuery,
       ].filter(Boolean).length,
     [
@@ -160,6 +185,8 @@ function MarketplacePageContent() {
       selectedCertification,
       selectedListingKind,
       selectedCertificationProvider,
+      selectedVintageMin,
+      selectedVintageMax,
       searchQuery,
     ]
   );
@@ -175,6 +202,8 @@ function MarketplacePageContent() {
       certification?: SustainabilityCertification | null;
       kind?: ListingKind | null;
       provider?: CertificationProvider | null;
+      vintageMin?: number | null;
+      vintageMax?: number | null;
     }) => {
       const newParams = new URLSearchParams();
 
@@ -190,6 +219,10 @@ function MarketplacePageContent() {
       const kind = params.kind !== undefined ? params.kind : selectedListingKind;
       const provider =
         params.provider !== undefined ? params.provider : selectedCertificationProvider;
+      const vintageMin =
+        params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
+      const vintageMax =
+        params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
 
       if (page > 1) newParams.set('page', page.toString());
       if (type) newParams.set('type', type);
@@ -200,6 +233,8 @@ function MarketplacePageContent() {
       if (certification) newParams.set('certification', certification);
       if (kind) newParams.set('kind', kind);
       if (provider) newParams.set('provider', provider);
+      if (vintageMin !== null) newParams.set('vintageMin', vintageMin.toString());
+      if (vintageMax !== null) newParams.set('vintageMax', vintageMax.toString());
 
       const queryString = newParams.toString();
       const newUrl = queryString ? `/marketplace?${queryString}` : '/marketplace';
@@ -215,6 +250,8 @@ function MarketplacePageContent() {
       selectedCertification,
       selectedListingKind,
       selectedCertificationProvider,
+      selectedVintageMin,
+      selectedVintageMax,
       router,
     ]
   );
@@ -269,6 +306,16 @@ function MarketplacePageContent() {
     [updateUrlParams]
   );
 
+  const handleVintageMinChange = useCallback(
+    (vintageMin: number | null) => updateUrlParams({ vintageMin, page: 1 }),
+    [updateUrlParams]
+  );
+
+  const handleVintageMaxChange = useCallback(
+    (vintageMax: number | null) => updateUrlParams({ vintageMax, page: 1 }),
+    [updateUrlParams]
+  );
+
   const handleClearAllFilters = useCallback(() => {
     updateUrlParams({
       page: 1,
@@ -278,6 +325,8 @@ function MarketplacePageContent() {
       certification: null,
       kind: null,
       provider: null,
+      vintageMin: null,
+      vintageMax: null,
       search: '',
       sort: 'date-newest',
     });
@@ -420,6 +469,55 @@ function MarketplacePageContent() {
                 >
                   Gold Standard
                 </Button>
+              </div>
+            </div>
+            <div className="mt-4 space-y-3">
+              <Text variant="small" className="font-medium">
+                Vintage range
+              </Text>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="vintage-min-filter" className="sr-only">
+                    Minimum vintage year
+                  </label>
+                  <Select
+                    id="vintage-min-filter"
+                    variant="primary"
+                    value={selectedVintageMin !== null ? String(selectedVintageMin) : ''}
+                    onChange={(e) =>
+                      handleVintageMinChange(e.target.value ? Number(e.target.value) : null)
+                    }
+                    aria-label="Minimum vintage year"
+                  >
+                    <option value="">From year</option>
+                    {VINTAGE_YEAR_OPTIONS.map((year) => (
+                      <option key={year} value={year}>
+                        {year}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="vintage-max-filter" className="sr-only">
+                    Maximum vintage year
+                  </label>
+                  <Select
+                    id="vintage-max-filter"
+                    variant="primary"
+                    value={selectedVintageMax !== null ? String(selectedVintageMax) : ''}
+                    onChange={(e) =>
+                      handleVintageMaxChange(e.target.value ? Number(e.target.value) : null)
+                    }
+                    aria-label="Maximum vintage year"
+                  >
+                    <option value="">To year</option>
+                    {VINTAGE_YEAR_OPTIONS.map((year) => (
+                      <option key={year} value={year}>
+                        {year}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
               </div>
             </div>
           </div>
