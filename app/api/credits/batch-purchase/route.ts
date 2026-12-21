@@ -6,6 +6,7 @@ import {
   processBatchResult,
   computeSavingsPct,
   type BatchablePurchase,
+  type BatchSubmissionResult,
 } from '@/lib/carbon/purchase-batcher';
 import { withWalletLock } from '@/lib/cache/redlock';
 import logger from '@/lib/logger';
@@ -56,39 +57,33 @@ export async function POST(request: Request) {
         async () => {
           const pool = getPool();
 
-          // Deduplicate against previously accepted purchases.
-          const ids = purchases.map((p) => p.purchaseId);
+          // Deduplicate within the incoming request payload first.
+          const requestSeen = new Set<string>();
+          const uniqueRequested: typeof purchases = [];
+          for (const p of purchases) {
+            if (!requestSeen.has(p.purchaseId)) {
+              requestSeen.add(p.purchaseId);
+              uniqueRequested.push(p);
+            }
+          }
+
+          // Deduplicate against previously accepted purchases in DB.
+          const ids = uniqueRequested.map((p) => p.purchaseId);
           const seen = await pool.query(
             'SELECT purchase_id FROM credit_purchase_batches WHERE purchase_id = ANY($1::text[])',
             [ids]
           );
           const seenIds = new Set(seen.rows.map((r: { purchase_id: string }) => r.purchase_id));
-          const fresh = purchases.filter((p) => !seenIds.has(p.purchaseId));
+          const fresh = uniqueRequested.filter((p) => !seenIds.has(p.purchaseId));
           if (fresh.length === 0) {
-            return { error: 'All purchases already batched', batched: 0 };
+            return {
+              error: 'All purchases already batched',
+              batched: 0,
+              duplicatesSkipped: purchases.length,
+            };
           }
 
-          const batcher = new PurchaseBatcher({
-            windowMs: 15_000,
-            maxBatchSize: 50,
-            onFlush: async (batch) => {
-              // A production submitter would build + send the multi-op
-              // transaction here via lib/stellar/transaction helpers and
-              // record `batch.txHash`. The composition is persisted first
-              // so the purchases→batch mapping survives a crash.
-              const txHash = `batch:${batch.batchId}`;
-              const result = processBatchResult(batch, txHash);
-              await pool.query(
-                `UPDATE credit_purchase_batches
-                   SET batch_id = $2, tx_hash = $3, status = 'submitted'
-                 WHERE batch_id IS NULL AND purchase_id = ANY($1::text[])`,
-                [batch.purchases.map((p) => p.purchaseId), batch.batchId, txHash]
-              );
-              return result;
-            },
-          });
-
-          // Enqueue durably first (status=pending), then hand to batcher.
+          // Enqueue durably first (status=pending).
           for (const p of fresh) {
             await pool.query(
               `INSERT INTO credit_purchase_batches
@@ -99,21 +94,83 @@ export async function POST(request: Request) {
             );
           }
 
+          // When flushNow is false, leave rows durably queued as 'pending' for
+          // the background worker instead of creating an ephemeral request timer.
+          if (!flushNow) {
+            const estimatedSavingsPct = computeSavingsPct(fresh.length);
+            logger.info('[api:credits:batch-purchase] purchases queued for batching', {
+              count: fresh.length,
+              estimatedSavingsPct,
+            });
+            return {
+              batched: fresh.length,
+              duplicatesSkipped: purchases.length - fresh.length,
+              status: 'pending',
+              estimatedSavingsPct,
+              batchIds: [],
+              submissions: [],
+              submission: null,
+            };
+          }
+
+          const submissions: BatchSubmissionResult[] = [];
+          const batcher = new PurchaseBatcher({
+            windowMs: 15_000,
+            maxBatchSize: 50,
+            onFlush: async (batch) => {
+              // A production submitter would build + send the multi-op
+              // transaction here via lib/stellar/transaction helpers and
+              // record `batch.txHash`. The composition is persisted first
+              // so the purchases→batch mapping survives a crash.
+              const txHash = `batch:${batch.batchId}`;
+              const result = processBatchResult(batch, txHash);
+              const submittedIds = result.results
+                .filter((r) => r.status === 'submitted')
+                .map((r) => r.purchaseId);
+              const failedEntries = result.results.filter((r) => r.status === 'failed');
+
+              if (submittedIds.length > 0) {
+                await pool.query(
+                  `UPDATE credit_purchase_batches
+                     SET batch_id = $2, tx_hash = $3, status = 'submitted',
+                         error = NULL, submitted_at = now()
+                   WHERE batch_id IS NULL AND purchase_id = ANY($1::text[])`,
+                  [submittedIds, batch.batchId, txHash]
+                );
+              }
+              for (const failed of failedEntries) {
+                await pool.query(
+                  `UPDATE credit_purchase_batches
+                     SET batch_id = $2, tx_hash = $3, status = 'failed',
+                         error = $4, submitted_at = now()
+                   WHERE batch_id IS NULL AND purchase_id = $1`,
+                  [failed.purchaseId, batch.batchId, txHash, failed.error ?? 'op rejected']
+                );
+              }
+              submissions.push(result);
+              return result;
+            },
+          });
+
           const enqueuePromises = fresh.map((p) => batcher.add(p as BatchablePurchase));
-          const batches = await Promise.all(enqueuePromises);
-          const result = flushNow ? await batcher.flush(fresh[0].asset) : null;
+          await Promise.all(enqueuePromises);
+          // Flush all remaining asset queues so multi-asset requests never strand pending batches.
+          await batcher.flushAll();
+          const primarySubmission = submissions[0] ?? null;
 
           logger.info('[api:credits:batch-purchase] purchases batched', {
             count: fresh.length,
+            batchCount: submissions.length,
             flushNow,
-            savingsPct: result?.savingsPct ?? computeSavingsPct(fresh.length),
+            savingsPct: primarySubmission?.savingsPct ?? computeSavingsPct(fresh.length),
           });
 
           return {
             batched: fresh.length,
             duplicatesSkipped: purchases.length - fresh.length,
-            batchIds: [...new Set(batches.map((b) => b.batchId))],
-            submission: result,
+            batchIds: submissions.map((s) => s.batchId),
+            submissions,
+            submission: primarySubmission,
           };
         },
         { ttlMs: 15_000, retryCount: 15 }
