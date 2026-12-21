@@ -25,6 +25,7 @@ interface BargainingRequestBody {
   action?: 'create_round' | 'submit_offer' | 'vote' | 'finalize';
   roundId?: string;
   targetQuantityTons?: number;
+  floorPricePerTon?: number;
   deadlineHours?: number;
   buyerId?: string;
   buyerName?: string;
@@ -72,6 +73,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       case 'create_round': {
         const input: CreateBargainingRoundInput = {
           targetQuantityTons: body.targetQuantityTons,
+          floorPricePerTon: body.floorPricePerTon,
           deadlineHours: body.deadlineHours,
         };
         const round = createBargainingRound(id, input);

@@ -25,7 +25,9 @@ fn setup_with(target: i128) -> Ctx {
 
     let admin = Address::generate(&env);
     let creator = Address::generate(&env);
-    let payment = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     let credit = env.register_stellar_asset_contract_v2(admin).address();
 
     let contract = env.register(CommunityOffsetPool, ());
@@ -89,7 +91,9 @@ fn rejects_invalid_initialization() {
     env.ledger().with_mut(|l| l.timestamp = BASE);
     let admin = Address::generate(&env);
     let creator = Address::generate(&env);
-    let payment = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     let credit = env.register_stellar_asset_contract_v2(admin).address();
     let contract = env.register(CommunityOffsetPool, ());
     let client = CommunityOffsetPoolClient::new(&env, &contract);
@@ -141,7 +145,10 @@ fn reaching_the_target_flips_the_pool_to_funded() {
     assert_eq!(pool.status, PoolStatus::Funded);
     assert_eq!(pool.total_contributed, TARGET);
     assert_eq!(pool.member_count, 2);
-    assert_eq!(ctx.client.get_members(), soroban_sdk::vec![&ctx.env, alice, bob]);
+    assert_eq!(
+        ctx.client.get_members(),
+        soroban_sdk::vec![&ctx.env, alice, bob]
+    );
 }
 
 #[test]
@@ -243,6 +250,60 @@ fn claim_pays_proportional_shares_and_gives_the_remainder_to_the_last_member() {
     let pool = ctx.client.get_pool();
     assert_eq!(pool.members_claimed, 3);
     assert_eq!(pool.credits_claimed, 10);
+}
+
+#[test]
+fn configured_share_weights_pay_registered_wallets_proportionally() {
+    let ctx = setup();
+    let alice = Address::generate(&ctx.env);
+    let bob = Address::generate(&ctx.env);
+    ctx.client.set_share_weights(
+        &ctx.creator,
+        &soroban_sdk::vec![&ctx.env, alice.clone(), bob.clone()],
+        &soroban_sdk::vec![&ctx.env, 7_000_u32, 3_000_u32],
+    );
+
+    // The shares, rather than individual contribution amounts, define the
+    // allocation. A configured member does not need to contribute directly.
+    mint(&ctx.payment, &ctx.env, &alice, 100);
+    ctx.client.contribute(&alice, &100);
+    mint(&ctx.credit, &ctx.env, &ctx.creator, 11);
+    ctx.client.finalize(&ctx.creator, &11);
+
+    assert_eq!(ctx.client.get_share_weights().len(), 2);
+    assert_eq!(ctx.client.get_member(&bob).unwrap().contributed, 0);
+    assert_eq!(ctx.client.preview_claim(&alice), 7);
+    assert_eq!(ctx.client.preview_claim(&bob), 3);
+    assert_eq!(ctx.client.claim(&alice), 7);
+    assert_eq!(ctx.client.claim(&bob), 4);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &alice), 7);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &bob), 4);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &ctx.contract), 0);
+}
+
+#[test]
+fn share_weights_require_creator_and_exactly_one_hundred_percent() {
+    let ctx = setup();
+    let alice = Address::generate(&ctx.env);
+    let bob = Address::generate(&ctx.env);
+    let wallets = soroban_sdk::vec![&ctx.env, alice.clone(), bob.clone()];
+
+    assert_eq!(
+        ctx.client.try_set_share_weights(
+            &Address::generate(&ctx.env),
+            &wallets,
+            &soroban_sdk::vec![&ctx.env, 5_000_u32, 5_000_u32],
+        ),
+        Err(Ok(PoolError::Unauthorized.into()))
+    );
+    assert_eq!(
+        ctx.client.try_set_share_weights(
+            &ctx.creator,
+            &wallets,
+            &soroban_sdk::vec![&ctx.env, 5_000_u32, 4_999_u32],
+        ),
+        Err(Ok(PoolError::InvalidShareWeights.into()))
+    );
 }
 
 #[test]

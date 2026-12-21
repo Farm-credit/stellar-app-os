@@ -6,6 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Keypair } from '@stellar/stellar-sdk';
 
 const { query } = vi.hoisted(() => ({ query: vi.fn() }));
 
@@ -31,7 +32,9 @@ import {
   loadMarketplaceProjectFromDb,
   removeMember,
   removePooledProject,
+  recordCooperativePayout,
   resetCooperativeStore,
+  setCooperativeMemberShares,
   submitBuyerOffer,
   voteOnOffer,
 } from '@/lib/api/cooperatives';
@@ -96,7 +99,6 @@ const DB_PROJECTS: Record<
 };
 
 const PROJ_REFOREST = 'proj-001'; // $45.50 / t, 1250.75 t available
-const PROJ_WIND = 'proj-002'; // $38.25 / t, 850.30 t available
 const PROJ_MANGROVE = 'proj-004'; // $55.75 / t, 2100.50 t available
 const PROJ_KENYA = 'proj-005'; // $35.00 / t, 450.20 t available
 const PROJ_OUT_OF_STOCK = 'proj-003'; // 0 t available
@@ -291,6 +293,55 @@ describe('membership', () => {
   it('throws 404 for an unknown member', () => {
     const coop = makeCoop();
     expect(() => removeMember(coop.id, 'ghost')).toThrow(/Member ghost not found/);
+  });
+
+  it('requires complete 100% shares and allocates confirmed payouts by wallet weight', () => {
+    const founderWallet = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+    const memberWallet = Keypair.random().publicKey();
+    const coop = makeCoop({ walletAddress: founderWallet });
+    addMember(coop.id, { userId: 'farmer-2', walletAddress: memberWallet });
+
+    expect(() =>
+      setCooperativeMemberShares(coop.id, 'farmer-founder', [
+        { userId: 'farmer-founder', shareWeightPercent: 70 },
+        { userId: 'farmer-2', shareWeightPercent: 29 },
+      ])
+    ).toThrow(/sum to exactly 100%/);
+
+    const updated = setCooperativeMemberShares(coop.id, 'farmer-founder', [
+      { userId: 'farmer-founder', shareWeightPercent: 70 },
+      { userId: 'farmer-2', shareWeightPercent: 30 },
+    ]);
+    expect(updated.members.map((member) => member.shareWeightPercent)).toEqual([70, 30]);
+
+    const payout = recordCooperativePayout(coop.id, {
+      requesterId: 'farmer-founder',
+      amount: 10,
+      assetCode: 'USDC',
+      transactionHash: 'a'.repeat(64),
+    });
+    expect(payout.allocations).toEqual([
+      {
+        userId: 'farmer-founder',
+        walletAddress: founderWallet,
+        shareWeightPercent: 70,
+        amount: 7,
+      },
+      {
+        userId: 'farmer-2',
+        walletAddress: memberWallet,
+        shareWeightPercent: 30,
+        amount: 3,
+      },
+    ]);
+    expect(() =>
+      recordCooperativePayout(coop.id, {
+        requesterId: 'farmer-founder',
+        amount: 10,
+        assetCode: 'USDC',
+        transactionHash: 'a'.repeat(64),
+      })
+    ).toThrow(/already been recorded/);
   });
 });
 
@@ -579,6 +630,7 @@ describe('bargaining rounds', () => {
 
     expect(round.status).toBe('open');
     expect(round.targetQuantityTons).toBe(1_000);
+    expect(round.floorPricePerTon).toBe(48.55);
     expect(round.offer).toBeNull();
     expect(round.votes).toEqual([]);
     expect(Date.parse(round.deadline)).toBeGreaterThan(Date.now());
@@ -598,6 +650,9 @@ describe('bargaining rounds', () => {
     expect(() => createBargainingRound(id, { deadlineHours: -1 })).toThrow(
       /deadlineHours must be greater than zero/
     );
+    expect(() => createBargainingRound(id, { floorPricePerTon: 0 })).toThrow(
+      /floorPricePerTon must be greater than zero/
+    );
   });
 
   it('records a buyer offer and moves the round to offer_received', async () => {
@@ -607,7 +662,7 @@ describe('bargaining rounds', () => {
     const updated = submitBuyerOffer(id, round.id, {
       buyerId: 'buyer-1',
       buyerName: 'EcoCorp',
-      pricePerTon: 42,
+      pricePerTon: 50,
       quantityTons: 1_000,
       terms: 'Net 30, verified delivery',
     });
@@ -616,7 +671,7 @@ describe('bargaining rounds', () => {
     expect(updated.offer).toMatchObject({
       buyerId: 'buyer-1',
       buyerName: 'EcoCorp',
-      pricePerTon: 42,
+      pricePerTon: 50,
       quantityTons: 1_000,
       terms: 'Net 30, verified delivery',
     });
@@ -629,19 +684,22 @@ describe('bargaining rounds', () => {
       submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 0, quantityTons: 10 })
     ).toThrow(/pricePerTon must be greater than zero/);
     expect(() =>
-      submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 10, quantityTons: 0 })
+      submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 52, quantityTons: 0 })
     ).toThrow(/quantityTons must be greater than zero/);
+    expect(() =>
+      submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 48, quantityTons: 1_000 })
+    ).toThrow(/must meet the cooperative floor/);
   });
 
   it('invalidates earlier votes when a revised buyer offer arrives', async () => {
     const id = await readyCoop();
     const round = createBargainingRound(id);
-    submitBuyerOffer(id, round.id, { buyerId: 'b1', pricePerTon: 40, quantityTons: 1_000 });
+    submitBuyerOffer(id, round.id, { buyerId: 'b1', pricePerTon: 50, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
 
     const revised = submitBuyerOffer(id, round.id, {
       buyerId: 'b2',
-      pricePerTon: 44,
+      pricePerTon: 52,
       quantityTons: 1_000,
     });
     expect(revised.offer?.buyerId).toBe('b2');
@@ -659,7 +717,7 @@ describe('bargaining rounds', () => {
   it('records member votes and auto-resolves once every member has voted', async () => {
     const id = await readyCoop();
     const round = createBargainingRound(id);
-    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
+    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 50, quantityTons: 1_000 });
 
     const coop = getCooperative(id);
     expect(getQuorumRequired(coop)).toBe(2); // ceil(3 * 60 / 100)
@@ -686,7 +744,7 @@ describe('bargaining rounds', () => {
       quantityTons: 300,
     });
 
-    const round = createBargainingRound(coop.id);
+    const round = createBargainingRound(coop.id, { floorPricePerTon: 20 });
     submitBuyerOffer(coop.id, round.id, { buyerId: 'b', pricePerTon: 30, quantityTons: 300 });
 
     expect(
@@ -700,7 +758,7 @@ describe('bargaining rounds', () => {
   it('rejects duplicate votes, non-member votes and votes on resolved rounds', async () => {
     const id = await readyCoop();
     const round = createBargainingRound(id);
-    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
+    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 50, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
 
     expect(() => voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'reject' })).toThrow(
@@ -724,7 +782,7 @@ describe('bargaining rounds', () => {
   it('requires quorum to finalize', async () => {
     const id = await readyCoop();
     const round = createBargainingRound(id);
-    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
+    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 50, quantityTons: 1_000 });
     voteOnOffer(id, round.id, { memberId: 'farmer-2', vote: 'accept' });
 
     expect(() => finalizeBargainingRound(id, round.id)).toThrow(/Quorum not reached: 1\/2/);
@@ -733,7 +791,7 @@ describe('bargaining rounds', () => {
   it('finalizes a round early once quorum is cast', async () => {
     const id = await readyCoop();
     const round = createBargainingRound(id);
-    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 });
+    submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 50, quantityTons: 1_000 });
 
     expect(() => finalizeBargainingRound(id, round.id)).toThrow(/Quorum not reached: 0\/2/);
 
@@ -760,7 +818,7 @@ describe('bargaining rounds', () => {
     expect(rounds[0].resolvedAt).not.toBeNull();
 
     expect(() =>
-      submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 40, quantityTons: 1_000 })
+      submitBuyerOffer(id, round.id, { buyerId: 'b', pricePerTon: 50, quantityTons: 1_000 })
     ).toThrow(/expired/);
   });
 });
@@ -780,10 +838,12 @@ describe('loadMarketplaceProjectFromDb', () => {
       availableSupply: 1250.75,
       isOutOfStock: false,
     });
-    expect(query).toHaveBeenCalledWith(
-      expect.stringContaining('indexed_transactions'),
-      [PROJ_REFOREST, '2026-01-01T00:00:00.000Z', '2026-12-31T23:59:59.000Z', 'Brazil']
-    );
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('indexed_transactions'), [
+      PROJ_REFOREST,
+      '2026-01-01T00:00:00.000Z',
+      '2026-12-31T23:59:59.000Z',
+      'Brazil',
+    ]);
   });
 
   it('propagates database errors cleanly', async () => {
