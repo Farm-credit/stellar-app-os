@@ -8,12 +8,15 @@ import {
   CameraOff,
   Info,
   Ruler,
+  Share2,
   Sparkles,
   TreePine,
   Wind,
   type LucideIcon,
 } from 'lucide-react';
 import { Text } from '@/components/atoms/Text';
+import { compositeARSnapshot, shareOrDownloadARSnapshot } from '@/lib/ar/capture';
+import { resolveARRenderMode } from '@/lib/ar/models';
 import {
   AR_PROJECTION_YEARS,
   formatHeight,
@@ -22,6 +25,13 @@ import {
 } from '@/lib/ar/projection';
 import type { ARCameraStatus, TreeARProjection } from '@/lib/types/tree-ar';
 import { cn } from '@/lib/utils';
+
+type CaptureFeedback =
+  | { kind: 'idle' }
+  | { kind: 'working' }
+  | { kind: 'success'; message: string }
+  | { kind: 'info'; message: string }
+  | { kind: 'error'; message: string };
 
 interface ARTreeViewerProps {
   projection: TreeARProjection;
@@ -48,9 +58,18 @@ const QUICK_JUMPS = [
   { year: AR_PROJECTION_YEARS, label: 'Maturity' },
 ];
 
-function TreeSilhouette({ species, year }: { species: string; year: number }) {
+function TreeSilhouette({
+  species,
+  year,
+  svgRef,
+}: {
+  species: string;
+  year: number;
+  svgRef?: React.RefObject<SVGSVGElement | null>;
+}) {
   return (
     <svg
+      ref={svgRef}
       viewBox="0 0 100 200"
       preserveAspectRatio="xMidYMax meet"
       className="h-full w-full drop-shadow-[0_10px_25px_rgba(0,0,0,0.55)]"
@@ -95,14 +114,19 @@ function Metric({ icon: Icon, label, value }: { icon: LucideIcon; label: string;
  */
 export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTreeViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlaySvgRef = useRef<SVGSVGElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   const [cameraStatus, setCameraStatus] = useState<ARCameraStatus>('idle');
   const [year, setYear] = useState(projection.defaultYear);
   const [tilt, setTilt] = useState(0);
-  const [captured, setCaptured] = useState(false);
+  const [captureFeedback, setCaptureFeedback] = useState<CaptureFeedback>({ kind: 'idle' });
 
   const activeYear = useMemo(() => projectionYearAt(projection, year), [projection, year]);
+  const modelResolution = useMemo(
+    () => resolveARRenderMode(projection.species),
+    [projection.species]
+  );
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -154,26 +178,36 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
     return () => window.removeEventListener('deviceorientation', handleOrientation);
   }, []);
 
-  const handleCapture = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || cameraStatus !== 'active') return;
+  const handleCapture = useCallback(
+    async (mode: 'download' | 'share' = 'download') => {
+      setCaptureFeedback({ kind: 'working' });
+      try {
+        const blob = await compositeARSnapshot({
+          projection,
+          activeYear,
+          video: cameraStatus === 'active' ? videoRef.current : null,
+          overlaySvg: overlaySvgRef.current,
+          tiltDeg: tilt,
+        });
 
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 720;
-      canvas.height = video.videoHeight || 1280;
-      const context = canvas.getContext('2d');
-      if (!context) return;
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const link = document.createElement('a');
-      link.href = canvas.toDataURL('image/png');
-      link.download = `${projection.treeId}-year-${activeYear.year}.png`;
-      link.click();
-      setCaptured(true);
-    } catch {
-      setCameraStatus('error');
-    }
-  }, [activeYear.year, cameraStatus, projection.treeId]);
+        const outcome = await shareOrDownloadARSnapshot(blob, projection, activeYear, mode);
+        if (outcome.status === 'shared') {
+          setCaptureFeedback({ kind: 'success', message: 'Snapshot shared successfully.' });
+        } else if (outcome.status === 'downloaded') {
+          setCaptureFeedback({ kind: 'success', message: 'Photo saved — check your downloads.' });
+        } else if (outcome.status === 'downloaded-fallback') {
+          setCaptureFeedback({ kind: 'info', message: outcome.reason });
+        } else {
+          setCaptureFeedback({ kind: 'info', message: 'Share cancelled.' });
+        }
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Could not capture the screenshot.';
+        setCaptureFeedback({ kind: 'error', message });
+      }
+    },
+    [activeYear, cameraStatus, projection, tilt]
+  );
 
   const personBarPx = 90;
   const treeBarPx = Math.max(
@@ -239,11 +273,18 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
         {/* Anchored growth overlay */}
         <div
           data-testid="ar-tree-overlay"
+          data-ar-render-mode={modelResolution.mode}
+          data-ar-model-glb={modelResolution.spec?.glbUrl}
+          data-ar-model-usdz={modelResolution.spec?.usdzUrl}
           className="absolute inset-x-0 bottom-[14%] flex items-end justify-center transition-all duration-500 ease-out"
           style={{ height: overlayHeight, transform: `rotate(${tilt}deg)` }}
         >
           <div style={{ height: overlayHeight, width: overlayWidth }}>
-            <TreeSilhouette species={projection.species} year={activeYear.year} />
+            <TreeSilhouette
+              species={projection.species}
+              year={activeYear.year}
+              svgRef={overlaySvgRef}
+            />
           </div>
         </div>
 
@@ -300,12 +341,22 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
 
         <button
           type="button"
-          onClick={handleCapture}
-          disabled={cameraStatus !== 'active'}
+          onClick={() => void handleCapture('download')}
+          disabled={captureFeedback.kind === 'working'}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60"
         >
           <Camera className="h-4 w-4" aria-hidden />
           Capture photo
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleCapture('share')}
+          disabled={captureFeedback.kind === 'working'}
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60"
+        >
+          <Share2 className="h-4 w-4" aria-hidden />
+          Share snapshot
         </button>
 
         {cameraStatus === 'active' ? (
@@ -329,9 +380,25 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
         {CAMERA_MESSAGES[cameraStatus]}
       </p>
 
-      {captured ? (
-        <p role="status" className="mt-1 text-sm text-stellar-green">
-          Photo saved — check your downloads.
+      {captureFeedback.kind === 'success' ? (
+        <p
+          data-testid="ar-capture-status"
+          role="status"
+          className="mt-1 text-sm text-stellar-green"
+        >
+          {captureFeedback.message}
+        </p>
+      ) : captureFeedback.kind === 'info' ? (
+        <p
+          data-testid="ar-capture-status"
+          role="status"
+          className="mt-1 text-sm text-muted-foreground"
+        >
+          {captureFeedback.message}
+        </p>
+      ) : captureFeedback.kind === 'error' ? (
+        <p data-testid="ar-capture-status" role="alert" className="mt-1 text-sm text-destructive">
+          {captureFeedback.message}
         </p>
       ) : null}
 

@@ -43,6 +43,16 @@ function setMediaDevices(value: unknown) {
 
 afterEach(() => {
   setMediaDevices(undefined);
+  Object.defineProperty(navigator, 'share', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
+  Object.defineProperty(navigator, 'canShare', {
+    configurable: true,
+    writable: true,
+    value: undefined,
+  });
   vi.restoreAllMocks();
 });
 
@@ -110,17 +120,255 @@ describe('ARTreeViewer', () => {
     expect(stop).toHaveBeenCalled();
   });
 
-  it('only enables capture once the camera is live', async () => {
+  it('exposes canonical model metadata and falls back to SVG when models are unavailable', () => {
+    render(<ARTreeViewer projection={projection} />);
+
+    const overlay = screen.getByTestId('ar-tree-overlay');
+    expect(overlay).toHaveAttribute('data-ar-render-mode', 'svg-fallback');
+    expect(overlay).toHaveAttribute('data-ar-model-glb', '/models/teak.glb');
+    expect(overlay).toHaveAttribute('data-ar-model-usdz', '/models/teak.usdz');
+  });
+
+  it('enables capture and share in studio preview and when the camera is live', async () => {
     setMediaDevices({ getUserMedia: vi.fn().mockResolvedValue(createStream().stream) });
     render(<ARTreeViewer projection={projection} />);
 
-    const button = screen.getByRole('button', { name: /Capture photo/ });
-    expect(button).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Capture photo/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Share snapshot/ })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: /Start camera/ }));
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Capture photo/ })).toBeEnabled()
+      expect(screen.getByTestId('ar-camera-status')).toHaveTextContent(/Camera live/)
     );
+    expect(screen.getByRole('button', { name: /Capture photo/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Share snapshot/ })).toBeEnabled();
+  });
+
+  it('shares a composited PNG snapshot when Web Share API supports files', async () => {
+    const share = vi.fn().mockResolvedValue(undefined);
+    const canShare = vi.fn().mockReturnValue(true);
+    Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: canShare });
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const originalImage = globalThis.Image;
+    URL.createObjectURL = vi.fn(() => 'blob:ar-svg');
+    URL.revokeObjectURL = vi.fn();
+    globalThis.Image = class {
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+
+    const gradient = { addColorStop: vi.fn() };
+    const ctx = {
+      fillStyle: '',
+      font: '',
+      textBaseline: 'alphabetic',
+      createLinearGradient: vi.fn(() => gradient),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      ellipse: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+      fillText: vi.fn(),
+    };
+    const originalCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ctx,
+          toBlob: (cb: BlobCallback) => cb(new Blob(['png'], { type: 'image/png' })),
+        } as unknown as HTMLCanvasElement;
+      }
+      return originalCreateElement(tag);
+    });
+
+    try {
+      render(<ARTreeViewer projection={projection} />);
+      fireEvent.click(screen.getByRole('button', { name: /Share snapshot/ }));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('ar-capture-status')).toHaveTextContent(/Snapshot shared/)
+      );
+      expect(share).toHaveBeenCalledWith(
+        expect.objectContaining({
+          files: [expect.any(File)],
+        })
+      );
+      expect(ctx.drawImage).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      globalThis.Image = originalImage;
+    }
+  });
+
+  it('falls back to PNG download when file sharing is unavailable', async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const originalImage = globalThis.Image;
+    URL.createObjectURL = vi.fn(() => 'blob:ar-dl');
+    URL.revokeObjectURL = vi.fn();
+    globalThis.Image = class {
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+
+    const gradient = { addColorStop: vi.fn() };
+    const ctx = {
+      fillStyle: '',
+      font: '',
+      textBaseline: 'alphabetic',
+      createLinearGradient: vi.fn(() => gradient),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      ellipse: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+      fillText: vi.fn(),
+    };
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const originalCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ctx,
+          toBlob: (cb: BlobCallback) => cb(new Blob(['png'], { type: 'image/png' })),
+        } as unknown as HTMLCanvasElement;
+      }
+      return originalCreateElement(tag);
+    });
+
+    try {
+      render(<ARTreeViewer projection={projection} />);
+      fireEvent.click(screen.getByRole('button', { name: /Share snapshot/ }));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('ar-capture-status')).toHaveTextContent(
+          /Sharing is not supported/
+        )
+      );
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      click.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      globalThis.Image = originalImage;
+    }
+  });
+
+  it('reports share cancellation calmly and surfaces export errors without breaking camera state', async () => {
+    const abort = new DOMException('Cancelled', 'AbortError');
+    Object.defineProperty(navigator, 'share', {
+      configurable: true,
+      value: vi.fn().mockRejectedValue(abort),
+    });
+    Object.defineProperty(navigator, 'canShare', {
+      configurable: true,
+      value: vi.fn().mockReturnValue(true),
+    });
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const originalImage = globalThis.Image;
+    URL.createObjectURL = vi.fn(() => 'blob:ar-cancel');
+    URL.revokeObjectURL = vi.fn();
+    globalThis.Image = class {
+      onload: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    } as unknown as typeof Image;
+
+    const gradient = { addColorStop: vi.fn() };
+    const ctx = {
+      fillStyle: '',
+      font: '',
+      textBaseline: 'alphabetic',
+      createLinearGradient: vi.fn(() => gradient),
+      fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      ellipse: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+      fillText: vi.fn(),
+    };
+    const originalCreateElement = document.createElement.bind(document);
+    let returnNullBlob = false;
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ctx,
+          toBlob: (cb: BlobCallback) =>
+            cb(returnNullBlob ? null : new Blob(['png'], { type: 'image/png' })),
+        } as unknown as HTMLCanvasElement;
+      }
+      return originalCreateElement(tag);
+    });
+
+    try {
+      setMediaDevices({ getUserMedia: vi.fn().mockResolvedValue(createStream().stream) });
+      render(<ARTreeViewer projection={projection} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /Start camera/ }));
+      await waitFor(() =>
+        expect(screen.getByTestId('ar-camera-status')).toHaveTextContent(/Camera live/)
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /Share snapshot/ }));
+      await waitFor(() =>
+        expect(screen.getByTestId('ar-capture-status')).toHaveTextContent(/Share cancelled/)
+      );
+
+      returnNullBlob = true;
+      fireEvent.click(screen.getByRole('button', { name: /Capture photo/ }));
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(/failed to export PNG/)
+      );
+      expect(screen.getByTestId('ar-camera-status')).toHaveTextContent(/Camera live/);
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      globalThis.Image = originalImage;
+    }
   });
 
   it('scrubs through the 20-year projection and updates the metrics', () => {
