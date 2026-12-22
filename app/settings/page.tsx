@@ -53,6 +53,7 @@ function ProfileSection() {
   return (
     <div>
       <Text variant="muted">Profile settings coming soon.</Text>
+      <Link href="/sponsor/settings" className="mt-4 inline-block underline">Manage recurring tree sponsorships</Link>
     </div>
   );
 }
