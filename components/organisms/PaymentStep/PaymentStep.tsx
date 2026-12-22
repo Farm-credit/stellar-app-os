@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { RecurringTreeCheckout } from '@/components/organisms/RecurringTree/RecurringTreeCheckout';
+import type { Cadence } from '@/lib/recurring-tree/types';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
@@ -28,7 +30,7 @@ const steps = [
 export function PaymentStep() {
   const router = useRouter();
   const { connect: connectWallet } = useWalletContext();
-  const { setAsset, state } = useDonationContext();
+  const { setAsset, state, setIsMonthly } = useDonationContext();
   const {
     paymentState,
     setMethod,
@@ -44,6 +46,8 @@ export function PaymentStep() {
 
   // Check if this is an anonymous donation
   const isAnonymous = donationState.donorInfo.anonymous;
+  const [plan, setPlan] = useState<Cadence | 'once'>(donationState.isMonthly ? 'month' : 'once');
+  const recurringAllowed = !isAnonymous && !state.gift.isGift;
 
   // Guard: redirect if Step 2 was not completed
   useEffect(() => {
@@ -90,8 +94,35 @@ export function PaymentStep() {
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-8">
         {/* Left Column — Payment Form */}
         <div className="space-y-6">
-          {/* Show anonymous payment section if anonymous mode is enabled */}
-          {isAnonymous ? (
+          {recurringAllowed && (
+            <fieldset className="space-y-2 rounded-xl border p-4" disabled={isProcessing}>
+              <legend className="px-1 font-semibold">Sponsorship frequency</legend>
+              {(['once', 'month', 'year'] as const).map((frequency) => (
+                <label key={frequency} className="flex items-center gap-2">
+                  <input
+                    type="radio"
+                    name="sponsorship-frequency"
+                    checked={plan === frequency}
+                    onChange={() => {
+                      setPlan(frequency);
+                      setIsMonthly(frequency === 'month');
+                    }}
+                  />
+                  {frequency === 'once' ? 'One-time' : frequency === 'month' ? 'Monthly — one tree each month' : 'Annual — one tree each year'}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {plan !== 'once' ? (
+            recurringAllowed ? (
+              <RecurringTreeCheckout cadence={plan} />
+            ) : (
+              <div role="alert" className="rounded-xl border p-4">
+                <p>Recurring plans require a non-anonymous, non-gift sponsorship and wallet verification.</p>
+                <button type="button" className="underline" onClick={() => { setPlan('once'); setIsMonthly(false); }}>Switch to one-time payment</button>
+              </div>
+            )
+          ) : isAnonymous ? (
             <div className="rounded-2xl border-2 border-purple-500 bg-purple-50 dark:bg-purple-950/20 p-6 sm:p-8 shadow-sm">
               <AnonymousPaymentSection
                 amount={donationState.amount}
@@ -114,7 +145,7 @@ export function PaymentStep() {
                 {paymentState.method === 'card' ? (
                   <StripePaymentForm
                     amount={donationState.amount}
-                    isMonthly={donationState.isMonthly}
+                    isMonthly={false}
                     donorEmail={donationState.donorInfo.email}
                     donorName={donationState.donorInfo.name}
                     idempotencyKey={paymentState.idempotencyKey}
@@ -156,6 +187,13 @@ export function PaymentStep() {
 
         {/* Right Column — Order Summary */}
         <div className="lg:sticky lg:top-8 h-fit">
+          {plan !== 'once' ? (
+            <section className="rounded-xl border p-5">
+              <h2 className="font-bold">Subscription summary</h2>
+              <p>One tree per {plan === 'month' ? 'month' : 'year'}.</p>
+              <p>USD billing through Stripe. Confirm the configured price before paying.</p>
+            </section>
+          ) : (
           <OrderSummary
             amount={donationState.amount}
             isMonthly={donationState.isMonthly}
@@ -171,6 +209,7 @@ export function PaymentStep() {
                 : state.locationPreference.preferredCountry || undefined
             }
           />
+          )}
         </div>
       </div>
     </div>

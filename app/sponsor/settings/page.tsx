@@ -16,6 +16,7 @@ import {
   Smartphone,
   Sparkles,
 } from "lucide-react";
+import { RecurringTreeForest } from "@/components/organisms/RecurringTree/RecurringTreeForest";
 import SeasonalUpdateSettings from "@/components/organisms/SeasonalUpdateSettings/SeasonalUpdateSettings";
 import {
   createSampleMilestoneAlert,
@@ -865,6 +866,7 @@ export default function SponsorSettingsPage() {
         </form>
       )}
 
+      <RecurringTreeForest manage />
       <SeasonalUpdateSettings email={settings.emailAddress} />
 
       {/* Live Real-Time Alert Preview Feed */}
