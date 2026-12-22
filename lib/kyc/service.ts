@@ -227,7 +227,7 @@ export class KycService {
         input.identity.village,
         input.identity.dateOfBirth,
         input.identity.documentType,
-        input.identity.documentReference ? hashIdentifier(input.identity.documentReference) : null,
+        input.land.documentReference ? hashIdentifier(input.land.documentReference) : null,
         input.land.ownershipType,
         input.land.plotSizeHectares,
         input.land.gpsCoordinates.latitude,
@@ -356,14 +356,14 @@ export class KycService {
       };
     }
 
-    if (existing.status === 'approved' || existing.status === 'rejected') {
+    const status: KycApplicationStatus = decision.decision === 'approve' ? 'approved' : 'rejected';
+
+    if (!canTransitionKycStatus(existing.status, status)) {
       return {
         ok: false,
         error: `Application ${id} is already settled (${existing.status})`,
       };
     }
-
-    const status: KycApplicationStatus = decision.decision === 'approve' ? 'approved' : 'rejected';
 
     const { rows } = await this.db.query<KycRow>(
       `UPDATE farmer_kyc_applications
@@ -401,7 +401,11 @@ export class KycService {
       };
     }
 
-    if (existing.status === 'approved' || existing.status === 'rejected') {
+    if (
+      existing.status === 'approved' ||
+      existing.status === 'rejected' ||
+      existing.status === 'expired'
+    ) {
       return {
         ok: false,
         error: `Application ${id} is already settled (${existing.status})`,
