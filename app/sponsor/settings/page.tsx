@@ -16,7 +16,7 @@ import {
   Smartphone,
   Sparkles,
 } from "lucide-react";
-import SeasonalUpdateSettings from "@/components/organisms/SeasonalUpdateSettings/SeasonalUpdateSettings";
+import SeasonalUpdateSettings from '@/components/organisms/SeasonalUpdateSettings/SeasonalUpdateSettings';
 import {
   createSampleMilestoneAlert,
   DEFAULT_SPONSOR_NOTIFICATION_SETTINGS,
