@@ -162,3 +162,92 @@ export interface WebhookDeliveryStats {
   last24hDeliveries: number;
   last24hFailures: number;
 }
+
+/**
+ * Supported SMS gateway providers for the low-connectivity notification bridge.
+ */
+export type SmsProvider = 'africastalking' | 'twilio';
+
+/**
+ * Lifecycle status of an outbound SMS notification.
+ */
+export type SmsDeliveryStatus = 'queued' | 'sent' | 'delivered' | 'failed' | 'undelivered';
+
+/**
+ * Normalized inbound SMS webhook payload received from an SMS provider
+ * (Africa's Talking or Twilio). Providers differ in field names, so the
+ * bridge normalizes them into this shape before processing.
+ */
+export interface SmsWebhookPayload {
+  provider: SmsProvider;
+  /** Provider-assigned message identifier, when available. */
+  messageId: string | null;
+  /** Sender phone number in E.164 format when the provider supplies it. */
+  from: string;
+  /** Recipient short code / phone number in E.164 format. */
+  to: string;
+  /** Plain-text message body. */
+  text: string;
+  /** ISO-8601 timestamp of when the provider received the message. */
+  receivedAt: string;
+  /** Raw provider payload, preserved for auditing and debugging. */
+  raw: Record<string, unknown>;
+}
+
+/**
+ * State of an interactive USSD session used by planters without
+ * smartphone or data connectivity.
+ */
+export interface UssdSession {
+  sessionId: string;
+  provider: SmsProvider;
+  phoneNumber: string;
+  /** Current menu step / state identifier. */
+  state: string;
+  /** Text accumulated from the user's previous input. */
+  input: string;
+  /** Whether the session is still active (false once terminated). */
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+/**
+ * Request to notify a planter that benefactor credits have landed in
+ * their wallet, delivered over SMS.
+ */
+export interface SmsNotificationRequest {
+  /** Recipient phone number in E.164 format. */
+  phoneNumber: string;
+  /** Wallet address that received the credits. */
+  walletAddress: string;
+  /** Amount of credits received, as a decimal string. */
+  amount: string;
+  /** Credit asset code (e.g. CARBON). */
+  assetCode: string;
+  /** Optional benefactor display name or address. */
+  benefactor?: string | null;
+  /** Optional human-readable message override. */
+  message?: string | null;
+  /** Preferred provider; falls back to the configured default. */
+  provider?: SmsProvider;
+}
+
+/**
+ * Result of attempting to deliver an SMS notification through a provider.
+ */
+export interface SmsDeliveryResult {
+  provider: SmsProvider;
+  status: SmsDeliveryStatus;
+  /** Provider-assigned message identifier, when available. */
+  messageId: string | null;
+  /** Recipient phone number in E.164 format. */
+  phoneNumber: string;
+  /** Number of segments the message was split into, when known. */
+  segments: number | null;
+  /** Error message when delivery could not be initiated. */
+  errorMessage: string | null;
+  /** ISO-8601 timestamp of the delivery attempt. */
+  attemptedAt: string;
+}
