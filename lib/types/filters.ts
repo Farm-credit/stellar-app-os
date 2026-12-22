@@ -76,13 +76,7 @@ export const marketplaceFiltersSchema = z.object({
   species: z.array(trimmedString).default([]),
   methodologies: z.array(trimmedString).default([]),
   vintages: z
-    .array(
-      z
-        .number()
-        .int()
-        .min(MARKETPLACE_VINTAGE_BOUNDS.min)
-        .max(MARKETPLACE_VINTAGE_BOUNDS.max),
-    )
+    .array(z.number().int().min(MARKETPLACE_VINTAGE_BOUNDS.min).max(MARKETPLACE_VINTAGE_BOUNDS.max))
     .default([]),
   priceRange: marketplacePriceRangeSchema.default({
     min: MARKETPLACE_PRICE_BOUNDS.min,
@@ -95,12 +89,7 @@ export type MarketplaceFilters = z.infer<typeof marketplaceFiltersSchema>;
 export type MarketplaceFilterKey = keyof MarketplaceFilters;
 
 export type MarketplaceFilterChipKind =
-  | 'search'
-  | 'region'
-  | 'species'
-  | 'methodology'
-  | 'vintage'
-  | 'priceRange';
+  'search' | 'region' | 'species' | 'methodology' | 'vintage' | 'priceRange';
 
 export interface MarketplaceFilterChip {
   /** Stable identifier, e.g. `region:brazil` or `priceRange:10-50`. */
@@ -125,7 +114,7 @@ export const DEFAULT_MARKETPLACE_FILTERS: MarketplaceFilters = {
 };
 
 export function createDefaultMarketplaceFilters(
-  overrides: Partial<MarketplaceFilters> = {},
+  overrides: Partial<MarketplaceFilters> = {}
 ): MarketplaceFilters {
   return {
     ...DEFAULT_MARKETPLACE_FILTERS,
@@ -156,10 +145,7 @@ export const MARKETPLACE_FILTER_QUERY_KEYS = {
 
 type QueryValue = string | string[] | null | undefined;
 
-export type MarketplaceFilterQueryInput =
-  | URLSearchParams
-  | Record<string, QueryValue>
-  | string;
+export type MarketplaceFilterQueryInput = URLSearchParams | Record<string, QueryValue> | string;
 
 function toSearchParams(input: MarketplaceFilterQueryInput): URLSearchParams {
   if (input instanceof URLSearchParams) {
@@ -211,7 +197,7 @@ function readNumber(params: URLSearchParams, key: string): number | undefined {
  * malformed deep links never throw.
  */
 export function parseMarketplaceFiltersFromQuery(
-  input: MarketplaceFilterQueryInput,
+  input: MarketplaceFilterQueryInput
 ): MarketplaceFilters {
   const params = toSearchParams(input);
 
@@ -227,7 +213,7 @@ export function parseMarketplaceFiltersFromQuery(
       (value): value is number =>
         Number.isInteger(value) &&
         value >= MARKETPLACE_VINTAGE_BOUNDS.min &&
-        value <= MARKETPLACE_VINTAGE_BOUNDS.max,
+        value <= MARKETPLACE_VINTAGE_BOUNDS.max
     )
     .filter((value, index, arr) => arr.indexOf(value) === index)
     .sort((a, b) => a - b);
@@ -238,12 +224,12 @@ export function parseMarketplaceFiltersFromQuery(
   const min = clamp(
     rawMin ?? MARKETPLACE_PRICE_BOUNDS.min,
     MARKETPLACE_PRICE_BOUNDS.min,
-    MARKETPLACE_PRICE_BOUNDS.max,
+    MARKETPLACE_PRICE_BOUNDS.max
   );
   const max = clamp(
     rawMax ?? MARKETPLACE_PRICE_BOUNDS.max,
     MARKETPLACE_PRICE_BOUNDS.min,
-    MARKETPLACE_PRICE_BOUNDS.max,
+    MARKETPLACE_PRICE_BOUNDS.max
   );
 
   const priceRange = min <= max ? { min, max } : { min: max, max: min };
@@ -279,7 +265,7 @@ function clamp(value: number, min: number, max: number): number {
  * values are omitted so that URLs stay clean and shareable.
  */
 export function serializeMarketplaceFiltersToSearchParams(
-  filters: MarketplaceFilters,
+  filters: MarketplaceFilters
 ): URLSearchParams {
   const params = new URLSearchParams();
 
@@ -323,7 +309,7 @@ export function serializeMarketplaceFiltersToQuery(filters: MarketplaceFilters):
  */
 export function buildMarketplaceUrl(
   filters: MarketplaceFilters,
-  basePath = '/marketplace',
+  basePath = '/marketplace'
 ): string {
   const query = serializeMarketplaceFiltersToQuery(filters);
   return query ? `${basePath}?${query}` : basePath;
@@ -334,7 +320,7 @@ export function buildMarketplaceUrl(
 /* -------------------------------------------------------------------------- */
 
 export function getActiveMarketplaceFilterChips(
-  filters: MarketplaceFilters,
+  filters: MarketplaceFilters
 ): MarketplaceFilterChip[] {
   const chips: MarketplaceFilterChip[] = [];
 
@@ -407,7 +393,7 @@ export function hasActiveMarketplaceFilters(filters: MarketplaceFilters): boolea
  */
 export function removeMarketplaceFilterChip(
   filters: MarketplaceFilters,
-  chip: MarketplaceFilterChip | string,
+  chip: MarketplaceFilterChip | string
 ): MarketplaceFilters {
   const kind = typeof chip === 'string' ? chip.split(':')[0] : chip.kind;
   const value = typeof chip === 'string' ? chip.slice(chip.indexOf(':') + 1) : chip.value;
@@ -458,7 +444,7 @@ export function resetMarketplaceFilters(): MarketplaceFilters {
 export function toggleMarketplaceFacetValue(
   filters: MarketplaceFilters,
   facet: 'regions' | 'species' | 'methodologies',
-  value: string,
+  value: string
 ): MarketplaceFilters {
   const current = filters[facet];
   const next = current.includes(value)
@@ -472,7 +458,7 @@ export function toggleMarketplaceFacetValue(
  */
 export function toggleMarketplaceVintage(
   filters: MarketplaceFilters,
-  vintage: number,
+  vintage: number
 ): MarketplaceFilters {
   const current = filters.vintages;
   const next = current.includes(vintage)
@@ -492,6 +478,3 @@ export function validateMarketplaceFilters(input: unknown): MarketplaceFilters {
   }
   return createDefaultMarketplaceFilters();
 }
-</｜｜DSML｜｜ parameter>
-</｜｜DSML｜｜ invoke>
-</｜｜DSML｜｜ calls>
