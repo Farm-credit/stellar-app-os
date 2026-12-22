@@ -19,6 +19,9 @@ export interface CreateListingPayload {
   vintageYear?: number;
   location?: string;
   closingAt?: string;
+  region?: string;
+  species?: string;
+  methodology?: string;
 }
 
 export interface PublishListingPayload {
@@ -34,6 +37,12 @@ export interface MarketplaceListingRecord extends Listing {
   stellarListingId?: string;
   stellarTxHash?: string;
   publishedAt?: string;
+  /** Canonical region name used for multi-select filtering. */
+  region?: string;
+  /** Tree species (for forestry / reforestation credits). */
+  species?: string;
+  /** Carbon methodology identifier (migration 025). */
+  methodology?: string;
 }
 
 export interface PublishedListingFilters {
@@ -44,6 +53,34 @@ export interface PublishedListingFilters {
   minPricePerTon?: number;
   maxPricePerTon?: number;
   location?: string;
+  /** Multi-select region filter (matches listing region or location). */
+  regions?: string[];
+  /** Multi-select tree species filter. */
+  species?: string[];
+  /** Multi-select carbon methodology filter (migration 025). */
+  methodologies?: string[];
+  /** Inclusive vintage year range. */
+  minVintageYear?: number;
+  maxVintageYear?: number;
+}
+
+export interface MarketplaceFacetBucket {
+  value: string;
+  count: number;
+}
+
+export interface MarketplaceFacets {
+  regions: MarketplaceFacetBucket[];
+  species: MarketplaceFacetBucket[];
+  methodologies: MarketplaceFacetBucket[];
+  vintages: MarketplaceFacetBucket[];
+  priceRange: { min: number; max: number } | null;
+}
+
+export interface MarketplaceFilterResult {
+  listings: MarketplaceListingRecord[];
+  facets: MarketplaceFacets;
+  total: number;
 }
 
 export type AuctionStatus = 'open' | 'closed' | 'cancelled';
@@ -857,6 +894,9 @@ export async function createMarketplaceListing(
     listedAt: now,
     closingAt: payload.closingAt,
     location: payload.location,
+    region: payload.region,
+    species: payload.species,
+    methodology: payload.methodology,
     isActive: false,
     status: 'pending',
   };
@@ -895,29 +935,186 @@ export async function publishMarketplaceListing(
   return record;
 }
 
+function normalizeFilterValues(values?: string[]): string[] {
+  if (!values) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const value = raw.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(value);
+  }
+  return normalized;
+}
+
+function matchesAny(candidate: string | undefined, selected: string[]): boolean {
+  if (selected.length === 0) return true;
+  if (!candidate) return false;
+  const normalizedCandidate = candidate.trim().toLowerCase();
+  return selected.some((value) => value.toLowerCase() === normalizedCandidate);
+}
+
+function resolveListingRegion(record: MarketplaceListingRecord): string | undefined {
+  return record.region ?? record.location;
+}
+
+function resolveListingSpecies(record: MarketplaceListingRecord): string | undefined {
+  return record.species;
+}
+
+function resolveListingMethodology(record: MarketplaceListingRecord): string | undefined {
+  return record.methodology;
+}
+
+function validatePublishedListingFilters(filters?: PublishedListingFilters): void {
+  if (!filters) return;
+  const { minPricePerTon, maxPricePerTon, minVintageYear, maxVintageYear } = filters;
+  if (minPricePerTon !== undefined && (!Number.isFinite(minPricePerTon) || minPricePerTon < 0)) {
+    throw new Error('minPricePerTon must be a non-negative number');
+  }
+  if (maxPricePerTon !== undefined && (!Number.isFinite(maxPricePerTon) || maxPricePerTon < 0)) {
+    throw new Error('maxPricePerTon must be a non-negative number');
+  }
+  if (
+    minPricePerTon !== undefined &&
+    maxPricePerTon !== undefined &&
+    minPricePerTon > maxPricePerTon
+  ) {
+    throw new Error('minPricePerTon cannot be greater than maxPricePerTon');
+  }
+  if (
+    minVintageYear !== undefined &&
+    (!Number.isInteger(minVintageYear) || minVintageYear < 1900 || minVintageYear > 2100)
+  ) {
+    throw new Error('minVintageYear must be an integer between 1900 and 2100');
+  }
+  if (
+    maxVintageYear !== undefined &&
+    (!Number.isInteger(maxVintageYear) || maxVintageYear < 1900 || maxVintageYear > 2100)
+  ) {
+    throw new Error('maxVintageYear must be an integer between 1900 and 2100');
+  }
+  if (
+    minVintageYear !== undefined &&
+    maxVintageYear !== undefined &&
+    minVintageYear > maxVintageYear
+  ) {
+    throw new Error('minVintageYear cannot be greater than maxVintageYear');
+  }
+}
+
+function matchesPublishedListingFilters(
+  record: MarketplaceListingRecord,
+  filters: PublishedListingFilters,
+): boolean {
+  if (filters.creditType && record.creditType !== filters.creditType) return false;
+  if (filters.verificationMethod && record.verificationMethod !== filters.verificationMethod) {
+    return false;
+  }
+  if (filters.projectType && record.projectType !== filters.projectType) return false;
+  if (filters.sellerId && record.sellerId !== filters.sellerId) return false;
+  if (filters.location && record.location !== filters.location) return false;
+
+  const regions = normalizeFilterValues(filters.regions);
+  if (!matchesAny(resolveListingRegion(record), regions)) return false;
+
+  const species = normalizeFilterValues(filters.species);
+  if (!matchesAny(resolveListingSpecies(record), species)) return false;
+
+  const methodologies = normalizeFilterValues(filters.methodologies);
+  if (!matchesAny(resolveListingMethodology(record), methodologies)) return false;
+
+  if (filters.minPricePerTon !== undefined && record.pricePerTon < filters.minPricePerTon) {
+    return false;
+  }
+  if (filters.maxPricePerTon !== undefined && record.pricePerTon > filters.maxPricePerTon) {
+    return false;
+  }
+  if (
+    filters.minVintageYear !== undefined &&
+    (record.vintageYear === undefined || record.vintageYear < filters.minVintageYear)
+  ) {
+    return false;
+  }
+  if (
+    filters.maxVintageYear !== undefined &&
+    (record.vintageYear === undefined || record.vintageYear > filters.maxVintageYear)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function buildFacetBuckets(values: Array<string | undefined>): MarketplaceFacetBucket[] {
+  const counts = new Map<string, { value: string; count: number }>();
+  for (const raw of values) {
+    if (!raw) continue;
+    const value = raw.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(key, { value, count: 1 });
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) => b.count - a.count || a.value.localeCompare(b.value),
+  );
+}
+
+function buildMarketplaceFacets(records: MarketplaceListingRecord[]): MarketplaceFacets {
+  const prices = records.map((record) => record.pricePerTon);
+  return {
+    regions: buildFacetBuckets(records.map(resolveListingRegion)),
+    species: buildFacetBuckets(records.map(resolveListingSpecies)),
+    methodologies: buildFacetBuckets(records.map(resolveListingMethodology)),
+    vintages: buildFacetBuckets(
+      records.map((record) =>
+        record.vintageYear !== undefined ? String(record.vintageYear) : undefined,
+      ),
+    ),
+    priceRange:
+      prices.length > 0 ? { min: Math.min(...prices), max: Math.max(...prices) } : null,
+  };
+}
+
 export async function getPublishedListings(
   filters?: PublishedListingFilters,
 ): Promise<MarketplaceListingRecord[]> {
+  validatePublishedListingFilters(filters);
   await new Promise((resolve) => setTimeout(resolve, 300));
+  const effectiveFilters = filters ?? {};
   return Object.values(MOCK_LISTING_RECORDS)
     .filter((record) => record.status === 'published')
-    .filter((record) => {
-      if (filters?.creditType && record.creditType !== filters.creditType) return false;
-      if (filters?.verificationMethod && record.verificationMethod !== filters.verificationMethod) {
-        return false;
-      }
-      if (filters?.projectType && record.projectType !== filters.projectType) return false;
-      if (filters?.sellerId && record.sellerId !== filters.sellerId) return false;
-      if (filters?.location && record.location !== filters.location) return false;
-      if (filters?.minPricePerTon !== undefined && record.pricePerTon < filters.minPricePerTon) {
-        return false;
-      }
-      if (filters?.maxPricePerTon !== undefined && record.pricePerTon > filters.maxPricePerTon) {
-        return false;
-      }
-      return true;
-    })
+    .filter((record) => matchesPublishedListingFilters(record, effectiveFilters))
     .sort((a, b) => (b.publishedAt ?? b.listedAt).localeCompare(a.publishedAt ?? a.listedAt));
+}
+
+/**
+ * Server-side combined filtering for the marketplace. Applies all criteria
+ * (region, species, methodology, vintage range, price range and legacy
+ * filters) and returns the matching listings together with facet metadata
+ * computed over the full published set so filter chips remain stable.
+ */
+export async function filterPublishedListings(
+  filters?: PublishedListingFilters,
+): Promise<MarketplaceFilterResult> {
+  validatePublishedListingFilters(filters);
+  const listings = await getPublishedListings(filters);
+  const allPublished = Object.values(MOCK_LISTING_RECORDS).filter(
+    (record) => record.status === 'published',
+  );
+  return {
+    listings,
+    facets: buildMarketplaceFacets(allPublished),
+    total: listings.length,
+  };
 }
 
 export function mergePublishedListings(
@@ -937,6 +1134,14 @@ export function mergePublishedListings(
 export async function getListingById(id: string): Promise<Listing | null> {
   await new Promise((resolve) => setTimeout(resolve, 500));
   return MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id] ?? null;
+}
+
+/** Test helper: clears in-memory listing records between test cases. */
+export function __resetMarketplaceListingsForTests(): void {
+  for (const key of Object.keys(MOCK_LISTING_RECORDS)) {
+    delete MOCK_LISTING_RECORDS[key];
+  }
+  invalidateCache('listings:');
 }
 
 export async function checkAvailability(id: string, requestedQuantity: number): Promise<boolean> {
