@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Account, Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
+import {
+  Account,
+  FeeBumpTransaction,
+  Keypair,
+  Networks,
+  TransactionBuilder,
+} from '@stellar/stellar-sdk';
 
 const mockLoadAccount = vi.fn();
 
@@ -27,10 +33,7 @@ import {
   type BatchPurchaseItem,
 } from '../transactionBatcher';
 
-function makeItem(
-  index: number,
-  overrides: Partial<BatchPurchaseItem> = {}
-): BatchPurchaseItem {
+function makeItem(index: number, overrides: Partial<BatchPurchaseItem> = {}): BatchPurchaseItem {
   return {
     purchaseId: `purchase_${index}`,
     buyerPublicKey: Keypair.random().publicKey(),
@@ -123,6 +126,10 @@ describe('transactionBatcher (#1266)', () => {
       expect(result.feeComparison.savingsPercentage).toBeGreaterThanOrEqual(80);
 
       const parsedTx = TransactionBuilder.fromXDR(result.transactionXdr, Networks.TESTNET);
+      expect(parsedTx).not.toBeInstanceOf(FeeBumpTransaction);
+      if (parsedTx instanceof FeeBumpTransaction) {
+        throw new Error('Expected a standard Stellar Transaction');
+      }
       expect(parsedTx.operations).toHaveLength(6);
       expect(parsedTx.memo.type).toBe('text');
       expect(String(parsedTx.memo.value).length).toBeLessThanOrEqual(28);
