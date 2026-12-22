@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useMemo, Suspense } from 'react';
+import { useCallback, useMemo, useState, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { MarketplaceGrid } from '@/components/organisms/MarketplaceGrid/MarketplaceGrid';
 import { MarketplaceNewsFeed } from '@/components/organisms/MarketplaceNewsFeed/MarketplaceNewsFeed';
 import { MarketplaceFilters } from '@/components/molecules/MarketplaceFilters';
@@ -13,11 +14,19 @@ import { Select } from '@/components/atoms/Select';
 import Link from 'next/link';
 import { getMockMarketplaceListings } from '@/lib/api/mock/marketplaceListings';
 import { filterByVintageRange } from '@/lib/utils/vintageEligibility';
-import type { FundingStatus, ProjectType, SortOption } from '@/lib/types/marketplace';
+import type {
+  FundingStatus,
+  MarketplaceListing,
+  ProjectType,
+  SortOption,
+} from '@/lib/types/marketplace';
 import { CertificationFilter } from '@/components/marketplace/CertificationFilter';
 import { credentialsForListing } from '@/lib/services/farmer-credentials';
 import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
+import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
+import { getPublishedListings } from '@/lib/services/carbonCreditListings';
+import { useWallet } from '@/lib/hooks/useWallet';
 
 const MarketplaceChart = dynamic(
   () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
@@ -97,6 +106,12 @@ function normalizeCertificationProvider(provider?: string | null): Certification
 function MarketplacePageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  const { isConnected } = useWallet();
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [publishedListings, setPublishedListings] = useState<MarketplaceListing[]>(() =>
+    getPublishedListings()
+  );
 
   const currentPage = normalizePage(searchParams.get('page'));
   const selectedType = (searchParams.get('type') as ProjectType) || null;
@@ -127,7 +142,11 @@ function MarketplacePageContent() {
   );
 
   const certificationFilteredListings = useMemo(() => {
-    let listings = data.listings;
+    const publishedIds = new Set(publishedListings.map((listing) => listing.id));
+    let listings = [
+      ...publishedListings,
+      ...data.listings.filter((listing) => !publishedIds.has(listing.id)),
+    ];
 
     if (selectedCertification) {
       listings = listings.filter((listing) =>
@@ -159,6 +178,7 @@ function MarketplacePageContent() {
     return listings;
   }, [
     data.listings,
+    publishedListings,
     selectedCertification,
     selectedListingKind,
     selectedCertificationProvider,
@@ -316,6 +336,15 @@ function MarketplacePageContent() {
     [updateUrlParams]
   );
 
+  const handleListingPublished = useCallback(
+    (listing: MarketplaceListing) => {
+      setPublishedListings((prev) => [listing, ...prev.filter((item) => item.id !== listing.id)]);
+      queryClient.invalidateQueries({ queryKey: ['marketplace-listings'] });
+      setIsCreateOpen(false);
+    },
+    [queryClient]
+  );
+
   const handleClearAllFilters = useCallback(() => {
     updateUrlParams({
       page: 1,
@@ -345,6 +374,15 @@ function MarketplacePageContent() {
           </Text>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="text-xs cursor-pointer"
+            onClick={() => setIsCreateOpen(true)}
+            disabled={!isConnected}
+            title={isConnected ? undefined : 'Connect your wallet to list carbon credits'}
+          >
+            List carbon credits
+          </Button>
           <Link href="/marketplace/corporate">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
               🏢 Corporate Program
@@ -372,6 +410,38 @@ function MarketplacePageContent() {
           </Link>
         </div>
       </header>
+
+      {isCreateOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="List carbon credits"
+        >
+          <div className="my-8 w-full max-w-2xl rounded-3xl border border-border bg-background p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between gap-4">
+              <Text variant="h3" as="h2">
+                List carbon credits
+              </Text>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-xs cursor-pointer"
+                onClick={() => setIsCreateOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+            {isConnected ? (
+              <CreateListingForm onPublished={handleListingPublished} />
+            ) : (
+              <Text variant="muted" as="p">
+                Connect your wallet to list carbon credits from verified projects.
+              </Text>
+            )}
+          </div>
+        </div>
+      )}
 
       <MarketplaceNewsFeed />
 
@@ -526,9 +596,11 @@ function MarketplacePageContent() {
         <section className="space-y-6">
           <div className="rounded-3xl border border-border bg-background p-6">
             <Text variant="small" className="text-muted-foreground">
-              {data.pagination.totalListings === 0
+              {certificationFilteredListings.length === 0
                 ? 'No listings match your filters.'
-                : `Showing ${certificationFilteredListings.length} of ${data.pagination.totalListings} listings`}
+                : `Showing ${certificationFilteredListings.length} of ${
+                    data.pagination.totalListings + publishedListings.length
+                  } listings`}
             </Text>
           </div>
 

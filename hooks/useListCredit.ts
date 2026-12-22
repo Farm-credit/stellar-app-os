@@ -1,25 +1,103 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createListing } from '@/lib/stellar/listing';
+import { createListing, publishListing } from '@/lib/stellar/listing';
+import {
+  createMarketplaceListing,
+  publishMarketplaceListing,
+  type MarketplaceListing,
+} from '@/lib/api/marketplace';
 import { useWalletContext } from '@/contexts/WalletContext';
 import type { Credit, ListingResult } from '@/lib/types/listing';
 
-interface ListCreditParams {
+export type CreditType =
+  | 'reforestation'
+  | 'renewable-energy'
+  | 'soil-carbon'
+  | 'methane-capture'
+  | 'blue-carbon'
+  | 'other';
+
+export type VerificationMethod =
+  | 'verra'
+  | 'gold-standard'
+  | 'plan-vivo'
+  | 'acr'
+  | 'car'
+  | 'other';
+
+export interface ListCreditParams {
   credit: Credit;
   pricePerCredit: number;
   quantity: number;
+  creditType: CreditType;
+  verificationMethod: VerificationMethod;
+  projectId: string;
 }
+
+export interface ListCreditResult extends ListingResult {
+  listing: MarketplaceListing;
+  stellarListingId: string;
+  txHash: string;
+}
+
+export type PublishStatus = 'idle' | 'pending' | 'success' | 'error';
 
 export function useListCredit() {
   const queryClient = useQueryClient();
   const { wallet } = useWalletContext();
 
-  return useMutation({
-    mutationFn: async (params: ListCreditParams): Promise<ListingResult> => {
+  const mutation = useMutation({
+    mutationFn: async (params: ListCreditParams): Promise<ListCreditResult> => {
       if (!wallet?.publicKey) {
         throw new Error('Wallet not connected');
       }
+      if (!params.creditType) {
+        throw new Error('Credit type is required');
+      }
+      if (!params.verificationMethod) {
+        throw new Error('Verification method is required');
+      }
+      if (!params.projectId) {
+        throw new Error('Project ID is required');
+      }
+      if (!params.quantity || params.quantity <= 0) {
+        throw new Error('Quantity must be greater than zero');
+      }
+      if (!params.pricePerCredit || params.pricePerCredit <= 0) {
+        throw new Error('Price per ton must be greater than zero');
+      }
+
+      // 1. Persist a pending marketplace listing.
+      const pendingListing = await createMarketplaceListing({
+        seller: wallet.publicKey,
+        creditId: params.credit.id,
+        projectId: params.projectId,
+        creditType: params.creditType,
+        verificationMethod: params.verificationMethod,
+        quantity: params.quantity,
+        pricePerCredit: params.pricePerCredit,
+      });
+
+      // 2. Publish the listing on-chain.
       const result = await createListing(wallet, params);
-      return result;
+      const published = await publishListing(wallet, {
+        listingId: pendingListing.id,
+        credit: params.credit,
+        quantity: params.quantity,
+        pricePerCredit: params.pricePerCredit,
+      });
+
+      // 3. Mark the marketplace listing as published with the on-chain reference.
+      const listing = await publishMarketplaceListing(pendingListing.id, {
+        stellarListingId: published.stellarListingId,
+        txHash: published.txHash,
+      });
+
+      return {
+        ...result,
+        listing,
+        stellarListingId: published.stellarListingId,
+        txHash: published.txHash,
+      };
     },
     onSuccess: () => {
       // Invalidate related queries
@@ -27,6 +105,20 @@ export function useListCredit() {
       queryClient.invalidateQueries({ queryKey: ['marketplace-listings'] });
     },
   });
+
+  const publishStatus: PublishStatus = mutation.isPending
+    ? 'pending'
+    : mutation.isSuccess
+      ? 'success'
+      : mutation.isError
+        ? 'error'
+        : 'idle';
+
+  return {
+    ...mutation,
+    publishStatus,
+    publishError: mutation.error ?? null,
+  };
 }
 
 // ---------------------------------------------------------------------------

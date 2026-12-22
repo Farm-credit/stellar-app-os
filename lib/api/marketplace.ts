@@ -1,5 +1,51 @@
 import type { MarketplaceListing as Listing } from '../types/marketplace';
 
+export type ListingStatus = 'pending' | 'published' | 'archived';
+
+export type CreditType = 'reforestation' | 'renewable-energy' | 'soil-carbon' | 'blue-carbon' | 'methane-capture';
+
+export type VerificationMethod = 'verra-vcs' | 'gold-standard' | 'plan-vivo' | 'acr' | 'car';
+
+export interface CreateListingPayload {
+  sellerId: string;
+  sellerName?: string;
+  projectId: string;
+  projectName: string;
+  projectType: string;
+  creditType: CreditType;
+  quantity: number;
+  pricePerTon: number;
+  verificationMethod: VerificationMethod;
+  vintageYear?: number;
+  location?: string;
+  closingAt?: string;
+}
+
+export interface PublishListingPayload {
+  stellarListingId: string;
+  stellarTxHash: string;
+}
+
+export interface MarketplaceListingRecord extends Listing {
+  projectId: string;
+  creditType: CreditType;
+  verificationMethod: VerificationMethod;
+  status: ListingStatus;
+  stellarListingId?: string;
+  stellarTxHash?: string;
+  publishedAt?: string;
+}
+
+export interface PublishedListingFilters {
+  creditType?: CreditType;
+  verificationMethod?: VerificationMethod;
+  projectType?: string;
+  sellerId?: string;
+  minPricePerTon?: number;
+  maxPricePerTon?: number;
+  location?: string;
+}
+
 export type AuctionStatus = 'open' | 'closed' | 'cancelled';
 
 export interface Bid {
@@ -746,14 +792,156 @@ const MOCK_LISTINGS: Record<string, Listing> = {
   },
 };
 
+const MOCK_LISTING_RECORDS: Record<string, MarketplaceListingRecord> = {};
+
+let listingIdCounter = 0;
+
+function generateListingId(): string {
+  listingIdCounter += 1;
+  return `listing-${Date.now()}-${listingIdCounter}`;
+}
+
+function toListingRecord(listing: Listing): MarketplaceListingRecord {
+  return {
+    ...listing,
+    projectId: listing.projectId ?? listing.id,
+    creditType: listing.creditType ?? 'reforestation',
+    verificationMethod: listing.verificationMethod ?? 'verra-vcs',
+    status: listing.status ?? (listing.isActive ? 'published' : 'pending'),
+  };
+}
+
+function syncLegacyListing(record: MarketplaceListingRecord): void {
+  MOCK_LISTINGS[record.id] = {
+    ...record,
+    isActive: record.status === 'published',
+  };
+}
+
+export async function createMarketplaceListing(
+  payload: CreateListingPayload,
+): Promise<MarketplaceListingRecord> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  if (!payload.projectId || !payload.projectId.trim()) {
+    throw new Error('Project ID is required');
+  }
+  if (!payload.creditType) {
+    throw new Error('Credit type is required');
+  }
+  if (!payload.verificationMethod) {
+    throw new Error('Verification method is required');
+  }
+  if (!Number.isFinite(payload.quantity) || payload.quantity <= 0) {
+    throw new Error('Quantity must be greater than zero');
+  }
+  if (!Number.isFinite(payload.pricePerTon) || payload.pricePerTon <= 0) {
+    throw new Error('Price per ton must be greater than zero');
+  }
+
+  const now = new Date().toISOString();
+  const record: MarketplaceListingRecord = {
+    id: generateListingId(),
+    sellerId: payload.sellerId,
+    sellerName: payload.sellerName ?? '',
+    projectId: payload.projectId,
+    projectName: payload.projectName,
+    projectType: payload.projectType,
+    creditType: payload.creditType,
+    quantity: payload.quantity,
+    pricePerTon: payload.pricePerTon,
+    totalPrice: payload.quantity * payload.pricePerTon,
+    vintageYear: payload.vintageYear,
+    verificationStatus: payload.verificationMethod,
+    verificationMethod: payload.verificationMethod,
+    fundingStatus: 'Open',
+    listedAt: now,
+    closingAt: payload.closingAt,
+    location: payload.location,
+    isActive: false,
+    status: 'pending',
+  };
+
+  MOCK_LISTING_RECORDS[record.id] = record;
+  syncLegacyListing(record);
+  invalidateCache('listings:');
+  return record;
+}
+
+export async function publishMarketplaceListing(
+  listingId: string,
+  payload: PublishListingPayload,
+): Promise<MarketplaceListingRecord> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const record = MOCK_LISTING_RECORDS[listingId];
+  if (!record) throw new Error(`Listing ${listingId} not found`);
+  if (!payload.stellarListingId || !payload.stellarListingId.trim()) {
+    throw new Error('Stellar listing ID is required');
+  }
+  if (!payload.stellarTxHash || !payload.stellarTxHash.trim()) {
+    throw new Error('Stellar transaction hash is required');
+  }
+  if (record.status === 'archived') {
+    throw new Error(`Listing ${listingId} is archived and cannot be published`);
+  }
+
+  record.status = 'published';
+  record.stellarListingId = payload.stellarListingId;
+  record.stellarTxHash = payload.stellarTxHash;
+  record.publishedAt = new Date().toISOString();
+  record.isActive = true;
+
+  syncLegacyListing(record);
+  invalidateCache('listings:');
+  return record;
+}
+
+export async function getPublishedListings(
+  filters?: PublishedListingFilters,
+): Promise<MarketplaceListingRecord[]> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return Object.values(MOCK_LISTING_RECORDS)
+    .filter((record) => record.status === 'published')
+    .filter((record) => {
+      if (filters?.creditType && record.creditType !== filters.creditType) return false;
+      if (filters?.verificationMethod && record.verificationMethod !== filters.verificationMethod) {
+        return false;
+      }
+      if (filters?.projectType && record.projectType !== filters.projectType) return false;
+      if (filters?.sellerId && record.sellerId !== filters.sellerId) return false;
+      if (filters?.location && record.location !== filters.location) return false;
+      if (filters?.minPricePerTon !== undefined && record.pricePerTon < filters.minPricePerTon) {
+        return false;
+      }
+      if (filters?.maxPricePerTon !== undefined && record.pricePerTon > filters.maxPricePerTon) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.publishedAt ?? b.listedAt).localeCompare(a.publishedAt ?? a.listedAt));
+}
+
+export function mergePublishedListings(
+  existing: Listing[],
+  published: MarketplaceListingRecord[],
+): Listing[] {
+  const byId = new Map<string, Listing>();
+  for (const listing of existing) {
+    byId.set(listing.id, listing);
+  }
+  for (const listing of published) {
+    byId.set(listing.id, listing);
+  }
+  return [...byId.values()];
+}
+
 export async function getListingById(id: string): Promise<Listing | null> {
   await new Promise((resolve) => setTimeout(resolve, 500));
-  return MOCK_LISTINGS[id] ?? null;
+  return MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id] ?? null;
 }
 
 export async function checkAvailability(id: string, requestedQuantity: number): Promise<boolean> {
   await new Promise((resolve) => setTimeout(resolve, 300));
-  const listing = MOCK_LISTINGS[id];
+  const listing = MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id];
   if (!listing) return false;
   return listing.quantity >= requestedQuantity;
 }
