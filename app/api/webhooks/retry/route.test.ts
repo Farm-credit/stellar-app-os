@@ -2,13 +2,16 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import type { Pool } from 'pg';
 import { POST, clearRetryIdempotencyCache } from './route';
+import { isAdminRequest } from '@/lib/auth/admin';
 import * as dbClient from '@/lib/db/client';
 import * as dispatch from '@/lib/webhook/dispatch';
 import type { WebhookDeliveryRow } from '@/lib/webhook/types';
 
+vi.mock('@/lib/auth/admin', () => ({ isAdminRequest: vi.fn() }));
 vi.mock('@/lib/db/client');
 vi.mock('@/lib/webhook/dispatch');
 
+const mockedAdmin = vi.mocked(isAdminRequest);
 const mockedGetPool = vi.mocked(dbClient.getPool);
 const mockedRetryDelivery = vi.mocked(dispatch.retryDelivery);
 
@@ -38,10 +41,22 @@ function makeDelivery(overrides: Partial<WebhookDeliveryRow> = {}): WebhookDeliv
 beforeEach(() => {
   vi.clearAllMocks();
   clearRetryIdempotencyCache();
+  mockedAdmin.mockResolvedValue(true);
   mockedGetPool.mockReturnValue(fakePool);
 });
 
 describe('POST /api/webhooks/retry', () => {
+  it('returns 401 when caller is not admin', async () => {
+    mockedAdmin.mockResolvedValueOnce(false);
+    const req = new NextRequest('https://app.example/api/webhooks/retry', {
+      method: 'POST',
+      body: JSON.stringify({ deliveryId: 1 }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(401);
+    expect(mockedRetryDelivery).not.toHaveBeenCalled();
+  });
+
   it('re-dispatches a failed webhook with exponential backoff and idempotency key', async () => {
     mockedRetryDelivery.mockResolvedValue(makeDelivery());
 

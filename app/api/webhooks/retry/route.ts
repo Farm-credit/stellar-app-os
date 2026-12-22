@@ -1,9 +1,11 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isAdminRequest } from '@/lib/auth/admin';
 import { getPool } from '@/lib/db/client';
 import { retryDelivery } from '@/lib/webhook/dispatch';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 const retryRequestSchema = z.object({
   deliveryId: z.union([z.number(), z.string()]).optional(),
@@ -48,7 +50,11 @@ export function clearRetryIdempotencyCache(): void {
  * Legacy callers may send { eventId } with the numeric delivery id.
  * Callers may also pass an `Idempotency-Key` HTTP header.
  */
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest): Promise<NextResponse> {
+  if (!(await isAdminRequest())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   let rawBody: unknown;
   try {
     rawBody = await request.json();

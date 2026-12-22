@@ -2,12 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
 import type { Pool } from 'pg';
 import { GET } from './route';
+import { isAdminRequest } from '@/lib/auth/admin';
 import * as dbClient from '@/lib/db/client';
 import * as repository from '@/lib/webhook/repository';
 
+vi.mock('@/lib/auth/admin', () => ({ isAdminRequest: vi.fn() }));
 vi.mock('@/lib/db/client');
 vi.mock('@/lib/webhook/repository');
 
+const mockedIsAdmin = vi.mocked(isAdminRequest);
 const mockedGetPool = vi.mocked(dbClient.getPool);
 const mockedListDeliveries = vi.mocked(repository.listDeliveries);
 
@@ -39,10 +42,20 @@ function makeRow(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockedIsAdmin.mockResolvedValue(true);
   mockedGetPool.mockReturnValue(fakePool);
 });
 
 describe('GET /api/webhooks/events', () => {
+  it('returns 401 when caller is not admin', async () => {
+    mockedIsAdmin.mockResolvedValueOnce(false);
+
+    const req = new NextRequest('http://localhost/api/webhooks/events');
+    const res = await GET(req);
+    expect(res.status).toBe(401);
+    expect(mockedListDeliveries).not.toHaveBeenCalled();
+  });
+
   it('queries webhook_deliveries with status, eventType, and pagination', async () => {
     mockedListDeliveries.mockResolvedValue({
       deliveries: [makeRow({ id: 7, status: 'failed', event_type: 'tree.planted' })],
