@@ -7,7 +7,9 @@ import type { BuyerAnalyticsSummary } from '@/lib/api/buyer-analytics';
 import {
   buildEsgInputFromAnalytics,
   createEsgDisclosure,
+  parseEsgCoBenefitsParam,
   parseEsgOffsetsParam,
+  parseEsgSupplyChainParam,
   parseEsgShareParams,
   type EsgDisclosureInput,
 } from '@/lib/esg-disclosure';

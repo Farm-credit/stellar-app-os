@@ -14,6 +14,7 @@ import { I18nProvider } from '@/components/providers/I18nProvider';
 import { LanguageProvider } from '@/contexts/LanguageContext';
 import { ThemeInitScript } from '@/components/providers/ThemeInitScript';
 import { SkipLink } from '@/components/ui/SkipLink';
+import { GlobalSearch } from '@/components/organisms/GlobalSearch/GlobalSearch';
 import {
   NotificationCenterDrawer,
   ToastContainer,
@@ -124,6 +125,7 @@ export default function RootLayout({
                     <NotificationProvider>
                       <SkipLink />
                       <Header />
+                      <GlobalSearch />
                       <main id="main-content" className="flex-1 w-full">
                         {children}
                       </main>
