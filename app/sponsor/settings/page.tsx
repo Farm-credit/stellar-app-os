@@ -17,7 +17,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { RecurringTreeForest } from "@/components/organisms/RecurringTree/RecurringTreeForest";
-import SeasonalUpdateSettings from "@/components/organisms/SeasonalUpdateSettings/SeasonalUpdateSettings";
+import SeasonalUpdateSettings from '@/components/organisms/SeasonalUpdateSettings/SeasonalUpdateSettings';
 import {
   createSampleMilestoneAlert,
   DEFAULT_SPONSOR_NOTIFICATION_SETTINGS,
