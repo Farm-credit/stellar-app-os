@@ -5,7 +5,7 @@
  * Handles fetching project data, calculating scores, and persisting results.
  */
 
-import { db } from '@/lib/db/client';
+import { getPool } from '@/lib/db/client';
 import {
   calculateAllSubScores,
   combineSubScoresIntoOverallScore,
@@ -30,7 +30,7 @@ import type {
  */
 async function fetchProjectForScoring(projectId: string): Promise<CarbonProjectForScoring | null> {
   try {
-    const result = await db.query<{
+    const result = await getPool().query<{
       id: string;
       name: string;
       verification_status: string;
@@ -70,7 +70,7 @@ async function fetchMethodologyForProject(
 ): Promise<CarbonMethodologyForScoring | null> {
   try {
     // This query assumes projects reference methodologies; adjust based on actual schema
-    const result = await db.query<{
+    const result = await getPool().query<{
       slug: string;
       name: string;
       standard: string;
@@ -128,7 +128,7 @@ async function fetchMethodologyForProject(
 async function fetchFarmerForProject(projectId: string): Promise<FarmerProfileForScoring | null> {
   try {
     // This query assumes projects have a farmer_address reference
-    const result = await db.query<{
+    const result = await getPool().query<{
       address: string;
       verified: boolean;
       kyc_tier: number;
@@ -190,7 +190,7 @@ async function fetchRegionForProject(
   projectId: string
 ): Promise<PlantingLocationForScoring | null> {
   try {
-    const result = await db.query<{
+    const result = await getPool().query<{
       region: string | null;
       country: string | null;
       climate: string | null;
@@ -323,7 +323,7 @@ async function persistProjectRiskScore(data: {
   dataGaps: string[];
 }): Promise<void> {
   try {
-    await db.query(
+    await getPool().query(
       `
       INSERT INTO project_risk_scores (
         project_id,
@@ -375,7 +375,7 @@ export async function fetchCachedProjectRiskScore(
   maxAgeHours = 24
 ): Promise<ProjectRiskScoreResponse | null> {
   try {
-    const result = await db.query<{
+    const result = await getPool().query<{
       overall_score: number;
       risk_rating: string;
       verifier_reputation_score: number;
@@ -410,7 +410,7 @@ export async function fetchCachedProjectRiskScore(
     const row = result.rows[0];
 
     // Also fetch project name for the response
-    const projectResult = await db.query<{ name: string }>(
+    const projectResult = await getPool().query<{ name: string }>(
       'SELECT name FROM carbon_projects WHERE id = $1 LIMIT 1',
       [projectId]
     );
@@ -461,7 +461,7 @@ export async function listProjectRiskScores(options: {
       queryArgs = [options.rating];
     }
 
-    const countResult = await db.query<{ count: number }>(query, queryArgs);
+    const countResult = await getPool().query<{ count: number }>(query, queryArgs);
     const total = parseInt(countResult.rows[0]?.count.toString() || '0', 10);
 
     query = `
@@ -489,7 +489,7 @@ export async function listProjectRiskScores(options: {
 
     queryArgs.push(limit, offset);
 
-    const result = await db.query<{
+    const result = await getPool().query<{
       project_id: string;
       project_name: string;
       overall_score: number;

@@ -9,6 +9,8 @@ import { Text } from '@/components/atoms/Text';
 import { Input } from '@/components/atoms/Input';
 import { Select } from '@/components/atoms/Select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/molecules/Card';
+import { VintageComplianceNotice } from '@/components/molecules/VintageBadge';
+import { getVintageAssessment } from '@/lib/utils/vintageEligibility';
 import { useWalletContext } from '@/contexts/WalletContext';
 import { useCreditPortfolio } from '@/hooks/useCreditPortfolio';
 import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
@@ -225,34 +227,46 @@ function RetireSelectionContent(): JSX.Element {
           </div>
 
           {selectedCredit && (
-            <Card className="border-stellar-blue/20 bg-stellar-blue/5">
-              <CardContent className="space-y-3 p-4">
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Available Balance
-                  </Text>
-                  <Text variant="small" as="span">
-                    {selectedCredit.quantity.toFixed(2)} tons CO₂
-                  </Text>
-                </div>
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Price per Ton
-                  </Text>
-                  <Text variant="small" as="span">
-                    ${selectedCredit.pricePerTon.toFixed(2)}
-                  </Text>
-                </div>
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Asset Code
-                  </Text>
-                  <Text variant="small" as="span" className="font-mono">
-                    {selectedCredit.assetCode}
-                  </Text>
-                </div>
-              </CardContent>
-            </Card>
+            <>
+              <Card className="border-stellar-blue/20 bg-stellar-blue/5">
+                <CardContent className="space-y-3 p-4">
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Available Balance
+                    </Text>
+                    <Text variant="small" as="span">
+                      {selectedCredit.quantity.toFixed(2)} tons CO₂
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Price per Ton
+                    </Text>
+                    <Text variant="small" as="span">
+                      ${selectedCredit.pricePerTon.toFixed(2)}
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Issuance Vintage
+                    </Text>
+                    <Text variant="small" as="span" className="font-mono">
+                      {selectedCredit.vintage} (
+                      {getVintageAssessment(selectedCredit.vintage).remainingValidityLabel})
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Asset Code
+                    </Text>
+                    <Text variant="small" as="span" className="font-mono">
+                      {selectedCredit.assetCode}
+                    </Text>
+                  </div>
+                </CardContent>
+              </Card>
+              <VintageComplianceNotice vintageYear={selectedCredit.vintage} />
+            </>
           )}
 
           <div>

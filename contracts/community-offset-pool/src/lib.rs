@@ -1,8 +1,8 @@
 //! Community offset pools — group purchasing (Issue #1314)
 //!
 //! Individuals pool money into a single pool, the pool buys credits at a lower
-//! per-person cost, and each contributor receives a pro-rata share of the
-//! credits bought. Escrowing the money on-chain is what makes the "lower cost
+//! per-person cost, and contributors (or configured cooperative members) receive
+//! their proportional share of the credits bought. Escrowing the money on-chain is what makes the "lower cost
 //! per person" promise safe: nobody can withdraw the pooled funds for anything
 //! other than buying credits, and if the target is never reached every
 //! contributor is refunded in full.
@@ -16,7 +16,8 @@
 //!    the pool, which flips it to `Purchased`. Credits must already be inside
 //!    the contract before anyone can claim, so a claim can never fail on an
 //!    empty balance.
-//! 4. `claim` — each member withdraws their pro-rata share of the credits.
+//! 4. `claim` — each member withdraws their configured share, or their
+//!    contribution-proportional share when no weights were configured.
 //!
 //! Escape hatches, so funds can never be stranded:
 //! - `cancel` — the creator can abort an open pool before it is funded.
@@ -56,6 +57,8 @@ pub enum PoolError {
     RefundNotAvailable = 11,
     DeadlinePassed = 12,
     AlreadyRefunded = 13,
+    InvalidShareWeights = 14,
+    SharesAlreadyConfigured = 15,
 }
 
 #[contracttype]
@@ -88,6 +91,7 @@ pub struct Pool {
     pub total_credits: i128,
     /// Credits already paid out to members.
     pub credits_claimed: i128,
+    /// Eligible claimants: configured share wallets, or contributors otherwise.
     pub member_count: u32,
     pub members_claimed: u32,
 }
@@ -102,12 +106,22 @@ pub struct Member {
     pub refunded: bool,
 }
 
+/// A cooperative member's configured share of pool payouts, in basis points.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemberShare {
+    pub wallet: Address,
+    pub weight_bps: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Pool,
     Member(Address),
     Members,
+    ShareWeightsConfigured,
+    ShareWeight(Address),
 }
 
 #[contractevent]
@@ -165,6 +179,14 @@ pub struct Refunded {
 pub struct Cancelled {
     #[topic]
     pub creator: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShareWeightsConfigured {
+    #[topic]
+    pub creator: Address,
+    pub member_count: u32,
 }
 
 #[contract]
@@ -235,6 +257,14 @@ impl CommunityOffsetPool {
         }
 
         let mut record = load_member(&env, &member);
+        let weighted = env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::ShareWeightsConfigured)
+            .unwrap_or(false);
+        if weighted && share_weight(&env, &member) == 0 {
+            fail(&env, PoolError::NotAMember);
+        }
         // A wallet that was already refunded is out of the pool for good, so it
         // can never inflate its share by contributing again.
         if record.refunded {
@@ -247,7 +277,7 @@ impl CommunityOffsetPool {
             &amount,
         );
 
-        if record.contributed == 0 {
+        if record.contributed == 0 && !weighted {
             let mut members: Vec<Address> = env
                 .storage()
                 .persistent()
@@ -277,6 +307,72 @@ impl CommunityOffsetPool {
             member,
             amount,
             total_contributed: pool.total_contributed,
+        }
+        .publish(&env);
+    }
+
+    /// Configures a cooperative's fixed payout weights before contributions begin.
+    /// `weights_bps` must sum to 10,000 (100%) and each configured wallet must
+    /// receive a positive share.
+    pub fn set_share_weights(
+        env: Env,
+        caller: Address,
+        wallets: Vec<Address>,
+        weights_bps: Vec<u32>,
+    ) {
+        caller.require_auth();
+        let mut pool = load_pool(&env);
+        if caller != pool.creator {
+            fail(&env, PoolError::Unauthorized);
+        }
+        if pool.status != PoolStatus::Open || pool.total_contributed != 0 {
+            fail(&env, PoolError::PoolNotOpen);
+        }
+        if env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::ShareWeightsConfigured)
+            .unwrap_or(false)
+        {
+            fail(&env, PoolError::SharesAlreadyConfigured);
+        }
+        if wallets.is_empty() || wallets.len() != weights_bps.len() {
+            fail(&env, PoolError::InvalidShareWeights);
+        }
+
+        let mut total_bps: u64 = 0;
+        let mut members = Vec::new(&env);
+        for index in 0..wallets.len() {
+            let wallet = wallets.get(index).unwrap();
+            let weight = weights_bps.get(index).unwrap();
+            if weight == 0 || weight > 10_000 {
+                fail(&env, PoolError::InvalidShareWeights);
+            }
+            for existing in members.iter() {
+                if existing == wallet {
+                    fail(&env, PoolError::InvalidShareWeights);
+                }
+            }
+            total_bps += u64::from(weight);
+            env.storage()
+                .persistent()
+                .set(&DataKey::ShareWeight(wallet.clone()), &weight);
+            members.push_back(wallet);
+        }
+        if total_bps != 10_000 {
+            fail(&env, PoolError::InvalidShareWeights);
+        }
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::ShareWeightsConfigured, &true);
+        env.storage().persistent().set(&DataKey::Members, &members);
+        pool.member_count = members.len();
+        env.storage().instance().set(&DataKey::Pool, &pool);
+
+        ShareWeightsConfigured {
+            creator: caller,
+            member_count: members.len(),
         }
         .publish(&env);
     }
@@ -317,8 +413,8 @@ impl CommunityOffsetPool {
         .publish(&env);
     }
 
-    /// Claims the caller's pro-rata share of the escrowed credits. The final
-    /// claimant receives the remainder so integer-division dust is not stranded.
+    /// Claims the caller's weighted share when configured, or the contribution-
+    /// proportional share otherwise. The final claimant receives the remainder.
     pub fn claim(env: Env, member: Address) -> i128 {
         member.require_auth();
 
@@ -328,7 +424,13 @@ impl CommunityOffsetPool {
         }
 
         let mut record = load_member(&env, &member);
-        if record.contributed == 0 {
+        let weighted = env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::ShareWeightsConfigured)
+            .unwrap_or(false);
+        if (record.contributed == 0 && !weighted) || (weighted && share_weight(&env, &member) == 0)
+        {
             fail(&env, PoolError::NotAMember);
         }
         if record.claimed {
@@ -336,7 +438,7 @@ impl CommunityOffsetPool {
         }
 
         let is_last = pool.members_claimed + 1 == pool.member_count;
-        let mut credits = share_of(&pool, record.contributed);
+        let mut credits = share_of(&env, &pool, &member, record.contributed);
         if is_last {
             credits = pool.total_credits - pool.credits_claimed;
         }
@@ -356,11 +458,7 @@ impl CommunityOffsetPool {
             &credits,
         );
 
-        Claimed {
-            member,
-            credits,
-        }
-        .publish(&env);
+        Claimed { member, credits }.publish(&env);
         credits
     }
 
@@ -428,9 +526,22 @@ impl CommunityOffsetPool {
     }
 
     pub fn get_member(env: Env, wallet: Address) -> Option<Member> {
-        env.storage()
+        if let Some(member) = env
+            .storage()
             .persistent()
-            .get(&DataKey::Member(wallet))
+            .get(&DataKey::Member(wallet.clone()))
+        {
+            return Some(member);
+        }
+        if share_weight(&env, &wallet) > 0 {
+            return Some(Member {
+                wallet,
+                contributed: 0,
+                claimed: false,
+                refunded: false,
+            });
+        }
+        None
     }
 
     pub fn get_members(env: Env) -> Vec<Address> {
@@ -440,6 +551,23 @@ impl CommunityOffsetPool {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    /// Returns configured cooperative payout weights in member order.
+    pub fn get_share_weights(env: Env) -> Vec<MemberShare> {
+        let members = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<Address>>(&DataKey::Members)
+            .unwrap_or_else(|| Vec::new(&env));
+        let mut shares = Vec::new(&env);
+        for wallet in members.iter() {
+            let weight_bps = share_weight(&env, &wallet);
+            if weight_bps > 0 {
+                shares.push_back(MemberShare { wallet, weight_bps });
+            }
+        }
+        shares
+    }
+
     /// Credits the given wallet would receive right now, before any claim.
     pub fn preview_claim(env: Env, wallet: Address) -> i128 {
         let pool = load_pool(&env);
@@ -447,20 +575,39 @@ impl CommunityOffsetPool {
             return 0;
         }
         let record = load_member(&env, &wallet);
-        if record.contributed == 0 || record.claimed {
+        let weighted = env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&DataKey::ShareWeightsConfigured)
+            .unwrap_or(false);
+        if (record.contributed == 0 && !weighted)
+            || record.claimed
+            || (weighted && share_weight(&env, &wallet) == 0)
+        {
             return 0;
         }
-        share_of(&pool, record.contributed)
+        share_of(&env, &pool, &wallet, record.contributed)
     }
 }
 
 /// Floor share of `total_credits` proportional to a member's contribution.
 #[must_use]
-fn share_of(pool: &Pool, contributed: i128) -> i128 {
+fn share_of(env: &Env, pool: &Pool, wallet: &Address, contributed: i128) -> i128 {
+    let weight_bps = share_weight(env, wallet);
+    if weight_bps > 0 {
+        return pool.total_credits * i128::from(weight_bps) / 10_000;
+    }
     if pool.total_contributed <= 0 {
         return 0;
     }
     pool.total_credits * contributed / pool.total_contributed
+}
+
+fn share_weight(env: &Env, wallet: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::ShareWeight(wallet.clone()))
+        .unwrap_or(0)
 }
 
 /// Whether the pool's contributions may be refunded at the current ledger time.
