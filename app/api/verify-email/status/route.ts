@@ -1,15 +1,21 @@
 import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
 
-// We use global for mocking state in the dev server
-declare global {
-  var mockVerifiedStatus: boolean | undefined;
-}
-
-export function GET() {
+export async function GET(request: Request) {
   try {
-    const isVerified = global.mockVerifiedStatus === true;
+    const { searchParams } = new URL(request.url);
+    const email = searchParams.get('email')?.trim().toLowerCase();
 
-    return NextResponse.json({ verified: isVerified }, { status: 200 });
+    if (!email) {
+      return NextResponse.json({ error: 'email_required' }, { status: 400 });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email },
+      select: { emailVerified: true },
+    });
+
+    return NextResponse.json({ verified: user?.emailVerified === true }, { status: 200 });
   } catch {
     return NextResponse.json({ error: 'server_error' }, { status: 500 });
   }
