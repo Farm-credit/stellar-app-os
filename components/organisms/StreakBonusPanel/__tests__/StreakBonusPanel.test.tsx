@@ -145,4 +145,31 @@ describe('StreakBonusPanel', () => {
       'Complete 2 more consecutive verified months'
     );
   });
+
+  it('disables claims for an already-claimed epoch and explains why', async () => {
+    mockFetch(
+      makeSummary({
+        canClaim: false,
+        claimable: {
+          eligible: false,
+          reasonCode: 'ALREADY_CLAIMED',
+          reason: 'Bonus rewards for Q4 2026 were already claimed on 12/17/2026.',
+          amountXlm: 0,
+          amountCarbon: 0,
+          alreadyClaimed: true,
+          claimedAt: '2026-12-17T10:00:00.000Z',
+          claimTxHash: 'b'.repeat(64),
+          claimedAmount: { xlm: 5, carbon: 10 },
+        },
+      })
+    );
+    render(<StreakBonusPanel farmerAddress={ADDRESS} />);
+
+    const button = await screen.findByTestId('claim-bonus-button');
+    expect(button).toBeDisabled();
+    expect(button).toHaveTextContent('Already claimed for Q4 2026');
+    expect(screen.getByTestId('claim-status-text')).toHaveTextContent(
+      'Bonus rewards for Q4 2026 were already claimed'
+    );
+  });
 });

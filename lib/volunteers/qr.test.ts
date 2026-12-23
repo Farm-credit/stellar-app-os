@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildAttendanceQrPayload,
+  buildTreeTagQrPayload,
+  createAttendanceToken,
+  createTreeAssetId,
+  isAttendanceToken,
+  parseAttendanceQrPayload,
+  parseTreeTagQrPayload,
+} from './qr';
+
+const eventId = '123e4567-e89b-12d3-a456-426614174000';
+const token = 'a'.repeat(24);
+
+describe('attendance QR helpers', () => {
+  it('creates opaque tokens and round-trips attendance QR payloads', () => {
+    const generated = createAttendanceToken();
+    expect(generated).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(isAttendanceToken(generated)).toBe(true);
+    const payload = buildAttendanceQrPayload(eventId, token);
+    expect(payload).toBe(`farmcredit://attendance/${eventId}/${token}`);
+    expect(parseAttendanceQrPayload(payload)).toEqual({ eventId, token });
+  });
+
+  it('rejects malformed, cross-prefix, and short attendance payloads', () => {
+    expect(parseAttendanceQrPayload('')).toBeNull();
+    expect(parseAttendanceQrPayload('farmcredit://tree-tag/FC-ABC')).toBeNull();
+    expect(parseAttendanceQrPayload('farmcredit://attendance/not-a-uuid/' + token)).toBeNull();
+    expect(parseAttendanceQrPayload(`farmcredit://attendance/${eventId}/short`)).toBeNull();
+    expect(parseAttendanceQrPayload('https://example.com/' + token)).toBeNull();
+  });
+});
+
+describe('tree tag QR helpers', () => {
+  it('generates readable unique asset ids in the documented format', () => {
+    const id = createTreeAssetId(eventId, 1_700_000_000_000, () => Buffer.from('a1b2c3d4', 'hex'));
+    expect(id).toBe(`FC-123E45-${(1_700_000_000_000).toString(36).toUpperCase()}-A1B2C3D4`);
+    expect(
+      createTreeAssetId(eventId, 1_700_000_000_000, () => Buffer.from('ffffffff', 'hex'))
+    ).not.toBe(id);
+  });
+
+  it('round-trips tree tag QR payloads and rejects wrong networks', () => {
+    const assetId = 'FC-123E45-TEST-A1B2C3D4';
+    const payload = buildTreeTagQrPayload(assetId, eventId, 'testnet');
+    expect(payload).toBe(`farmcredit://tree-tag/${assetId}?event=${eventId}&network=testnet`);
+    expect(parseTreeTagQrPayload(payload)).toEqual({ assetId, eventId, network: 'testnet' });
+    expect(parseTreeTagQrPayload(payload.replace('testnet', 'futurenet'))).toBeNull();
+    expect(parseTreeTagQrPayload(payload.replace(eventId, 'bad'))).toBeNull();
+    expect(parseTreeTagQrPayload('https://example.com/tree')).toBeNull();
+  });
+});

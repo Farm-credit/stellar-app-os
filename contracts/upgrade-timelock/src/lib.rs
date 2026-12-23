@@ -20,6 +20,20 @@ use soroban_sdk::{
     BytesN, Env, IntoVal,
 };
 
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+pub enum UpgradeTimelockError {
+    NotInitialized = 1,
+    AlreadyInitialized = 2,
+    AlreadyPending = 3,
+    NoPendingUpgrade = 4,
+    DelayNotElapsed = 5,
+    AlreadyExecuted = 6,
+    AlreadyCancelled = 7,
+    DelayTooShort = 8,
+    TimestampOverflow = 9,
+}
+
 /// Forty-eight hours, expressed in ledger timestamp seconds.
 pub const MIN_UPGRADE_DELAY_SECONDS: u64 = 48 * 60 * 60;
 
@@ -43,6 +57,8 @@ pub struct PendingUpgrade {
 pub enum UpgradeState {
     None,
     Pending(PendingUpgrade),
+    Executed(PendingUpgrade),
+    Cancelled(PendingUpgrade),
 }
 
 #[contracttype]
@@ -51,6 +67,7 @@ enum DataKey {
     Admin,
     MinimumDelay,
     PendingUpgrade,
+    LastProposal,
 }
 
 #[contract]
@@ -61,7 +78,7 @@ impl UpgradeTimelock {
     /// Initialize the controller once.
     pub fn initialize(env: Env, admin: Address) {
         if env.storage().instance().has(&DataKey::Admin) {
-            panic!("upgrade timelock already initialized");
+            panic_with_error!(&env, UpgradeTimelockError::AlreadyInitialized);
         }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -79,20 +96,20 @@ impl UpgradeTimelock {
         Self::require_admin(&env);
 
         if env.storage().instance().has(&DataKey::PendingUpgrade) {
-            panic!("upgrade already pending");
+            panic_with_error!(&env, UpgradeTimelockError::AlreadyPending);
         }
 
         let approved_at = env.ledger().timestamp();
         let delay = Self::load_minimum_delay(&env);
         let executable_at = approved_at
             .checked_add(delay)
-            .unwrap_or_else(|| panic!("upgrade activation timestamp overflow"));
+            .unwrap_or_else(|| panic_with_error!(&env, UpgradeTimelockError::TimestampOverflow));
 
         let admin: Address = env
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic!("upgrade timelock not initialized"));
+            .unwrap_or_else(|| panic_with_error!(&env, UpgradeTimelockError::NotInitialized));
 
         let pending = PendingUpgrade {
             target: target.clone(),
@@ -122,7 +139,7 @@ impl UpgradeTimelock {
         let now = env.ledger().timestamp();
 
         if now < pending.executable_at {
-            panic!("upgrade timelock has not elapsed");
+            panic_with_error!(&env, UpgradeTimelockError::DelayNotElapsed);
         }
 
         let target = pending.target.clone();
@@ -134,6 +151,9 @@ impl UpgradeTimelock {
         );
 
         env.storage().instance().remove(&DataKey::PendingUpgrade);
+        env.storage()
+            .instance()
+            .set(&DataKey::LastProposal, &pending);
         env.events().publish(
             (symbol_short!("upgrade"), symbol_short!("activated")),
             (target, wasm_hash),
@@ -145,6 +165,9 @@ impl UpgradeTimelock {
         Self::require_admin(&env);
         let pending = Self::pending(&env);
         env.storage().instance().remove(&DataKey::PendingUpgrade);
+        env.storage()
+            .instance()
+            .set(&DataKey::LastProposal, &pending);
         env.events().publish(
             (symbol_short!("upgrade"), symbol_short!("cancelled")),
             (pending.target, pending.wasm_hash),
@@ -185,14 +208,14 @@ impl UpgradeTimelock {
         env.storage()
             .instance()
             .get(&DataKey::PendingUpgrade)
-            .unwrap_or_else(|| panic!("no upgrade pending"))
+            .unwrap_or_else(|| panic_with_error!(env, UpgradeTimelockError::NoPendingUpgrade))
     }
 
     fn load_minimum_delay(env: &Env) -> u64 {
         env.storage()
             .instance()
             .get(&DataKey::MinimumDelay)
-            .unwrap_or_else(|| panic!("upgrade timelock not initialized"))
+            .unwrap_or_else(|| panic_with_error!(env, UpgradeTimelockError::NotInitialized))
     }
 
     fn require_admin(env: &Env) {
@@ -200,15 +223,9 @@ impl UpgradeTimelock {
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic!("upgrade timelock not initialized"));
+            .unwrap_or_else(|| panic_with_error!(env, UpgradeTimelockError::NotInitialized));
         admin.require_auth();
     }
-}
-
-#[contracterror]
-#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
-pub enum UpgradeTimelockError {
-    DelayTooShort = 1,
 }
 
 #[cfg(test)]
@@ -292,6 +309,50 @@ mod tests {
     }
 
     #[test]
+    fn activation_one_second_before_eta_is_rejected() {
+        let (env, _admin, target, controller) = setup();
+        let wasm_hash = hash(&env, 6);
+        env.ledger().set_timestamp(1_000);
+        controller.approve_upgrade(&target, &wasm_hash);
+
+        env.ledger()
+            .set_timestamp(1_000 + MIN_UPGRADE_DELAY_SECONDS - 1);
+        let result = controller.try_activate_upgrade();
+        assert_eq!(
+            result,
+            Err(Ok(UpgradeTimelockError::DelayNotElapsed))
+        );
+        // Pending record must remain intact after a rejected activation.
+        assert!(matches!(
+            controller.get_pending_upgrade(),
+            UpgradeState::Pending(_)
+        ));
+    }
+
+    #[test]
+    fn executed_upgrade_cannot_be_replayed() {
+        let (env, _admin, target, controller) = setup();
+        let wasm_hash = hash(&env, 7);
+        controller.approve_upgrade(&target, &wasm_hash);
+        env.ledger().set_timestamp(MIN_UPGRADE_DELAY_SECONDS);
+        controller.activate_upgrade();
+
+        let replay = controller.try_activate_upgrade();
+        assert_eq!(replay, Err(Ok(UpgradeTimelockError::NoPendingUpgrade)));
+    }
+
+    #[test]
+    fn cancelled_upgrade_cannot_be_activated() {
+        let (env, _admin, target, controller) = setup();
+        controller.approve_upgrade(&target, &hash(&env, 8));
+        controller.cancel_upgrade();
+
+        env.ledger().set_timestamp(MIN_UPGRADE_DELAY_SECONDS);
+        let result = controller.try_activate_upgrade();
+        assert_eq!(result, Err(Ok(UpgradeTimelockError::NoPendingUpgrade)));
+    }
+
+    #[test]
     fn admin_can_cancel_a_pending_upgrade() {
         let (env, _admin, target, controller) = setup();
         controller.approve_upgrade(&target, &hash(&env, 3));
@@ -300,18 +361,122 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "upgrade already pending")]
-    fn a_second_approval_requires_cancellation() {
+    fn double_cancel_is_rejected() {
         let (env, _admin, target, controller) = setup();
-        controller.approve_upgrade(&target, &hash(&env, 4));
-        controller.approve_upgrade(&target, &hash(&env, 5));
+        controller.approve_upgrade(&target, &hash(&env, 9));
+        controller.cancel_upgrade();
+
+        let second = controller.try_cancel_upgrade();
+        assert_eq!(second, Err(Ok(UpgradeTimelockError::NoPendingUpgrade)));
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #1)")]
+    fn cancel_without_pending_is_rejected() {
+        let (_env, _admin, _target, controller) = setup();
+        let result = controller.try_cancel_upgrade();
+        assert_eq!(result, Err(Ok(UpgradeTimelockError::NoPendingUpgrade)));
+    }
+
+    #[test]
+    fn a_second_approval_while_pending_is_rejected() {
+        let (env, _admin, target, controller) = setup();
+        controller.approve_upgrade(&target, &hash(&env, 4));
+        let second = controller.try_approve_upgrade(&target, &hash(&env, 5));
+        assert_eq!(second, Err(Ok(UpgradeTimelockError::AlreadyPending)));
+    }
+
+    #[test]
+    fn non_admin_cannot_approve_upgrade() {
+        let env = Env::default();
+        let controller_id = env.register_contract(None, UpgradeTimelock);
+        let target_id = env.register_contract(None, MockUpgradeable);
+        let admin = Address::generate(&env);
+        let attacker = Address::generate(&env);
+        let controller = UpgradeTimelockClient::new(&env, &controller_id);
+
+        env.mock_all_auths();
+        controller.initialize(&admin);
+
+        // Only the attacker authorizes; the admin does not.
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &attacker,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &controller_id,
+                fn_name: "approve_upgrade",
+                args: (target_id.clone(), hash(&env, 10)).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+
+        let result = controller.try_approve_upgrade(&target_id, &hash(&env, 10));
+        assert!(result.is_err());
+        assert_eq!(controller.get_pending_upgrade(), UpgradeState::None);
+    }
+
+    #[test]
+    fn non_admin_cannot_cancel_upgrade() {
+        let env = Env::default();
+        let controller_id = env.register_contract(None, UpgradeTimelock);
+        let target_id = env.register_contract(None, MockUpgradeable);
+        let admin = Address::generate(&env);
+        let attacker = Address::generate(&env);
+        let controller = UpgradeTimelockClient::new(&env, &controller_id);
+
+        env.mock_all_auths();
+        controller.initialize(&admin);
+        controller.approve_upgrade(&target_id, &hash(&env, 11));
+
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &attacker,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &controller_id,
+                fn_name: "cancel_upgrade",
+                args: ().into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+
+        let result = controller.try_cancel_upgrade();
+        assert!(result.is_err());
+        assert!(matches!(
+            controller.get_pending_upgrade(),
+            UpgradeState::Pending(_)
+        ));
+    }
+
+    #[test]
+    fn non_admin_cannot_set_minimum_delay() {
+        let env = Env::default();
+        let controller_id = env.register_contract(None, UpgradeTimelock);
+        let admin = Address::generate(&env);
+        let attacker = Address::generate(&env);
+        let controller = UpgradeTimelockClient::new(&env, &controller_id);
+
+        env.mock_all_auths();
+        controller.initialize(&admin);
+
+        let longer_delay = MIN_UPGRADE_DELAY_SECONDS + 1;
+        env.mock_auths(&[soroban_sdk::testutils::MockAuth {
+            address: &attacker,
+            invoke: &soroban_sdk::testutils::MockAuthInvoke {
+                contract: &controller_id,
+                fn_name: "set_minimum_delay",
+                args: (longer_delay,).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+
+        let result = controller.try_set_minimum_delay(&longer_delay);
+        assert!(result.is_err());
+        assert_eq!(controller.minimum_delay(), MIN_UPGRADE_DELAY_SECONDS);
+    }
+
+    #[test]
     fn delay_cannot_be_reduced_below_48_hours() {
         let (_env, _admin, _target, controller) = setup();
-        controller.set_minimum_delay(&(MIN_UPGRADE_DELAY_SECONDS - 1));
+        let result = controller.try_set_minimum_delay(&(MIN_UPGRADE_DELAY_SECONDS - 1));
+        assert_eq!(result, Err(Ok(UpgradeTimelockError::DelayTooShort)));
+        assert_eq!(controller.minimum_delay(), MIN_UPGRADE_DELAY_SECONDS);
     }
 
     #[test]
@@ -320,5 +485,33 @@ mod tests {
         let longer_delay = MIN_UPGRADE_DELAY_SECONDS + 1;
         controller.set_minimum_delay(&longer_delay);
         assert_eq!(controller.minimum_delay(), longer_delay);
+    }
+
+    #[test]
+    fn increased_delay_applies_to_new_approvals() {
+        let (env, _admin, target, controller) = setup();
+        let longer_delay = MIN_UPGRADE_DELAY_SECONDS + 100;
+        controller.set_minimum_delay(&longer_delay);
+        env.ledger().set_timestamp(50);
+        controller.approve_upgrade(&target, &hash(&env, 12));
+
+        assert_eq!(
+            controller.get_pending_upgrade(),
+            UpgradeState::Pending(PendingUpgrade {
+                target,
+                wasm_hash: hash(&env, 12),
+                approved_by: _admin,
+                approved_at: 50,
+                executable_at: 50 + longer_delay,
+            })
+        );
+    }
+
+    #[test]
+    fn initialize_cannot_be_called_twice() {
+        let (env, admin, _target, controller) = setup();
+        let result = controller.try_initialize(&admin);
+        assert_eq!(result, Err(Ok(UpgradeTimelockError::AlreadyInitialized)));
+        let _ = env;
     }
 }

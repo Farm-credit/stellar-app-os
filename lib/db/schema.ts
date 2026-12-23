@@ -99,6 +99,8 @@ export interface DisputeRow {
   assigned_to: string | null;
   resolution_notes: string | null;
   resolution_tx_hash: string | null;
+  /** Soroban transaction hash (or constructed XDR) for the escrow freeze call. */
+  tx_hash: string | null;
   created_at: Date;
   updated_at: Date;
   resolved_at: Date | null;
@@ -368,4 +370,20 @@ export interface ReferralRewardRow {
   created_at: Date;
   paid_at: Date | null;
   updated_at: Date;
+}
+
+// ── Email Verification Tokens (migration 030) ────────────────────────────────
+
+export interface EmailVerificationTokenRow {
+  id: number;
+  /** Normalised (lower-cased, trimmed) email address the token was issued for. */
+  email: string;
+  /** Optional owning user id when the token is bound to an account. */
+  user_id: number | null;
+  /** SHA-256 hex digest of the raw token — the raw value is never persisted. */
+  token_hash: string;
+  expires_at: Date;
+  consumed_at: Date | null;
+  invalidated_at: Date | null;
+  created_at: Date;
 }

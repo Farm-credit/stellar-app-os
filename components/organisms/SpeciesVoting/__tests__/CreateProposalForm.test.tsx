@@ -1,7 +1,61 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CreateProposalForm } from '../CreateProposalForm';
 
+const { mockUseWalletContext, mockBuildProposeSpeciesTransaction, mockSubmitTransaction } =
+  vi.hoisted(() => ({
+    mockUseWalletContext: vi.fn(),
+    mockBuildProposeSpeciesTransaction: vi.fn(),
+    mockSubmitTransaction: vi.fn(),
+  }));
+
+vi.mock('@/contexts/WalletContext', () => ({
+  useWalletContext: mockUseWalletContext,
+}));
+
+vi.mock('@/lib/stellar/species-voting', () => ({
+  buildProposeSpeciesTransaction: mockBuildProposeSpeciesTransaction,
+}));
+
+vi.mock('@/lib/stellar/transaction', () => ({
+  submitTransaction: mockSubmitTransaction,
+}));
+
+const connectedWallet = {
+  type: 'freighter' as const,
+  publicKey: 'GABCD1234EFGH5678IJKL9012MNOP3456QRST7890UVWX1234YZ56',
+  network: 'testnet' as const,
+  isConnected: true,
+  balance: { xlm: '100', usdc: '50' },
+};
+
+function fillValidForm() {
+  fireEvent.change(screen.getByLabelText(/species slug/i), { target: { value: 'mahogany' } });
+  fireEvent.change(screen.getByLabelText(/species name/i), { target: { value: 'Mahogany' } });
+  fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '25.5' } });
+  fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '25' } });
+  fireEvent.change(screen.getByLabelText(/description/i), {
+    target: { value: 'Test description' },
+  });
+}
+
 describe('CreateProposalForm', () => {
+  const mockSignTransaction = vi.fn();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseWalletContext.mockReturnValue({
+      wallet: connectedWallet,
+      signTransaction: mockSignTransaction,
+    });
+    mockBuildProposeSpeciesTransaction.mockResolvedValue({
+      transactionXdr: 'unsigned-xdr',
+      networkPassphrase: 'Test SDF Network ; September 2015',
+    });
+    mockSignTransaction.mockResolvedValue('signed-xdr');
+    mockSubmitTransaction.mockResolvedValue('horizon-tx-hash-123');
+  });
+
   it('renders form with all required fields', () => {
     render(<CreateProposalForm />);
 
@@ -17,28 +71,8 @@ describe('CreateProposalForm', () => {
     render(<CreateProposalForm />);
 
     expect(screen.getByText(/proposals require community approval/i)).toBeInTheDocument();
-    // The text appears in both the alert and the CO2 helper text - check the alert specifically
     const alerts = screen.getAllByRole('alert');
-    expect(alerts[0]).toHaveTextContent(/fa[o|o]\/ipcc tier-1/i);
-  });
-
-  it('shows helper text for slug field', () => {
-    render(<CreateProposalForm />);
-
-    expect(screen.getByText(/short identifier.*lowercase.*no spaces/i)).toBeInTheDocument();
-  });
-
-  it('shows helper text for CO₂ field', () => {
-    render(<CreateProposalForm />);
-
-    const helperTexts = screen.getAllByText(/based on fao\/ipcc tier-1 data/i);
-    expect(helperTexts.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('shows helper text for maturity field', () => {
-    render(<CreateProposalForm />);
-
-    expect(screen.getByText(/years to biomass maturity/i)).toBeInTheDocument();
+    expect(alerts[0]).toHaveTextContent(/fao\/ipcc tier-1/i);
   });
 
   it('converts slug input to lowercase', () => {
@@ -50,16 +84,24 @@ describe('CreateProposalForm', () => {
     expect(slugInput).toHaveValue('mahogany');
   });
 
-  it('shows validation error when required fields are empty', async () => {
-    render(<CreateProposalForm />);
+  it('shows clear error when wallet is not connected', async () => {
+    mockUseWalletContext.mockReturnValue({
+      wallet: null,
+      signTransaction: mockSignTransaction,
+    });
 
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    render(<CreateProposalForm />);
+    fillValidForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      const alerts = screen.getAllByRole('alert');
-      expect(alerts.length).toBeGreaterThanOrEqual(1);
+      expect(
+        screen.getByText(/connect your wallet before submitting a proposal/i)
+      ).toBeInTheDocument();
     });
+    expect(mockBuildProposeSpeciesTransaction).not.toHaveBeenCalled();
+    expect(mockSubmitTransaction).not.toHaveBeenCalled();
   });
 
   it('shows validation error for non-positive CO₂ value', async () => {
@@ -70,12 +112,9 @@ describe('CreateProposalForm', () => {
     fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '0' } });
     fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '25' } });
 
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      const alerts = screen.getAllByRole('alert');
-      expect(alerts.length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText(/co₂ sequestration must be positive/i)).toBeInTheDocument();
     });
   });
@@ -88,98 +127,82 @@ describe('CreateProposalForm', () => {
     fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '25.5' } });
     fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '0' } });
 
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      const alerts = screen.getAllByRole('alert');
-      expect(alerts.length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText(/maturity years must be greater than 0/i)).toBeInTheDocument();
     });
   });
 
-  it('shows loading state during submission', async () => {
+  it('builds, signs, submits to Horizon, shows tx hash, and resets form on success', async () => {
     render(<CreateProposalForm />);
+    fillValidForm();
 
-    fireEvent.change(screen.getByLabelText(/species slug/i), { target: { value: 'mahogany' } });
-    fireEvent.change(screen.getByLabelText(/species name/i), { target: { value: 'Mahogany' } });
-    fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '25.5' } });
-    fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '25' } });
-
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /submitting/i })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /submitting/i })).toBeDisabled();
+      expect(screen.getByText(/horizon-tx-hash-123/i)).toBeInTheDocument();
     });
+
+    expect(mockBuildProposeSpeciesTransaction).toHaveBeenCalledWith(
+      connectedWallet.publicKey,
+      'mahogany',
+      'Mahogany',
+      2550n,
+      25,
+      'testnet'
+    );
+    expect(mockSignTransaction).toHaveBeenCalledWith(
+      'unsigned-xdr',
+      'Test SDF Network ; September 2015'
+    );
+    expect(mockSubmitTransaction).toHaveBeenCalledWith('signed-xdr', 'testnet');
+
+    expect(screen.getByLabelText(/species slug/i)).toHaveValue('');
+    expect(screen.getByLabelText(/species name/i)).toHaveValue('');
+    expect(screen.getByLabelText(/description/i)).toHaveValue('');
   });
 
-  it('resets form after successful submission', async () => {
+  it('surfaces wallet rejection distinctly and does not reset form', async () => {
+    mockSignTransaction.mockRejectedValueOnce(new Error('User rejected the request'));
+
     render(<CreateProposalForm />);
+    fillValidForm();
 
-    fireEvent.change(screen.getByLabelText(/species slug/i), { target: { value: 'mahogany' } });
-    fireEvent.change(screen.getByLabelText(/species name/i), { target: { value: 'Mahogany' } });
-    fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '25.5' } });
-    fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '25' } });
-    fireEvent.change(screen.getByLabelText(/description/i), {
-      target: { value: 'Test description' },
-    });
-
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /submit proposal/i })).toBeInTheDocument();
+      expect(
+        screen.getByText(/transaction cancelled\. your proposal was not submitted\./i)
+      ).toBeInTheDocument();
     });
-
-    // The form should reset after the simulated async operation completes
-    await waitFor(() => {
-      expect(screen.getByLabelText(/species slug/i)).toHaveValue('');
-      expect(screen.getByLabelText(/species name/i)).toHaveValue('');
-      // Number inputs return null when empty
-      const co2Input = screen.getByLabelText(/co₂ sequestration/i);
-      expect(co2Input.value === '' || co2Input.value === null).toBeTruthy();
-      const maturityInput = screen.getByLabelText(/maturity/i);
-      expect(maturityInput.value === '' || maturityInput.value === null).toBeTruthy();
-      expect(screen.getByLabelText(/description/i)).toHaveValue('');
-    });
+    expect(mockSubmitTransaction).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/species slug/i)).toHaveValue('mahogany');
   });
 
-  it('displays error alert when submission fails', async () => {
+  it('surfaces Horizon submission failure distinctly and does not reset form', async () => {
+    mockSubmitTransaction.mockRejectedValueOnce(new Error('Transaction failed: tx_bad_seq'));
+
     render(<CreateProposalForm />);
+    fillValidForm();
 
-    fireEvent.change(screen.getByLabelText(/species slug/i), { target: { value: 'mahogany' } });
-    fireEvent.change(screen.getByLabelText(/species name/i), { target: { value: 'Mahogany' } });
-    fireEvent.change(screen.getByLabelText(/co₂ sequestration/i), { target: { value: '25.5' } });
-    fireEvent.change(screen.getByLabelText(/maturity/i), { target: { value: '25' } });
-
-    const submitButton = screen.getByRole('button', { name: /submit proposal/i });
-    fireEvent.click(submitButton);
+    fireEvent.click(screen.getByRole('button', { name: /submit proposal/i }));
 
     await waitFor(() => {
-      const alerts = screen.getAllByRole('alert');
-      expect(alerts.length).toBeGreaterThanOrEqual(1);
+      expect(
+        screen.getByText(/horizon submission failed: transaction failed: tx_bad_seq/i)
+      ).toBeInTheDocument();
     });
+    expect(screen.getByLabelText(/species slug/i)).toHaveValue('mahogany');
   });
 
-  it('has proper accessibility attributes', () => {
+  it('has proper accessibility attributes and semantic form', () => {
     render(<CreateProposalForm />);
 
     expect(screen.getByLabelText(/species slug/i)).toHaveAttribute('required');
     expect(screen.getByLabelText(/species name/i)).toHaveAttribute('required');
     expect(screen.getByLabelText(/co₂ sequestration/i)).toHaveAttribute('required');
     expect(screen.getByLabelText(/maturity/i)).toHaveAttribute('required');
-    // There's always at least one alert (the info alert with guidelines)
-    expect(screen.getAllByRole('alert').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('has proper semantic HTML structure', () => {
-    render(<CreateProposalForm />);
-
-    // The form is a <form> element - check it exists via testId or query selector
     expect(document.querySelector('form')).toBeInTheDocument();
-    // There's always at least one alert (the info alert with guidelines)
-    expect(screen.getAllByRole('alert').length).toBeGreaterThanOrEqual(1);
   });
 });

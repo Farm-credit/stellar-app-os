@@ -33,6 +33,7 @@ import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMa
 import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
 import { getPublishedListings } from '@/lib/services/carbonCreditListings';
 import { useWallet } from '@/hooks/useWallet';
+import { MicroSponsorshipMarketplace } from '@/components/marketplace/MicroSponsorshipMarketplace';
 
 const MarketplaceChart = dynamic(
   () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
@@ -582,9 +583,9 @@ function MarketplacePageContent() {
               Bulk Purchasing &rarr;
             </Button>
           </Link>
-          <Link href="/marketplace/orders">
+          <Link href="#micro-sponsorship">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              Limit Orders
+              Micro-sponsorship
             </Button>
           </Link>
           <Link href="#verified-field-credits">
@@ -636,6 +637,10 @@ function MarketplacePageContent() {
       <div className="my-8">
         <VerifiedFieldMarketplace />
       </div>
+
+      <section id="micro-sponsorship" className="my-8 scroll-mt-24">
+        <MicroSponsorshipMarketplace />
+      </section>
 
       <div className="grid gap-8 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside>
