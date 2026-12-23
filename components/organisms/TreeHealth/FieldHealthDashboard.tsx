@@ -19,6 +19,7 @@ import {
   type PestPresence,
   type WateringStatus,
 } from '@/lib/tree-health/health-score';
+import { TreeHealthPredictionReview } from './TreeHealthPredictionReview';
 import type { Tree } from '@/lib/types/tree';
 
 interface FieldHealthDashboardProps {
@@ -168,6 +169,8 @@ export function FieldHealthDashboard({
           )}
         </div>
       </header>
+
+      <TreeHealthPredictionReview />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         {/* Mobile-friendly Data Entry Form */}
