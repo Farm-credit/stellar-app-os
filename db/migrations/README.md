@@ -1,6 +1,6 @@
 # Database Migrations
 
-This directory contains SQL migration files for the Stellar App OS database.
+This directory contains SQL migration files for the Stellar App OS database. Migration identity is the full filename, not the numeric prefix: historical files share prefixes, and the runner applies forward migrations in deterministic lexical filename order.
 
 ## Migration Files
 
@@ -62,8 +62,12 @@ npm run db:migrate
 # Check migration status (which are applied/pending)
 npm run db:migrate:status
 
-# Validate migration files (syntax check, no DB connection required)
+# Validate filenames, contents and duplicate SQL payloads
 npm run db:migrate:validate
+
+# Execute all forward migrations against a fresh disposable PostgreSQL database,
+# then repeat and assert the ledger remains stable
+npm run db:migrate:verify
 
 # Seed species catalogue (after running migrations)
 npm run seed:species
@@ -90,7 +94,13 @@ DATABASE_URL=postgresql://user:password@host:port/database
 
 ## Rollback
 
-Rollback scripts are named with `-rollback.sql` suffix. These are not automatically run by the migration runner and must be executed manually if needed.
+Rollback scripts contain `rollback` in their filename (historical suffix spelling varies). They are excluded from normal forward execution and are not automatically applied by `db:migrate`. Rollbacks may be destructive and are not guaranteed to exist for every forward migration; run them only against a disposable database after reviewing the script and prerequisites. CI verifies clean forward execution and second-pass ledger idempotency; it does not claim every historical rollback is safe or reversible.
+
+## CI execution harness
+
+The `migration-files` CI job provisions a clean PostgreSQL service, runs `db:migrate:validate`, then runs `db:migrate:verify`. The verification script discovers the same forward SQL file set as the runner, executes the actual runner twice, checks every forward file has a checksum ledger row, and asserts that the second pass changes neither ledger rows nor checksums. Duplicate numeric prefixes are reported with their deterministic lexical order rather than rejected. Empty files, malformed migration names and byte-identical duplicate SQL payloads fail validation.
+
+The harness creates `service_role` and a compatible `moddatetime(text)` trigger function in its disposable CI database because existing migrations rely on those platform prerequisites. These objects are not created in application databases by the migration runner.
 
 ## Safety Features
 
