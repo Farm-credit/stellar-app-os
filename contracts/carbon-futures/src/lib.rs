@@ -23,7 +23,6 @@ const MIN_HEALTH_RATIO_BPS: u32 = 12_000; // 120%
 /// Health ratio (in bps) below which a position emits a risk warning.
 const WARNING_HEALTH_RATIO_BPS: u32 = 15_000; // 150%
 const MAX_LEVERAGE_BPS: u32 = 10_000; // 1x minimum collateral (100% of notional)
-=======
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -522,7 +521,7 @@ impl CarbonFutures {
         Self::remove_open_position_id(&env, position_id);
 
         env.events().publish(
-            (symbol_short!("liquidated"),),
+            (Symbol::new(&env, "liquidated"),),
             (position_id, caller, health.health_ratio_bps),
         );
     }
@@ -570,7 +569,7 @@ impl CarbonFutures {
         Self::remove_open_position_id(&env, position_id);
 
         env.events().publish(
-            (symbol_short!("pos_settle"),),
+            (Symbol::new(&env, "pos_settle"),),
             (
                 position_id,
                 caller,
@@ -1256,7 +1255,7 @@ mod tests {
         assert_eq!(health.equity, 649_500);
         assert_eq!(health.health_ratio_bps, 12_977);
         assert!(!health.liquidatable);
-        assert!(!health.warning);
+        assert!(health.warning);
 
         // Short position profits when price falls.
         let short_id = client.open_position(
