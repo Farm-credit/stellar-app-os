@@ -84,3 +84,19 @@ the repository's `NEXT_PUBLIC_CONTRACT_LOCATION_PROOF`); mainnet requires
 `LOCATION_PROOF_CONTRACT_ID_MAINNET`. The API rejects contract IDs that do
 not match the configured network-specific value, so a wallet signature cannot
 redirect the verifier key to an arbitrary contract.
+
+## Testnet deployment
+
+The repository's `.github/workflows/contracts.yml` deploys the updated
+location-proof WASM to Stellar testnet on a push to `main` and now initializes
+it with the deployer account as admin. The workflow summary exposes the new
+contract ID. After that deployment, configure the application server with:
+
+- `LOCATION_PROOF_CONTRACT_ID_TESTNET`: the newly deployed contract ID.
+- `LOCATION_PROOF_SIGNER_SECRET`: the same deployer secret used to initialize
+  the contract (store it only in the server's secret manager).
+
+The testnet contract ID and verifier secret are deployment outputs/configuration;
+they cannot be safely hardcoded in this source change. The feature's CI runs
+contract unit tests and client tests, but a live testnet transaction still
+requires the post-merge deployment and server configuration above.
