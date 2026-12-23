@@ -23,6 +23,7 @@ const NAV_LINKS = [
   { href: '/marketplace', label: 'nav.marketplace' },
   { href: '/cooperatives', label: 'nav.cooperatives' },
   { href: '/transactions', label: 'nav.transactions' },
+  { href: '/corporate-dashboard', label: 'nav.corporateBuyers' },
   { href: '/dashboard', label: 'nav.dashboard' },
 ] as const;
 

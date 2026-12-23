@@ -6,7 +6,8 @@
     "dashboard": "Panel",
     "projects": "Proyectos",
     "marketplace": "Mercado",
-    "transactions": "Transacciones"
+    "transactions": "Transacciones",
+    "corporateBuyers": "Compradores Corporativos"
   },
   "header": {
     "connectWallet": "Conectar Billetera",

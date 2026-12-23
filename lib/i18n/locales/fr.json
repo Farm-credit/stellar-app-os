@@ -6,7 +6,8 @@
     "dashboard": "Tableau de Bord",
     "projects": "Projets",
     "marketplace": "Marché",
-    "transactions": "Transactions"
+    "transactions": "Transactions",
+    "corporateBuyers": "Acheteurs Corporatifs"
   },
   "header": {
     "connectWallet": "Connecter le Portefeuille",
