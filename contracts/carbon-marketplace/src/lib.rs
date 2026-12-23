@@ -14,6 +14,19 @@
 //!      to the buyer.
 //!   4. Seller calls `cancel(seller, listing_id)` to de-list remaining tokens.
 //!
+//! # Secondary resale royalty (issue #1973)
+//!
+//! Every secondary credit trade — `buy`, `bid`, and each fill produced by
+//! `place_buy_order` / `place_sell_order` — first routes the configured
+//! royalty (`set_royalty`, in basis points) to the originating steward /
+//! planter address, then applies the protocol fee to the remainder.
+//!
+//!   royalty = payment * royalty_bps / 10_000
+//!   fee     = (payment - royalty) * 100 / 10_000
+//!
+//! Primary listings (where the planter is also the seller) are exempt: no
+//! royalty is deducted. Every royalty payout emits a `royalty` event.
+//!
 //! # Automated Protocol Fee Siphon (issue #1811)
 //!
 //! Every secondary credit trade — `buy`, `bid`, and each fill produced by
@@ -578,7 +591,7 @@ impl CarbonMarketplace {
             .checked_mul(listing.price_per_token)
             .unwrap_or_else(|| panic_with_error!(&env, MarketplaceError::BuyAmountMustBePositive));
 
-        let (_royalty, protocol_fee, _seller_amount) = Self::distribute_payment(
+        let (royalty, protocol_fee, _seller_amount) = Self::distribute_payment(
             &env,
             &buyer,
             &listing.planter,
@@ -586,6 +599,7 @@ impl CarbonMarketplace {
             &listing.payment_token,
             payment,
         );
+        Self::emit_royalty(&env, &listing.planter, &listing.payment_token, royalty);
 
         token::Client::new(&env, &listing.tree_token).transfer(
             &env.current_contract_address(),
@@ -803,7 +817,7 @@ impl CarbonMarketplace {
             .checked_mul(current_price)
             .unwrap_or_else(|| panic_with_error!(&env, MarketplaceError::BuyAmountMustBePositive));
 
-        let (_royalty, protocol_fee, _seller_amount) = Self::distribute_payment(
+        let (royalty, protocol_fee, _seller_amount) = Self::distribute_payment(
             &env,
             &buyer,
             &auction.planter,
@@ -811,6 +825,7 @@ impl CarbonMarketplace {
             &auction.payment_token,
             payment,
         );
+        Self::emit_royalty(&env, &auction.planter, &auction.payment_token, royalty);
 
         token::Client::new(&env, &auction.tree_token).transfer(
             &env.current_contract_address(),
@@ -972,13 +987,14 @@ impl CarbonMarketplace {
             }
             order.escrowed -= fill_qty * max_price_per_token;
 
-            let (_royalty, protocol_fee, _seller_amount) = Self::distribute_from_escrow(
+            let (royalty, protocol_fee, _seller_amount) = Self::distribute_from_escrow(
                 &env,
                 &sell_order.planter,
                 &sell_order.owner,
                 &payment_token,
                 payment,
             );
+            Self::emit_royalty(&env, &sell_order.planter, &payment_token, royalty);
 
             token::Client::new(&env, &tree_token).transfer(
                 &env.current_contract_address(),
@@ -1114,8 +1130,9 @@ impl CarbonMarketplace {
                 panic_with_error!(&env, MarketplaceError::BuyAmountMustBePositive)
             });
 
-            let (_royalty, protocol_fee, _seller_amount) =
+            let (royalty, protocol_fee, _seller_amount) =
                 Self::distribute_from_escrow(&env, &planter, &seller, &payment_token, payment);
+            Self::emit_royalty(&env, &planter, &payment_token, royalty);
 
             token::Client::new(&env, &tree_token).transfer(
                 &env.current_contract_address(),
@@ -1809,6 +1826,20 @@ impl CarbonMarketplace {
         }
     }
 
+    /// Publish a royalty payout event for secondary resale settlements.
+    ///
+    /// Emitted only when a non-zero royalty is routed to the steward, so
+    /// primary (exempt) transfers stay silent.
+    fn emit_royalty(env: &Env, steward: &Address, payment_token: &Address, royalty: i128) {
+        if royalty <= 0 {
+            return;
+        }
+        env.events().publish(
+            (symbol_short!("royalty"), steward.clone()),
+            (payment_token.clone(), royalty),
+        );
+    }
+
     fn accrue_fee(env: &Env, payer: &Address, payment_token: &Address, fee: i128) {
         if fee <= 0 {
             return;
@@ -2352,6 +2383,112 @@ mod tests {
         assert_eq!(
             bal(&ctx.env, &ctx.payment_token, &ctx.seller),
             20_000 - 2_000 - 180
+        );
+    }
+
+    #[test]
+    fn test_secondary_royalty_routes_to_steward_before_protocol_fee() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &100, &ctx.payment_token);
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        // payment 20_000 -> royalty 1_000 (5 %) -> post 19_000 -> fee 190.
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 1_000);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 190);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller),
+            20_000 - 1_000 - 190
+        );
+        assert_eq!(ctx.client.get_total_fees_siphoned(), 190);
+    }
+
+    #[test]
+    fn test_primary_listing_is_exempt_from_royalty() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+
+        // Seller is the originating steward: primary sale, no royalty.
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.seller, &1_000, &100, &ctx.payment_token);
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        // payment 20_000 -> royalty 0 -> fee 200 -> seller 19_800.
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.seller), 19_800);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 200);
+    }
+
+    #[test]
+    fn test_zero_royalty_secondary_trade_charges_no_royalty() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        // Default royalty is 0 bps.
+        assert_eq!(ctx.client.get_royalty(), 0);
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &100, &ctx.payment_token);
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 0);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 200);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.seller), 19_800);
+    }
+
+    #[test]
+    fn test_auction_bid_routes_royalty_to_steward() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+        ctx.client.configure_auction(&100, &50, &10, &3_600);
+
+        let id = ctx
+            .client
+            .create_auction(&ctx.seller, &ctx.planter, &1_000, &ctx.payment_token);
+        ctx.client.bid(&ctx.buyer, &id, &200);
+
+        // price 100 -> payment 20_000 -> royalty 1_000 -> fee 190.
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 1_000);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 190);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller),
+            20_000 - 1_000 - 190
+        );
+    }
+
+    #[test]
+    fn test_order_fill_routes_royalty_to_steward() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+
+        let sell_id =
+            ctx.client
+                .place_sell_order(&ctx.seller, &ctx.planter, &ctx.payment_token, &500, &10);
+        let buy_id = ctx
+            .client
+            .place_buy_order(&ctx.buyer, &ctx.payment_token, &500, &10);
+
+        // payment 5_000 -> royalty 250 -> fee 47 (floor of 4_750 / 100).
+        assert_eq!(
+            ctx.client.get_order(&buy_id).unwrap().status,
+            OrderStatus::Filled
+        );
+        assert_eq!(
+            ctx.client.get_order(&sell_id).unwrap().status,
+            OrderStatus::Filled
+        );
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 250);
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 47);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller),
+            5_000 - 250 - 47
         );
     }
 
