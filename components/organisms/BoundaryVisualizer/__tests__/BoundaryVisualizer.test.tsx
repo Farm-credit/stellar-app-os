@@ -220,6 +220,16 @@ describe('BoundaryVisualizer', () => {
     );
   });
 
+  it('does not report an on-chain verification when no Soroban verifier is connected', async () => {
+    const user = userEvent.setup();
+    render(<BoundaryVisualizer initialContent={VALID_GEOJSON} />);
+
+    await user.click(screen.getByRole('button', { name: /prepare perimeter commitment/i }));
+
+    expect(screen.getByRole('status')).toHaveTextContent(/no soroban verifier is connected/i);
+    expect(screen.queryByText(/verified on stellar/i)).not.toBeInTheDocument();
+  });
+
   it('handles Stellar/Soroban perimeter verification loading, success, and failure states', async () => {
     const user = userEvent.setup();
     let resolveVerify!: (value: { transactionHash: string; message: string }) => void;
