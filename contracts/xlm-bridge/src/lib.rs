@@ -63,6 +63,10 @@ const MAX_CHAIN_LEN: u32 = 32;
 
 /// Domain separator included in every signed bridge attestation digest.
 const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XLM_BRIDGE_V1";
+/// Consumed bridge nonces are persisted replay-protection records. Bump their
+/// TTL once consumed so they cannot silently expire and reopen a replay window.
+const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
+const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
@@ -743,6 +747,9 @@ impl XlmBridge {
         env.storage()
             .persistent()
             .set(&key, &env.ledger().timestamp());
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, NONCE_TTL_THRESHOLD, NONCE_TTL_EXTEND_TO);
     }
 
     fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
@@ -771,7 +778,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{
-        testutils::{Address as _, Ledger as _},
+        testutils::{storage::Persistent as _, Address as _, Ledger as _},
         token, Env,
     };
 
@@ -1173,6 +1180,13 @@ mod tests {
         assert_eq!(token::Client::new(&env, &xlm).balance(&escrow_id), 9_950);
         assert_eq!(token::Client::new(&env, &xlm).balance(&client.address), 0);
         assert!(client.is_nonce_consumed(&SOURCE_CHAIN_ID, &42));
+        let nonce_ttl = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::ConsumedNonce(SOURCE_CHAIN_ID, 42))
+        });
+        assert!(nonce_ttl >= NONCE_TTL_THRESHOLD);
+        assert!(nonce_ttl <= NONCE_TTL_EXTEND_TO);
     }
 
     #[test]
