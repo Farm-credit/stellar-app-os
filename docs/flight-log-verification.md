@@ -76,3 +76,10 @@ The wallet adapter's `signMessage` must return Freighter's `signedMessage`
 value encoded as base64; the server verifies it using the existing SEP-53
 wallet-message verification helper. Configure the deployed
 contract's verifier/admin secret on the server; never expose it to the browser.
+
+Configure `LOCATION_PROOF_SIGNER_SECRET` and the allowed contract ID on the
+server. Testnet uses `LOCATION_PROOF_CONTRACT_ID_TESTNET` (falling back to
+the repository's `NEXT_PUBLIC_CONTRACT_LOCATION_PROOF`); mainnet requires
+`LOCATION_PROOF_CONTRACT_ID_MAINNET`. The API rejects contract IDs that do
+not match the configured network-specific value, so a wallet signature cannot
+redirect the verifier key to an arbitrary contract.
