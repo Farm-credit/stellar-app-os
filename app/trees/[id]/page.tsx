@@ -107,6 +107,9 @@ export default async function TreeDetailPage({ params }: { params: Promise<{ id:
       {/* Tree health trend chart synced from field team observations */}
       <div className="mx-auto max-w-3xl px-4 pb-6">
         <TreeHealthTrendChart treeId={tree.id} initialSummary={healthSummary} />
+        <Link href="/sponsor/tree-health" className="mt-3 inline-block underline">
+          View private sponsor field observations
+        </Link>
       </div>
 
       {/* Growth stage chronological photo timeline */}

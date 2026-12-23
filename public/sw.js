@@ -62,6 +62,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Authenticated API responses must never enter the shared offline cache.
+  if (request.headers.has('Authorization')) {
+    return;
+  }
+
   // Network first strategy for API calls
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
