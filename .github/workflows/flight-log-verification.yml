@@ -43,7 +43,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: contracts
-      - run: cargo test --manifest-path contracts/Cargo.toml -p location-proof
+      # The monorepo workspace currently references an unrelated missing
+      # soroban-sdk-metadata member. Test this crate in isolation instead.
+      - run: |
+          mkdir -p /tmp/location-proof-check
+          cp -R contracts/location-proof /tmp/location-proof-check/location-proof
+          cp -R contracts/harvesta-errors /tmp/location-proof-check/harvesta-errors
+          cargo test --manifest-path /tmp/location-proof-check/location-proof/Cargo.toml
