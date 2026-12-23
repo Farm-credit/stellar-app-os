@@ -20,7 +20,7 @@ describe('createFlightLogVerificationHandler', () => {
     const signMessage = vi.fn().mockResolvedValue('c2lnbmF0dXJl');
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ transactionHash: 'tx-hash' }),
+      json: async () => ({ transactionHash: 'a'.repeat(64) }),
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -39,7 +39,7 @@ describe('createFlightLogVerificationHandler', () => {
       '/api/flight-log/verify',
       expect.objectContaining({ method: 'POST' })
     );
-    expect(receipt.transactionHash).toBe('tx-hash');
+    expect(receipt.transactionHash).toBe('a'.repeat(64));
   });
 
   it('surfaces server-side verification failures', async () => {
