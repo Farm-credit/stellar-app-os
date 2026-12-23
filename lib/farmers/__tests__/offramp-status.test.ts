@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyAnchorStatusToMatchingPayout,
   escalateFarmerPayout,
+  getFarmerPayoutByAnchorTransactionId,
+  registerAnchorOffRampPayout,
   getFarmerPayoutTracker,
   getPayoutSupportActions,
   processFarmerPayout,
@@ -109,4 +112,46 @@ describe('off-ramp status tracker integration', () => {
     expect(() => escalateFarmerPayout('missing-id')).toThrow('not found');
     expect(getPayoutSupportActions('missing-id')).toBeNull();
   });
+
+  it('registers an anchor off-ramp payout and applies callback status by anchor transaction id', () => {
+    const record = registerAnchorOffRampPayout({
+      payoutId: 'payout-anchor-1',
+      farmerId: 'farmer-anchor',
+      farmerName: 'Anchor Farmer',
+      sourceAmount: 25,
+      targetCurrency: 'KES',
+      destination: {
+        channel: 'payment_app',
+        paymentApp: {
+          provider: 'm_pesa',
+          accountIdentifier: '+254700000001',
+          recipientName: 'Anchor Farmer',
+        },
+      },
+      anchorTransactionId: 'anchor-tx-kenya-1',
+      initialStatus: 'pending_kyc',
+      statusMessage: 'Waiting for KYC',
+    });
+
+    expect(record.anchorTransactionId).toBe('anchor-tx-kenya-1');
+    expect(getFarmerPayoutByAnchorTransactionId('anchor-tx-kenya-1')?.id).toBe('payout-anchor-1');
+
+    const updated = applyAnchorStatusToMatchingPayout('anchor-tx-kenya-1', 'settled', {
+      message: 'M-Pesa delivered',
+      rawStatus: 'completed',
+      externalTransactionId: 'mpesa-ref-1',
+    });
+
+    expect(updated?.status).toBe('completed');
+    expect(updated?.offrampStatus).toBe('settled');
+    expect(getFarmerPayoutTracker('payout-anchor-1')?.tracker.status).toBe('settled');
+  });
+
+  it('ignores anchor callback sync when no matching in-memory payout exists', () => {
+    expect(
+      applyAnchorStatusToMatchingPayout('missing-anchor-tx', 'failed', { message: 'nope' })
+    ).toBeUndefined();
+  });
 });
+
+
