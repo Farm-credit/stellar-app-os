@@ -74,7 +74,7 @@ contract CarbonCreditNFTTest is Test {
 
     function testMintRequiresVerifiedOracleAttestation() public {
         vm.prank(MINTER);
-        vm.expectRevert(bytes("CarbonCreditNFT: certification not verified"));
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "CarbonCreditNFT: certification not verified"));
         nft.mintVerifiedCredit(
             RECIPIENT,
             CarbonCreditNFT.RegistryProtocol.Verra,
@@ -98,7 +98,7 @@ contract CarbonCreditNFTTest is Test {
 
         _attest("VR-004");
         vm.prank(MINTER);
-        vm.expectRevert(bytes("CarbonCreditNFT: serial already minted"));
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "CarbonCreditNFT: serial already minted"));
         nft.mintVerifiedCredit(
             RECIPIENT,
             CarbonCreditNFT.RegistryProtocol.Verra,
@@ -124,7 +124,7 @@ contract CarbonCreditNFTTest is Test {
         );
 
         vm.prank(MINTER);
-        vm.expectRevert(bytes("CarbonCreditNFT: certification expired"));
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "CarbonCreditNFT: certification expired"));
         nft.mintVerifiedCredit(
             RECIPIENT,
             CarbonCreditNFT.RegistryProtocol.Verra,
@@ -154,7 +154,7 @@ contract CarbonCreditNFTTest is Test {
         uint256 tokenId = _mint(RECIPIENT, "VR-007");
 
         vm.prank(OUTSIDER);
-        vm.expectRevert(bytes("CarbonCreditNFT: not owner nor approved"));
+        vm.expectRevert(abi.encodeWithSignature("Error(string)", "CarbonCreditNFT: not owner nor approved"));
         nft.retireCredit(tokenId, "unauthorized");
     }
 
