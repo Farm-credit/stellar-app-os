@@ -17,11 +17,12 @@ contract CarbonCreditNFTTest is Test {
     }
 
     function _attest(string memory serial) internal {
+        bytes32 verra = nft.PROTOCOL_VERRA();
         vm.prank(ORACLE);
         nft.attestCertification(
             CarbonCreditNFT.RegistryProtocol.Verra,
             serial,
-            nft.PROTOCOL_VERRA(),
+            verra,
             CarbonCreditNFT.CertificationStatus.Verified,
             0,
             keccak256("validation")
@@ -58,8 +59,8 @@ contract CarbonCreditNFTTest is Test {
 
     function testMintRejectsCallerWithoutMinterRole() public {
         _attest("VR-002");
-        vm.prank(OUTSIDER);
         vm.expectRevert();
+        vm.prank(OUTSIDER);
         nft.mintVerifiedCredit(
             RECIPIENT,
             CarbonCreditNFT.RegistryProtocol.Verra,
@@ -113,11 +114,12 @@ contract CarbonCreditNFTTest is Test {
 
     function testMintRejectsExpiredCertification() public {
         vm.warp(2_000_000);
+        bytes32 verra = nft.PROTOCOL_VERRA();
         vm.prank(ORACLE);
         nft.attestCertification(
             CarbonCreditNFT.RegistryProtocol.Verra,
             "VR-005",
-            nft.PROTOCOL_VERRA(),
+            verra,
             CarbonCreditNFT.CertificationStatus.Verified,
             uint64(block.timestamp - 1),
             bytes32(0)
@@ -153,18 +155,19 @@ contract CarbonCreditNFTTest is Test {
     function testRetirementRejectsUnapprovedNonOwner() public {
         uint256 tokenId = _mint(RECIPIENT, "VR-007");
 
-        vm.prank(OUTSIDER);
         vm.expectRevert(abi.encodeWithSignature("Error(string)", "CarbonCreditNFT: not owner nor approved"));
+        vm.prank(OUTSIDER);
         nft.retireCredit(tokenId, "unauthorized");
     }
 
     function testOnlyOracleCanAttestCertification() public {
-        vm.prank(OUTSIDER);
+        bytes32 verra = nft.PROTOCOL_VERRA();
         vm.expectRevert();
+        vm.prank(OUTSIDER);
         nft.attestCertification(
             CarbonCreditNFT.RegistryProtocol.Verra,
             "VR-008",
-            nft.PROTOCOL_VERRA(),
+            verra,
             CarbonCreditNFT.CertificationStatus.Verified,
             0,
             bytes32(0)
@@ -174,8 +177,8 @@ contract CarbonCreditNFTTest is Test {
     function testOnlyAdminCanUpdateMetadataUri() public {
         uint256 tokenId = _mint(RECIPIENT, "VR-009");
 
-        vm.prank(OUTSIDER);
         vm.expectRevert();
+        vm.prank(OUTSIDER);
         nft.updateTokenURI(tokenId, "ipfs://attacker");
 
         nft.updateTokenURI(tokenId, "ipfs://updated");
