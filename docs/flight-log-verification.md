@@ -52,3 +52,25 @@ with the contract's authorized verifier/admin key.
 A single contract call represents one perimeter. Files containing multiple
 separate polygons or holes are explicitly rejected for now and must be
 submitted as separate supported perimeters rather than partially verified.
+
+The client adapter is exported from
+`lib/stellar/flightLogVerificationClient`:
+
+```ts
+const onVerifyPerimeter = createFlightLogVerificationHandler({
+  farmerId: connectedWallet.publicKey,
+  zoneId: registeredPlot.zoneId,
+  getNextNonce: () => nonceStore.next(),
+  signMessage: (message) => connectedWallet.signMessage(message),
+});
+
+<BoundaryVisualizer
+  contractId={LOCATION_PROOF_CONTRACT_ID}
+  network="testnet"
+  onVerifyPerimeter={onVerifyPerimeter}
+/>
+```
+
+The wallet adapter's `signMessage` must return the raw Ed25519 signature
+encoded as base64, not a decorated-signature envelope. Configure the deployed
+contract's verifier/admin secret on the server; never expose it to the browser.
