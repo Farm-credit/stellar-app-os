@@ -44,6 +44,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid flight-log verification request' }, { status: 400 });
     }
 
+    const allowedContractId = input.network === 'mainnet'
+      ? process.env.LOCATION_PROOF_CONTRACT_ID_MAINNET
+      : process.env.LOCATION_PROOF_CONTRACT_ID_TESTNET ??
+        process.env.NEXT_PUBLIC_CONTRACT_LOCATION_PROOF;
+    if (!allowedContractId || input.contractId !== allowedContractId) {
+      return NextResponse.json(
+        { error: 'The requested location-proof contract is not configured for this network.' },
+        { status: 403 }
+      );
+    }
+
     const parsed = parseFlightLog(input.content, {
       fileName: input.fileName,
       maxBytes: 10 * 1024 * 1024,
