@@ -12,6 +12,8 @@ soroban-sdk = { version = "27.0.6", features = ["alloc"] }
 
 [dev-dependencies]
 soroban-sdk = { version = "27.0.6", features = ["testutils", "alloc"] }
+ed25519-dalek = "2.2.0"
+stellar-strkey = "0.0.8"
 
 [profile.release]
 opt-level = "z"
