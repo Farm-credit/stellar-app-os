@@ -40,6 +40,7 @@ export interface BuildDonationTransactionRequest {
   asset?: DonationAsset; // payment asset (default 'USDC'); 'XLM' is converted on-chain
   slippageTolerance?: number; // optional override for XLM conversion slippage (e.g. 0.02 = 2%)
   regionId?: string;
+  partnerSlug?: string;
 }
 
 export interface DonationAllocationBreakdown {

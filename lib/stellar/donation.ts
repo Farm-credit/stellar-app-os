@@ -18,7 +18,8 @@ export async function processDonationPayment(
   onStatusChange?: DonationStatusCallback,
   treeCount = 1,
   asset: DonationAsset = 'USDC',
-  regionId?: string
+  regionId?: string,
+  partnerSlug?: string
 ): Promise<DonationPaymentResult> {
   onStatusChange?.('preparing');
 
@@ -33,6 +34,7 @@ export async function processDonationPayment(
       network: wallet.network,
       idempotencyKey,
       regionId,
+      partnerSlug,
     }),
   });
 
