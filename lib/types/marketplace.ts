@@ -596,6 +596,18 @@ export interface MarketplaceListing {
   /** Identifier of the listing on the Stellar network (once published) */
   stellarListingId?: string;
 
+  /** Canonical region name used for multi-select filtering */
+  region?: string;
+
+  /** Tree species (for forestry / reforestation credits) */
+  species?: string;
+
+  /** Carbon methodology identifier used for multi-select filtering */
+  methodology?: string;
+
+  /** Certification provider for certification filtering */
+  certificationProvider?: 'verra' | 'gold-standard';
+
   /** Auction details (auction listings only) */
   auction?: {
     /** Current highest bid per ton in USD (null if no bids) */
@@ -679,14 +691,47 @@ export interface MarketplaceFiltersProps {
   /** Array of available funding statuses */
   fundingStatuses: FundingStatus[];
 
+  /** Available region options */
+  regions?: string[];
+
+  /** Available tree species options */
+  treeSpecies?: string[];
+
+  /** Available methodology options */
+  methodologies?: string[];
+
+  /** Available vintage options */
+  vintages?: number[];
+
   /** Currently selected project type (null means "All") */
   selectedType: ProjectType | null;
 
   /** Currently selected location (null means "All") */
-  selectedLocation: string | null;
+  selectedLocation?: string | null;
 
   /** Currently selected funding status (null means "All") */
   selectedFundingStatus: FundingStatus | null;
+
+  /** Currently selected listing kind (null means "All") */
+  selectedListingKind?: ListingKind | null;
+
+  /** Currently selected regions */
+  selectedRegions?: string[];
+
+  /** Currently selected species */
+  selectedSpecies?: string[];
+
+  /** Currently selected methodologies */
+  selectedMethodologies?: string[];
+
+  /** Currently selected vintages */
+  selectedVintages?: string[];
+
+  /** Minimum price filter */
+  minPrice?: number | null;
+
+  /** Maximum price filter */
+  maxPrice?: number | null;
 
   /** Current sort option */
   sortBy: SortOption;
@@ -701,10 +746,28 @@ export interface MarketplaceFiltersProps {
   onTypeChange: (type: ProjectType | null) => void;
 
   /** Callback when location filter changes */
-  onLocationChange: (location: string | null) => void;
+  onLocationChange?: (location: string | null) => void;
 
   /** Callback when funding status filter changes */
   onFundingStatusChange: (status: FundingStatus | null) => void;
+
+  /** Callback when listing kind changes */
+  onListingKindChange?: (kind: ListingKind | null) => void;
+
+  /** Callback when region filters change */
+  onRegionsChange?: (regions: string[]) => void;
+
+  /** Callback when species filters change */
+  onSpeciesChange?: (species: string[]) => void;
+
+  /** Callback when methodology filters change */
+  onMethodologiesChange?: (methodologies: string[]) => void;
+
+  /** Callback when vintage filters change */
+  onVintagesChange?: (vintages: string[]) => void;
+
+  /** Callback when the price range changes */
+  onPriceRangeChange?: (min: number | null, max: number | null) => void;
 
   /** Callback when sort option changes */
   onSortChange: (sort: SortOption) => void;

@@ -54,7 +54,10 @@ export function MarketplaceFilters({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const raw = e.target.value;
       const parsed = raw === '' ? null : Number(raw);
-      onPriceRangeChange?.(parsed !== null && Number.isFinite(parsed) ? parsed : null, maxPrice ?? null);
+      onPriceRangeChange?.(
+        parsed !== null && Number.isFinite(parsed) ? parsed : null,
+        maxPrice ?? null
+      );
     },
     [onPriceRangeChange, maxPrice]
   );
@@ -63,7 +66,10 @@ export function MarketplaceFilters({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const raw = e.target.value;
       const parsed = raw === '' ? null : Number(raw);
-      onPriceRangeChange?.(minPrice ?? null, parsed !== null && Number.isFinite(parsed) ? parsed : null);
+      onPriceRangeChange?.(
+        minPrice ?? null,
+        parsed !== null && Number.isFinite(parsed) ? parsed : null
+      );
     },
     [onPriceRangeChange, minPrice]
   );
@@ -78,7 +84,7 @@ export function MarketplaceFilters({
   const handleLocationChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
       const value = e.target.value;
-      onLocationChange(value === '' ? null : value);
+      onLocationChange?.(value === '' ? null : value);
     },
     [onLocationChange]
   );
@@ -94,7 +100,7 @@ export function MarketplaceFilters({
   const handleListingKindChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
       const value = e.target.value;
-      onListingKindChange(value === '' ? null : (value as typeof selectedListingKind));
+      onListingKindChange?.(value === '' ? null : (value as typeof selectedListingKind));
     },
     [onListingKindChange]
   );
@@ -253,7 +259,7 @@ export function MarketplaceFilters({
             aria-label="Filter by listing type"
           >
             <option value="">All Listings</option>
-            <option value="fixed-price">Fixed price</option>
+            <option value="fixed">Fixed price</option>
             <option value="auction">Auction</option>
           </Select>
         </div>
@@ -428,9 +434,10 @@ export function MarketplaceFilters({
             <option value="date-newest">Newest</option>
             <option value="funded">Most Funded</option>
             <option value="ending-soon">Ending Soon</option>
-            <option value="auction-ending-soon">Auctions Ending Soon</option>
-            <option value="auction-highest-bid">Auctions: Highest Bid</option>
             <option value="alphabetical">Alphabetical</option>
+            <option value="price-asc">Price: Low to High</option>
+            <option value="price-desc">Price: High to Low</option>
+            <option value="date-oldest">Oldest</option>
           </Select>
         </div>
       </div>
@@ -476,7 +483,7 @@ export function MarketplaceFilters({
             )}
             {selectedLocation && (
               <Button
-                onClick={() => onLocationChange(null)}
+                onClick={() => onLocationChange?.(null)}
                 stellar="primary-outline"
                 size="sm"
                 className="h-8 text-xs"
@@ -513,9 +520,7 @@ export function MarketplaceFilters({
             {selectedRegions.map((region) => (
               <Button
                 key={`region-${region}`}
-                onClick={() =>
-                  onRegionsChange?.(selectedRegions.filter((item) => item !== region))
-                }
+                onClick={() => onRegionsChange?.(selectedRegions.filter((item) => item !== region))}
                 stellar="primary-outline"
                 size="sm"
                 className="h-8 text-xs"

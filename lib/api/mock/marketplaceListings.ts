@@ -5,12 +5,19 @@ import type {
   SortOption,
   FundingStatus,
 } from '@/lib/types/marketplace';
+import {
+  filterAndSortMarketplaceListings,
+  getMarketplaceFilterOptions,
+  paginateMarketplaceListings,
+  type MarketplaceFilterCriteria,
+} from '@/lib/marketplace/filtering';
+import { MARKETPLACE_PAGE_SIZE } from '@/lib/marketplace/filterParams';
 
 /**
  * Mock marketplace listings data
  * Simulates a secondary market for carbon credits
  */
-const mockListings: MarketplaceListing[] = [
+export const mockListings: MarketplaceListing[] = [
   {
     id: 'listing-001',
     sellerId: 'seller-alice',
@@ -26,7 +33,12 @@ const mockListings: MarketplaceListing[] = [
     listedAt: '2024-02-15T10:30:00Z',
     closingAt: '2024-03-16T23:59:59Z',
     location: 'Brazil, Amazon Basin',
+    region: 'South America',
+    species: 'Swietenia macrophylla',
+    methodology: 'VM0007',
+    certificationProvider: 'gold-standard',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-002',
@@ -43,7 +55,11 @@ const mockListings: MarketplaceListing[] = [
     listedAt: '2024-02-18T14:20:00Z',
     closingAt: '2024-03-12T23:59:59Z',
     location: 'Texas, USA',
+    region: 'North America',
+    methodology: 'ACM0002',
+    certificationProvider: 'verra',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-003',
@@ -60,7 +76,11 @@ const mockListings: MarketplaceListing[] = [
     listedAt: '2024-02-20T09:15:00Z',
     closingAt: '2024-03-05T23:59:59Z',
     location: 'Indonesia, Coastal Regions',
+    region: 'Southeast Asia',
+    species: 'Rhizophora',
+    methodology: 'VM0007',
     isActive: true,
+    listingKind: 'auction',
   },
   {
     id: 'listing-004',
@@ -78,6 +98,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-02-29T23:59:59Z',
     location: 'Rural India',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-005',
@@ -94,7 +115,11 @@ const mockListings: MarketplaceListing[] = [
     listedAt: '2024-02-22T11:00:00Z',
     closingAt: '2024-04-05T23:59:59Z',
     location: 'Kenya, East Africa',
+    region: 'East Africa',
+    methodology: 'VM0042',
+    certificationProvider: 'gold-standard',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-006',
@@ -112,6 +137,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-20T23:59:59Z',
     location: 'Brazil, Amazon Basin',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-007',
@@ -128,7 +154,10 @@ const mockListings: MarketplaceListing[] = [
     listedAt: '2024-02-19T13:20:00Z',
     closingAt: '2024-03-07T23:59:59Z',
     location: 'Scotland, UK',
+    region: 'Europe',
+    methodology: 'ACM0002',
     isActive: true,
+    listingKind: 'auction',
   },
   {
     id: 'listing-008',
@@ -146,6 +175,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-22T23:59:59Z',
     location: 'Bangladesh, Coastal Regions',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-009',
@@ -163,6 +193,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-25T23:59:59Z',
     location: 'Peru, Andes Region',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-010',
@@ -180,6 +211,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-18T23:59:59Z',
     location: 'Queensland, Australia',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-011',
@@ -197,6 +229,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-11T23:59:59Z',
     location: 'Vietnam, Central Highlands',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-012',
@@ -214,154 +247,66 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-02T23:59:59Z',
     location: 'Denmark, North Sea',
     isActive: true,
+    listingKind: 'fixed',
   },
 ];
 
 const DEFAULT_FUNDING_STATUSES: FundingStatus[] = ['Open', 'Closing Soon', 'Fully Funded'];
 
-/**
- * Filters listings by project type
- */
-function filterByType(
-  listings: MarketplaceListing[],
-  type: ProjectType | null
-): MarketplaceListing[] {
-  if (!type) return listings;
-  return listings.filter((listing) => listing.projectType === type);
-}
-
-/**
- * Filters listings by location
- */
-function filterByLocation(
-  listings: MarketplaceListing[],
-  location: string | null
-): MarketplaceListing[] {
-  if (!location) return listings;
-  return listings.filter((listing) => listing.location === location);
-}
-
-/**
- * Filters listings by funding status
- */
-function filterByFundingStatus(
-  listings: MarketplaceListing[],
-  status: FundingStatus | null
-): MarketplaceListing[] {
-  if (!status) return listings;
-  return listings.filter((listing) => listing.fundingStatus === status);
-}
-
-/**
- * Filters listings by search query (searches project name, seller name, and location)
- */
-function filterBySearch(listings: MarketplaceListing[], query: string): MarketplaceListing[] {
-  if (!query.trim()) return listings;
-
-  const lowerQuery = query.toLowerCase().trim();
-  return listings.filter(
-    (listing) =>
-      listing.projectName.toLowerCase().includes(lowerQuery) ||
-      listing.sellerName.toLowerCase().includes(lowerQuery) ||
-      listing.location.toLowerCase().includes(lowerQuery)
-  );
-}
-
-/**
- * Sorts listings based on sort option
- */
-function sortListings(listings: MarketplaceListing[], sortBy: SortOption): MarketplaceListing[] {
-  const sorted = [...listings];
-
-  switch (sortBy) {
-    case 'price-asc':
-      return sorted.sort((a, b) => a.pricePerTon - b.pricePerTon);
-    case 'price-desc':
-      return sorted.sort((a, b) => b.pricePerTon - a.pricePerTon);
-    case 'date-newest':
-      return sorted.sort((a, b) => new Date(b.listedAt).getTime() - new Date(a.listedAt).getTime());
-    case 'date-oldest':
-      return sorted.sort((a, b) => new Date(a.listedAt).getTime() - new Date(b.listedAt).getTime());
-    case 'alphabetical':
-      return sorted.sort((a, b) => a.projectName.localeCompare(b.projectName));
-    case 'funded':
-      return sorted.sort((a, b) => b.totalPrice - a.totalPrice);
-    case 'ending-soon':
-      return sorted.sort(
-        (a, b) => new Date(a.closingAt).getTime() - new Date(b.closingAt).getTime()
-      );
-    default:
-      return sorted;
-  }
-}
-
-/**
- * Paginates listings
- */
-function paginateListings(
-  listings: MarketplaceListing[],
-  page: number,
-  perPage: number
-): MarketplaceListing[] {
-  const startIndex = (page - 1) * perPage;
-  const endIndex = startIndex + perPage;
-  return listings.slice(startIndex, endIndex);
-}
-
-/**
- * Fetches marketplace listings with filtering, sorting, and pagination
- * This is a mock implementation that simulates server-side data processing
- */
-export function getMockMarketplaceListings(params: {
+export interface MockMarketplaceListingsParams extends MarketplaceFilterCriteria {
   page?: number;
+  perPage?: number;
   projectType?: ProjectType | null;
   sortBy?: SortOption;
   searchQuery?: string;
   location?: string | null;
-  fundingStatus?: FundingStatus | null;
-}): MarketplaceListResponse {
-  const page = params.page || 1;
-  const perPage = 9; // 3x3 grid
-  const projectType = params.projectType || null;
-  const sortBy = params.sortBy || 'date-newest';
-  const searchQuery = params.searchQuery || '';
-  const location = params.location || null;
-  const fundingStatus = params.fundingStatus || null;
+}
 
-  // Apply filters
-  let filteredListings = mockListings.filter((listing) => listing.isActive);
-  filteredListings = filterByType(filteredListings, projectType);
-  filteredListings = filterByLocation(filteredListings, location);
-  filteredListings = filterByFundingStatus(filteredListings, fundingStatus);
-  filteredListings = filterBySearch(filteredListings, searchQuery);
+/**
+ * Fetches marketplace listings with filtering, sorting, and pagination.
+ * This is a mock implementation that simulates server-side data processing.
+ */
+export function getMockMarketplaceListings(
+  params: MockMarketplaceListingsParams = {}
+): MarketplaceListResponse {
+  const page = params.page && params.page > 0 ? Math.floor(params.page) : 1;
+  const perPage =
+    params.perPage && params.perPage > 0 ? Math.floor(params.perPage) : MARKETPLACE_PAGE_SIZE;
+  const sortBy: SortOption = params.sortBy ?? 'date-newest';
 
-  // Apply sorting
-  const sortedListings = sortListings(filteredListings, sortBy);
+  const criteria: MarketplaceFilterCriteria = {
+    type: params.projectType ?? params.type ?? null,
+    location: params.location ?? null,
+    fundingStatus: params.fundingStatus ?? null,
+    search: params.searchQuery ?? params.search ?? null,
+    certification: params.certification ?? null,
+    kind: params.kind ?? null,
+    provider: params.provider ?? null,
+    vintageMin: params.vintageMin ?? null,
+    vintageMax: params.vintageMax ?? null,
+    regions: params.regions ?? [],
+    species: params.species ?? [],
+    methodologies: params.methodologies ?? [],
+    priceMin: params.priceMin ?? null,
+    priceMax: params.priceMax ?? null,
+  };
 
-  // Calculate pagination
-  const totalListings = sortedListings.length;
-  const totalPages = Math.ceil(totalListings / perPage);
-  const paginatedListings = paginateListings(sortedListings, page, perPage);
-
-  // Get unique project types
-  const projectTypes: ProjectType[] = Array.from(
-    new Set(mockListings.map((listing) => listing.projectType))
-  );
-
-  const locations = Array.from(new Set(mockListings.map((listing) => listing.location))).sort(
-    (a, b) => a.localeCompare(b)
-  );
+  const activeListings = mockListings.filter((listing) => listing.isActive);
+  const filtered = filterAndSortMarketplaceListings(activeListings, criteria, sortBy);
+  const { items, pagination } = paginateMarketplaceListings(filtered, page, perPage);
+  const options = getMarketplaceFilterOptions(activeListings);
 
   return {
-    listings: paginatedListings,
-    pagination: {
-      currentPage: page,
-      totalPages,
-      totalListings,
-      listingsPerPage: perPage,
-    },
-    projectTypes,
-    locations,
-    fundingStatuses: DEFAULT_FUNDING_STATUSES,
+    listings: items,
+    pagination,
+    projectTypes: options.projectTypes,
+    locations: options.locations,
+    fundingStatuses:
+      options.fundingStatuses.length > 0 ? options.fundingStatuses : DEFAULT_FUNDING_STATUSES,
   };
+}
+
+/** Returns a copy of the full mock listing catalogue (used by the API route). */
+export function getAllMockMarketplaceListings(): MarketplaceListing[] {
+  return mockListings.map((listing) => ({ ...listing }));
 }
