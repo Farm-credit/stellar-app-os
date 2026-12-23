@@ -76,9 +76,8 @@ export function StreakBonusPanel({ farmerAddress }: StreakBonusPanelProps) {
         throw new Error(data.error ?? 'Failed to claim bonus');
       }
       setSummary(data.summary);
-      setClaimMessage(
-        `${data.message ?? 'Bonus claimed'} · tx ${data.claim?.txHash.slice(0, 12)}…`
-      );
+      const txSuffix = data.claim?.txHash ? ` · tx ${data.claim.txHash.slice(0, 12)}…` : '';
+      setClaimMessage(`${data.message ?? 'Bonus claimed'}${txSuffix}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to claim bonus');
     } finally {
@@ -135,7 +134,7 @@ export function StreakBonusPanel({ farmerAddress }: StreakBonusPanelProps) {
             <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               <Flame className="h-3.5 w-3.5 text-amber-500" /> Active streak
             </p>
-            <p className="mt-1 text-2xl font-bold">
+            <p className="mt-1 text-2xl font-bold" data-testid="active-streak-count">
               {summary.activeStreak}{' '}
               <span className="text-sm font-normal text-muted-foreground">
                 verified month{summary.activeStreak === 1 ? '' : 's'}
@@ -152,7 +151,7 @@ export function StreakBonusPanel({ farmerAddress }: StreakBonusPanelProps) {
             </p>
             {nextTier ? (
               <>
-                <p className="mt-1 font-semibold">
+                <p className="mt-1 font-semibold" data-testid="next-bonus-tier">
                   {nextTier.months} months · {nextTier.rewardXlm} XLM +{' '}
                   {nextTier.rewardCarbon} CARBON
                 </p>
@@ -177,13 +176,19 @@ export function StreakBonusPanel({ farmerAddress }: StreakBonusPanelProps) {
             <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               <Gift className="h-3.5 w-3.5 text-stellar-green" /> Claimable balance
             </p>
-            <p className="mt-1 text-2xl font-bold text-stellar-green">
+            <p className="mt-1 text-2xl font-bold text-stellar-green" data-testid="claimable-balance">
               {claimable.amountXlm} XLM + {claimable.amountCarbon} CARBON
             </p>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground" data-testid="pool-balance">
               Pool balance: {claimable.poolBalanceXlm.toLocaleString()} XLM ·{' '}
               {claimable.poolBalanceCarbon.toLocaleString()} CARBON
             </p>
+            {claimable.farmerQuarter != null && (
+              <p className="text-xs text-muted-foreground">
+                Farmer bonus pool Q{claimable.farmerQuarter}:{' '}
+                {(claimable.farmerPoolBalanceXlm ?? 0).toLocaleString()} XLM
+              </p>
+            )}
           </div>
         </div>
 

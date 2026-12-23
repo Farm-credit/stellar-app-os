@@ -65,7 +65,17 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
     toFormValues(initialProject)
   );
   const [statusMessage, setStatusMessage] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const [uploadMessage, setUploadMessage] = useState<string>('');
+  const [revisionNotesInput, setRevisionNotesInput] = useState<string>(
+    initialProject.revisionNotes ?? ''
+  );
+  const [rewardPoolInput, setRewardPoolInput] = useState<string>(
+    String(initialProject.rewardPoolAllocationUsd ?? 0)
+  );
+  const [rewardPoolAssetInput, setRewardPoolAssetInput] = useState<string>(
+    initialProject.rewardPoolAsset ?? 'USDC'
+  );
   const [isSaving, startSavingTransition] = useTransition();
   const uploadInputId = useId();
 
@@ -79,6 +89,39 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
     value: AdminProjectFormValues[K]
   ): void {
     setFormValues((current) => ({ ...current, [field]: value }));
+  }
+
+  async function persistPatch(
+    payload: Record<string, unknown>,
+    successMessage: string
+  ): Promise<void> {
+    setErrorMessage('');
+    setStatusMessage('');
+    try {
+      const response = await fetch(`/api/admin/projects/${encodeURIComponent(project.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: ACTIVE_ADMIN_NAME, ...payload }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        project?: AdminProjectDetail;
+        error?: string;
+      };
+
+      if (!response.ok || !data.project) {
+        throw new Error(data.error ?? `Failed to update project (${response.status})`);
+      }
+
+      setProject(data.project);
+      setFormValues(toFormValues(data.project));
+      setRevisionNotesInput(data.project.revisionNotes ?? '');
+      setRewardPoolInput(String(data.project.rewardPoolAllocationUsd ?? 0));
+      setRewardPoolAssetInput(data.project.rewardPoolAsset ?? 'USDC');
+      setStatusMessage(successMessage);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to save project changes.');
+    }
   }
 
   function handleSave(event: FormEvent<HTMLFormElement>): void {
@@ -121,39 +164,66 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
     });
   }
 
-  function handleVerificationToggle(nextChecked: boolean): void {
-    setProject((current) => ({
-      ...current,
-      verificationEnabled: nextChecked,
-      lastUpdatedAt: new Date().toISOString(),
-      lastUpdatedBy: ACTIVE_ADMIN_NAME,
-      activityLog: [
-        createActivityEntry(
-          nextChecked ? 'Verification enabled' : 'Verification disabled',
-          nextChecked
-            ? 'Admin enabled project verification status.'
-            : 'Admin disabled project verification status.'
-        ),
-        ...current.activityLog,
-      ],
-    }));
-
-    setFormValues((current) => ({ ...current, verificationEnabled: nextChecked }));
-    setStatusMessage(
-      nextChecked ? 'Verification status enabled.' : 'Verification status disabled.'
-    );
-
-    if (nextChecked) {
-      toast.contract(
-        'Verification Complete',
-        `Project "${project.name}" has been successfully verified on the blockchain.`
+  function handleApproveProject(): void {
+    startSavingTransition(async () => {
+      await persistPatch(
+        {
+          action: 'approve',
+          reason: 'Approved by admin from project detail view.',
+        },
+        'Project approved and persisted.'
       );
-    } else {
-      toast.info(
-        'Verification Disabled',
-        `Verification has been disabled for project "${project.name}".`
-      );
+    });
+  }
+
+  function handleRequestRevision(): void {
+    const notes = revisionNotesInput.trim();
+    if (!notes) {
+      setErrorMessage('Please enter revision notes before requesting a revision.');
+      return;
     }
+    startSavingTransition(async () => {
+      await persistPatch(
+        {
+          action: 'request_revision',
+          revisionNotes: notes,
+        },
+        'Revision request persisted.'
+      );
+    });
+  }
+
+  function handleAllocateRewardPool(): void {
+    const amount = Number(rewardPoolInput);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setErrorMessage('Please enter a valid non-negative reward pool allocation amount.');
+      return;
+    }
+    startSavingTransition(async () => {
+      await persistPatch(
+        {
+          action: 'allocate_reward_pool',
+          rewardPoolAllocationUsd: amount,
+          rewardPoolAsset: rewardPoolAssetInput.trim() || 'USDC',
+        },
+        'Reward pool allocation persisted.'
+      );
+    });
+  }
+
+  function handleVerificationToggle(nextChecked: boolean): void {
+    setFormValues((current) => ({ ...current, verificationEnabled: nextChecked }));
+    startSavingTransition(async () => {
+      await persistPatch(
+        {
+          verificationEnabled: nextChecked,
+          reason: nextChecked
+            ? 'Admin enabled project verification status.'
+            : 'Admin disabled project verification status.',
+        },
+        nextChecked ? 'Verification status enabled.' : 'Verification status disabled.'
+      );
+    });
   }
 
   function handleMrvUpload(event: ChangeEvent<HTMLInputElement>): void {
@@ -248,6 +318,14 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
       </div>
 
       <div className="mb-4 space-y-2" role="status" aria-live="polite" aria-atomic="true">
+        {errorMessage ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            {errorMessage}
+          </p>
+        ) : null}
         {statusMessage ? (
           <p className="rounded-md border border-stellar-green/30 bg-stellar-green/10 px-3 py-2 text-sm text-stellar-green">
             {statusMessage}
@@ -258,6 +336,134 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
             {uploadMessage}
           </p>
         ) : null}
+      </div>
+
+      <div className="mb-6 grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Review &amp; Reward Pool Actions</CardTitle>
+            <CardDescription>
+              Approve this project, request revisions, or allocate reward pool funds via{' '}
+              <code>PATCH /api/admin/projects/{project.id}</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleApproveProject}
+                disabled={isSaving}
+              >
+                Approve Project
+              </Button>
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-3">
+              <label htmlFor="revision-notes-input" className="text-sm font-medium">
+                Revision Request Notes
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id="revision-notes-input"
+                  value={revisionNotesInput}
+                  onChange={(e) => setRevisionNotesInput(e.target.value)}
+                  placeholder="Specify required MRV or milestone revisions..."
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRequestRevision}
+                  disabled={isSaving}
+                >
+                  Request Revision
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-3">
+              <label htmlFor="reward-pool-input" className="text-sm font-medium">
+                Reward Pool Allocation (USD)
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  id="reward-pool-input"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={rewardPoolInput}
+                  onChange={(e) => setRewardPoolInput(e.target.value)}
+                  placeholder="25000"
+                />
+                <Input
+                  aria-label="Reward pool asset"
+                  value={rewardPoolAssetInput}
+                  onChange={(e) => setRewardPoolAssetInput(e.target.value)}
+                  placeholder="USDC"
+                  className="sm:w-28"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleAllocateRewardPool}
+                  disabled={isSaving}
+                >
+                  Allocate Pool
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Milestones &amp; Indexer State</CardTitle>
+            <CardDescription>
+              Live milestone records and indexed tree verification counts from PostgreSQL.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {project.indexerSummary ? (
+              <div className="grid grid-cols-2 gap-3 rounded-md border border-border p-3 text-sm">
+                <div>
+                  <span className="text-muted-foreground">Indexed Trees</span>
+                  <p className="font-semibold">{project.indexerSummary.indexedTreesCount}</p>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Verified Trees</span>
+                  <p className="font-semibold">{project.indexerSummary.verifiedTreesCount}</p>
+                </div>
+              </div>
+            ) : null}
+
+            {project.milestones && project.milestones.length > 0 ? (
+              <ul className="space-y-2">
+                {project.milestones.map((milestone) => (
+                  <li
+                    key={milestone.id}
+                    className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-sm"
+                  >
+                    <div>
+                      <p className="font-medium">{milestone.title}</p>
+                      <p className="text-xs text-muted-foreground">
+                        Allocation: {formatCurrency(milestone.rewardAllocationUsd)}
+                        {milestone.targetDate ? ` • Target: ${milestone.targetDate}` : ''}
+                      </p>
+                    </div>
+                    <Badge variant="outline">{milestone.status}</Badge>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No milestones recorded for this project yet.
+              </p>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">

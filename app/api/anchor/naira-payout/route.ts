@@ -1,7 +1,7 @@
 /**
  * POST /api/anchor/naira-payout
  *
- * Initiates a USDC → NGN farmer payout through the configured Stellar anchor.
+ * Initiates a USDC -> local-currency farmer payout through the configured Stellar anchor.
  * Supports two modes:
  *   - SEP-31 direct payment (programmatic, for backend-initiated payouts)
  *   - SEP-24 interactive withdrawal (returns a URL the farmer opens)
@@ -11,6 +11,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import {
   fetchStellarToml,
   getAnchorQuote,
@@ -19,35 +20,38 @@ import {
   OFF_RAMP_CURRENCIES,
   SUPPORTED_OFFRAMP_CURRENCIES,
 } from '@/lib/stellar/anchor-payout';
-import type { OffRampCurrency, Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
-import { buildTrackerFromAnchorStatus } from '@/lib/stellar/offramp-tracker';
+import type { Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
+import { buildTrackerFromAnchorStatus, normalizeAnchorStatus } from '@/lib/stellar/offramp-tracker';
+import { registerAnchorOffRampPayout } from '@/lib/farmers/paymentProcessing';
 import { FUNDABLE_HOME_DOMAIN } from '@/lib/config/fundable';
 import Stripe from 'stripe';
 
-interface NairaPayoutRequestBody {
-  /** Farmer's Stellar public key */
-  farmerPublicKey: string;
-  /** USDC amount (human-readable, e.g. 10.5) */
-  usdcAmount: number;
-  offRampMethod: 'mobile_money' | 'bank_transfer';
-  /** SEP-10 JWT obtained from the client wallet */
-  sep10Jwt: string;
-  /** 'sep24' for interactive UI, 'sep31' for programmatic (default), 'stripe' for credit card sponsorship */
-  mode?: 'stripe' | 'sep24' | 'sep31';
-  /** Destination fiat currency: NGN (default), KES, or GHS */
-  currency?: OffRampCurrency;
-  /** Required for mobile_money */
-  mobileNumber?: string;
-  /** Required for bank_transfer */
-  bankAccountNumber?: string;
-  bankCode?: string;
-  /** Optional pre-obtained SEP-38 quote ID */
-  quoteId?: string;
-}
+const requestSchema = z.object({
+  farmerPublicKey: z.string().min(1),
+  farmerId: z.string().min(1).optional(),
+  farmerName: z.string().min(1).optional(),
+  usdcAmount: z.number().positive(),
+  offRampMethod: z.enum(['mobile_money', 'bank_transfer']),
+  sep10Jwt: z.string().min(1).optional(),
+  mode: z.enum(['stripe', 'sep24', 'sep31']).optional().default('sep31'),
+  currency: z.enum(['NGN', 'KES', 'GHS']).optional().default('NGN'),
+  mobileNumber: z.string().min(1).optional(),
+  bankAccountNumber: z.string().min(1).optional(),
+  bankCode: z.string().min(1).optional(),
+  quoteId: z.string().optional(),
+  payoutId: z.string().min(1).optional(),
+});
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as NairaPayoutRequestBody;
+    const parsed = requestSchema.safeParse(await request.json());
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid request body', issues: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
+    const body = parsed.data;
 
     const {
       farmerPublicKey,
@@ -62,7 +66,7 @@ export async function POST(request: Request) {
       quoteId,
     } = body;
 
-    // ── Validate required fields ──────────────────────────────────────────────
+    // -- Validate required fields -------------------------------------------------
     if (!farmerPublicKey || !usdcAmount || !offRampMethod || (mode !== 'stripe' && !sep10Jwt)) {
       return NextResponse.json(
         { error: 'Missing required fields: farmerPublicKey, usdcAmount, offRampMethod, sep10Jwt' },
@@ -113,7 +117,7 @@ export async function POST(request: Request) {
       })
     );
 
-    // ── Stripe credit card sponsorship ──────────────────────────────────────
+    // -- Stripe credit card sponsorship -------------------------------------------
     if (mode === 'stripe') {
       if (!process.env.STRIPE_SECRET_KEY) {
         return NextResponse.json({ error: 'STRIPE_SECRET_KEY is not configured' }, { status: 500 });
@@ -143,14 +147,17 @@ export async function POST(request: Request) {
       });
     }
 
-    // ── Discover anchor endpoints from stellar.toml ───────────────────────────
+    // Non-stripe modes require a valid SEP-10 JWT.
+    const anchorJwt = sep10Jwt ?? '';
+
+    // -- Discover anchor endpoints from stellar.toml ------------------------------
     const anchorHomeDomain = FUNDABLE_HOME_DOMAIN;
     const usdcIssuer = process.env.NEXT_PUBLIC_USDC_ISSUER ?? '';
     const usdcAssetCode = 'USDC';
 
     const toml = await fetchStellarToml(anchorHomeDomain);
 
-    // ── Fetch NGN quote if not supplied ───────────────────────────────────────
+    // -- Fetch quote if not supplied ----------------------------------------------
     let resolvedQuoteId = quoteId;
     let ngnQuote = null;
 
@@ -160,16 +167,42 @@ export async function POST(request: Request) {
           toml.ANCHOR_QUOTE_SERVER,
           usdcAmount,
           usdcIssuer,
-          sep10Jwt,
+          anchorJwt,
           currency
         );
         resolvedQuoteId = ngnQuote.quoteId || undefined;
       } catch {
-        // Quote server optional — continue without it
+        // Quote server optional - continue without it
       }
     }
 
-    // ── Execute the chosen payout mode ────────────────────────────────────────
+    const destination = {
+      channel: (offRampMethod === 'mobile_money' ? 'payment_app' : 'bank_transfer') as
+        | 'payment_app'
+        | 'bank_transfer',
+      ...(offRampMethod === 'mobile_money'
+        ? {
+            paymentApp: {
+              provider: (currency === 'KES' ? 'm_pesa' : 'flutterwave') as
+                | 'm_pesa'
+                | 'flutterwave',
+              accountIdentifier: mobileNumber!,
+              recipientName: body.farmerName ?? 'Farmer',
+            },
+          }
+        : {
+            bank: {
+              rail: (currency === 'NGN' ? 'nuban' : 'swift') as 'nuban' | 'swift',
+              accountHolderName: body.farmerName ?? 'Farmer',
+              accountNumber: bankAccountNumber!,
+              bankName: bankCode ?? 'Bank',
+              bankCode,
+              country: currencyConfig.countryCode,
+            },
+          }),
+    };
+
+    // -- Execute the chosen payout mode -------------------------------------------
     if (mode === 'sep24') {
       if (!toml.TRANSFER_SERVER_SEP0024) {
         return NextResponse.json(
@@ -183,12 +216,27 @@ export async function POST(request: Request) {
         farmerPublicKey,
         usdcAmount,
         usdcAssetCode,
-        sep10Jwt,
+        anchorJwt,
         resolvedQuoteId
       );
 
+      const payoutId = body.payoutId ?? result.anchorTransactionId;
+      registerAnchorOffRampPayout({
+        payoutId,
+        farmerId: body.farmerId ?? farmerPublicKey,
+        farmerName: body.farmerName ?? 'Farmer',
+        sourceAmount: usdcAmount,
+        targetCurrency: currency,
+        destination,
+        anchorTransactionId: result.anchorTransactionId,
+        initialStatus: normalizeAnchorStatus(result.status),
+        statusMessage: 'Anchor interactive withdrawal initiated',
+        narration: `Off-ramp via SEP-24 to ${currencyConfig.label}`,
+      });
+
       return NextResponse.json({
         mode: 'sep24',
+        payoutId,
         ...result,
         currency,
         quote: ngnQuote,
@@ -212,7 +260,7 @@ export async function POST(request: Request) {
       mobileNumber,
       bankAccountNumber,
       bankCode,
-      sep10Jwt,
+      sep10Jwt: anchorJwt,
       quoteId: resolvedQuoteId,
     };
 
@@ -221,11 +269,26 @@ export async function POST(request: Request) {
       sep31Request,
       usdcAssetCode,
       usdcIssuer,
-      sep10Jwt
+      anchorJwt
     );
+
+    const payoutId = body.payoutId ?? result.anchorTransactionId;
+    registerAnchorOffRampPayout({
+      payoutId,
+      farmerId: body.farmerId ?? farmerPublicKey,
+      farmerName: body.farmerName ?? 'Farmer',
+      sourceAmount: usdcAmount,
+      targetCurrency: currency,
+      destination,
+      anchorTransactionId: result.anchorTransactionId,
+      initialStatus: normalizeAnchorStatus(result.status),
+      statusMessage: 'Anchor payout initiated',
+      narration: `Off-ramp via SEP-31 to ${currencyConfig.label}`,
+    });
 
     return NextResponse.json({
       mode: 'sep31',
+      payoutId,
       ...result,
       currency,
       currencyLabel: currencyConfig.label,

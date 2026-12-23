@@ -2,6 +2,17 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { VolunteerCoordination } from './VolunteerCoordination';
 
+vi.mock('qrcode', () => ({
+  default: {
+    toCanvas: () => Promise.resolve(),
+    toDataURL: () => 'data:image/png;base64,',
+  },
+}));
+Object.defineProperty(HTMLCanvasElement.prototype, 'toDataURL', {
+  value: () => 'data:image/png;base64,',
+  configurable: true,
+});
+
 const event = {
   id: 'event-1',
   coordinator_wallet: 'owner',
@@ -43,9 +54,13 @@ function respond(wallet: string, registrations = [registration], ended = false) 
             ? { wallet }
             : path.endsWith('/photos')
               ? { photos: [] }
-              : path.endsWith('/event-1')
-                ? { event: data, volunteers: registrations }
-                : { events: [data] }
+              : path.endsWith('/attendance')
+                ? { attendance: [] }
+                : path.endsWith('/tree-tags')
+                  ? { treeTags: [] }
+                  : path.endsWith('/event-1')
+                    ? { event: data, volunteers: registrations }
+                    : { events: [data] }
         ),
     })
   );
@@ -261,5 +276,265 @@ describe('volunteer coordination interface', () => {
     });
     fireEvent.submit(screen.getByRole('button', { name: 'Sign up' }).closest('form')!);
     expect(await screen.findByRole('alert')).toHaveTextContent('Sign-up has closed');
+  });
+
+  it('shows a volunteer their attendance QR pass and check-in state', async () => {
+    const pass = {
+      ...registration,
+      attendance_token: 'pass-token-1234567890abcd',
+      attendance_qr: 'farmcredit://attendance/event-1/pass-token-1234567890abcd',
+      checked_in_at: null,
+    };
+    const active = {
+      ...event,
+      starts_at: new Date(Date.now() - 600000).toISOString(),
+      ends_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    fetchMock.mockImplementation((path: string) =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            path.endsWith('/session')
+              ? { wallet: 'volunteer' }
+              : path.endsWith('/photos')
+                ? { photos: [] }
+                : path.endsWith('/attendance')
+                  ? { attendance: [] }
+                  : path.endsWith('/tree-tags')
+                    ? { treeTags: [] }
+                    : path.endsWith('/event-1')
+                      ? { event: active, volunteers: [pass] }
+                      : { events: [active] }
+          ),
+      })
+    );
+    render(<VolunteerCoordination />);
+    fireEvent.click(await screen.findByRole('button', { name: /Riverbank planting/ }));
+    expect(await screen.findByText('Your attendance pass')).toBeInTheDocument();
+    expect(
+      screen.getByText('farmcredit://attendance/event-1/pass-token-1234567890abcd')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Not checked in yet')).toBeInTheDocument();
+  });
+
+  it('lets the coordinator scan an attendance QR pass and records check-in', async () => {
+    const active = {
+      ...event,
+      coordinator_wallet: 'owner',
+      starts_at: new Date(Date.now() - 600000).toISOString(),
+      ends_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    const pass = {
+      ...registration,
+      attendance_qr: 'farmcredit://attendance/event-1/pass-token-1234567890abcd',
+      checked_in_at: null,
+    };
+    const checkedIn = {
+      id: 'attendance-1',
+      event_id: 'event-1',
+      volunteer_id: 'person-1',
+      wallet: 'volunteer',
+      name: 'Pat',
+      role: 'digger',
+      qr_token: 'pass-token-1234567890abcd',
+      qr_payload: pass.attendance_qr,
+      checked_in_at: '2026-01-01T10:05:00.000Z',
+      checked_in_by: 'owner',
+      created_at: '2026-01-01T09:00:00.000Z',
+    };
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith('/attendance') && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ attendance: checkedIn }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            path.endsWith('/session')
+              ? { wallet: 'owner' }
+              : path.endsWith('/photos')
+                ? { photos: [] }
+                : path.endsWith('/attendance')
+                  ? { attendance: [] }
+                  : path.endsWith('/tree-tags')
+                    ? { treeTags: [] }
+                    : path.endsWith('/event-1')
+                      ? { event: active, volunteers: [pass] }
+                      : { events: [active] }
+          ),
+      });
+    });
+    render(<VolunteerCoordination />);
+    fireEvent.click(await screen.findByRole('button', { name: /Riverbank planting/ }));
+    const input = await screen.findByLabelText('Manual QR input');
+    fireEvent.change(input, { target: { value: pass.attendance_qr } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit manual code' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/planting/events/event-1/attendance',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ code: pass.attendance_qr }),
+        })
+      )
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent('Pat checked in.');
+    expect(await screen.findByText(/Checked in /)).toBeInTheDocument();
+  });
+
+  it('generates a tree tag with asset ID, QR payload, and confirmed chain status', async () => {
+    const active = {
+      ...event,
+      starts_at: new Date(Date.now() - 600000).toISOString(),
+      ends_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    const tag = {
+      id: 'tag-1',
+      event_id: 'event-1',
+      asset_id: 'FC-EVENT1-ABC-12345678',
+      species: 'Oak',
+      qr_payload: 'farmcredit://tree-tag/FC-EVENT1-ABC-12345678?event=event-1&network=testnet',
+      volunteer_id: null,
+      planter_wallet: 'G' + 'A'.repeat(55),
+      latitude: null,
+      longitude: null,
+      notes: 'Near the path',
+      created_by_wallet: 'owner',
+      chain_network: 'testnet',
+      chain_status: 'confirmed',
+      tree_registry_id: 42,
+      chain_tx_hash: 'tx-hash-123',
+      chain_error: null,
+      created_at: '2026-01-01T10:00:00.000Z',
+    };
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith('/tree-tags') && init?.method === 'POST') {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ treeTag: tag }) });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            path.endsWith('/session')
+              ? { wallet: 'owner' }
+              : path.endsWith('/photos')
+                ? { photos: [] }
+                : path.endsWith('/attendance')
+                  ? { attendance: [] }
+                  : path.endsWith('/tree-tags')
+                    ? { treeTags: [] }
+                    : path.endsWith('/event-1')
+                      ? { event: active, volunteers: [registration] }
+                      : { events: [active] }
+          ),
+      });
+    });
+    render(<VolunteerCoordination />);
+    fireEvent.click(await screen.findByRole('button', { name: /Riverbank planting/ }));
+    fireEvent.change(await screen.findByLabelText('Tree species'), { target: { value: 'Oak' } });
+    fireEvent.change(screen.getByLabelText('Planter wallet (optional)'), {
+      target: { value: tag.planter_wallet },
+    });
+    fireEvent.change(screen.getByLabelText('Notes (optional)'), {
+      target: { value: 'Near the path' },
+    });
+    fireEvent.submit(screen.getByLabelText('Tree species').closest('form')!);
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/planting/events/event-1/tree-tags',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            species: 'Oak',
+            planterWallet: tag.planter_wallet,
+            notes: 'Near the path',
+          }),
+        })
+      )
+    );
+    expect(await screen.findByText('FC-EVENT1-ABC-12345678')).toBeInTheDocument();
+    expect(screen.getByText(/Registered on-chain/)).toBeInTheDocument();
+    expect(screen.getByText('Tree registry #42')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('tagged and registered');
+  });
+
+  it('shows a failed on-chain tree registration and retries it', async () => {
+    const active = {
+      ...event,
+      starts_at: new Date(Date.now() - 600000).toISOString(),
+      ends_at: new Date(Date.now() + 3600000).toISOString(),
+    };
+    const failed = {
+      id: 'tag-1',
+      event_id: 'event-1',
+      asset_id: 'FC-EVENT1-ABC-12345678',
+      species: 'Oak',
+      qr_payload: 'farmcredit://tree-tag/FC-EVENT1-ABC-12345678?event=event-1&network=testnet',
+      volunteer_id: null,
+      planter_wallet: 'G' + 'A'.repeat(55),
+      latitude: null,
+      longitude: null,
+      notes: null,
+      created_by_wallet: 'owner',
+      chain_network: 'testnet',
+      chain_status: 'failed',
+      tree_registry_id: null,
+      chain_tx_hash: null,
+      chain_error: 'RPC unavailable',
+      created_at: '2026-01-01T10:00:00.000Z',
+    };
+    fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (path.endsWith('/tree-tags') && init?.method === 'PATCH') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              treeTag: {
+                ...failed,
+                chain_status: 'confirmed',
+                tree_registry_id: 42,
+                chain_tx_hash: 'tx-hash-123',
+                chain_error: null,
+              },
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            path.endsWith('/session')
+              ? { wallet: 'owner' }
+              : path.endsWith('/photos')
+                ? { photos: [] }
+                : path.endsWith('/attendance')
+                  ? { attendance: [] }
+                  : path.endsWith('/tree-tags')
+                    ? { treeTags: [failed] }
+                    : path.endsWith('/event-1')
+                      ? { event: active, volunteers: [registration] }
+                      : { events: [active] }
+          ),
+      });
+    });
+    render(<VolunteerCoordination />);
+    fireEvent.click(await screen.findByRole('button', { name: /Riverbank planting/ }));
+    expect(await screen.findByText('RPC unavailable')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry on-chain registration' }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/planting/events/event-1/tree-tags',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ action: 'register', tagId: 'tag-1' }),
+        })
+      )
+    );
+    expect(await screen.findByText(/Registered on-chain/)).toBeInTheDocument();
+    expect(screen.getByText('Tree registry #42')).toBeInTheDocument();
   });
 });
