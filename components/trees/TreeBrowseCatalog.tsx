@@ -10,6 +10,8 @@ import { TreeBrowseSidebar } from '@/components/trees/TreeBrowseSidebar';
 import {
   DEFAULT_TREE_BROWSE_FILTERS,
   SPONSORABLE_TREES,
+  conservationAssessment,
+  prioritizeEndangeredTrees,
   filterAndSortSponsorableTrees,
   getAvailableNativeRegions,
   getAvailableSpecies,
@@ -39,6 +41,7 @@ const GROWTH_RATE_BADGE_STYLES: Record<GrowthRate, string> = {
 };
 
 export function TreeBrowseCatalog({ trees = SPONSORABLE_TREES }: TreeBrowseCatalogProps) {
+  const [endangeredOnly, setEndangeredOnly] = useState(false);
   const [filters, setFilters] = useState<TreeBrowseFilters>(DEFAULT_TREE_BROWSE_FILTERS);
 
   const speciesOptions = useMemo(() => getAvailableSpecies(trees), [trees]);
@@ -52,10 +55,10 @@ export function TreeBrowseCatalog({ trees = SPONSORABLE_TREES }: TreeBrowseCatal
     return counts;
   }, [trees]);
 
-  const filteredTrees = useMemo(
-    () => filterAndSortSponsorableTrees(trees, filters),
-    [trees, filters]
-  );
+  const filteredTrees = useMemo(() => {
+    const results = filterAndSortSponsorableTrees(trees, filters);
+    return endangeredOnly ? prioritizeEndangeredTrees(results) : results;
+  }, [trees, filters, endangeredOnly]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -89,6 +92,29 @@ export function TreeBrowseCatalog({ trees = SPONSORABLE_TREES }: TreeBrowseCatal
       />
 
       <section aria-label="Available trees for sponsorship" className="space-y-5">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Browse categories">
+          <Button
+            variant={endangeredOnly ? 'outline' : 'default'}
+            aria-pressed={!endangeredOnly}
+            onClick={() => setEndangeredOnly(false)}
+          >
+            All Species
+          </Button>
+          <Button
+            variant={endangeredOnly ? 'default' : 'outline'}
+            aria-pressed={endangeredOnly}
+            onClick={() => setEndangeredOnly(true)}
+          >
+            Endangered Species
+          </Button>
+        </div>
+        {endangeredOnly && (
+          <p className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+            Critically Endangered and Endangered species face a high risk of extinction in the wild.
+            Conservation funding can help protect native habitat and restore wild populations.
+            Species status alone gives no assurance of conservation impact from a planting project.
+          </p>
+        )}
         {/* Toolbar: Result count + Sort by CO2 sequestration rate */}
         <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted-foreground" role="status">
@@ -204,88 +230,105 @@ export function TreeBrowseCatalog({ trees = SPONSORABLE_TREES }: TreeBrowseCatal
           </Card>
         ) : (
           <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3" data-testid="tree-browse-grid">
-            {filteredTrees.map((tree) => (
-              <Card
-                key={tree.id}
-                data-testid="tree-browse-card"
-                className="flex flex-col justify-between transition-shadow hover:shadow-md"
-              >
-                <CardContent className="flex h-full flex-col justify-between p-5">
-                  <div>
-                    <div className="flex items-start justify-between gap-2">
+            {filteredTrees.map((tree) => {
+              const assessment = conservationAssessment(tree);
+              return (
+                <Card
+                  key={tree.id}
+                  data-testid="tree-browse-card"
+                  className="flex flex-col justify-between transition-shadow hover:shadow-md"
+                >
+                  <CardContent className="flex h-full flex-col justify-between p-5">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-lg font-semibold text-foreground">{tree.species}</h3>
+                          <p className="text-xs italic text-muted-foreground">
+                            {tree.scientificName}
+                          </p>
+                        </div>
+                        <span
+                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${GROWTH_RATE_BADGE_STYLES[tree.growthRate]}`}
+                        >
+                          {tree.growthRate} growth
+                        </span>
+                      </div>
+
+                      {assessment && (
+                        <div className="mt-3 space-y-2">
+                          <Badge variant="destructive">{assessment.status}</Badge>
+                          <p className="text-sm text-muted-foreground">{assessment.explanation}</p>
+                          <a
+                            className="text-sm font-medium underline"
+                            href={assessment.redListUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            IUCN Red List assessment
+                          </a>
+                        </div>
+                      )}
+                      <p className="mt-3 text-sm text-muted-foreground">{tree.description}</p>
+
+                      <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 text-xs">
+                        <div>
+                          <dt className="flex items-center gap-1 text-muted-foreground">
+                            <Leaf className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                            CO₂ Sequestration
+                          </dt>
+                          <dd className="mt-1 text-sm font-semibold text-foreground">
+                            {tree.co2KgPerYear} kg/yr
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="flex items-center gap-1 text-muted-foreground">
+                            <Globe2 className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
+                            Native Region
+                          </dt>
+                          <dd className="mt-1 text-sm font-semibold text-foreground">
+                            {tree.nativeRegion}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="flex items-center gap-1 text-muted-foreground">
+                            <Sprout className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                            Maturity
+                          </dt>
+                          <dd className="mt-1 font-medium text-foreground">
+                            {tree.maturityYears} years
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted-foreground">Available</dt>
+                          <dd className="mt-1 font-medium text-foreground">
+                            {tree.availableCount} trees
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+
+                    <div className="mt-5 flex items-center justify-between border-t border-border pt-4">
                       <div>
-                        <h3 className="text-lg font-semibold text-foreground">{tree.species}</h3>
-                        <p className="text-xs italic text-muted-foreground">
-                          {tree.scientificName}
+                        <p className="text-xs text-muted-foreground">{tree.projectName}</p>
+                        <p className="text-base font-bold text-foreground">
+                          ${tree.priceUsd}
+                          <span className="text-xs font-normal text-muted-foreground"> / tree</span>
                         </p>
                       </div>
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium capitalize ${GROWTH_RATE_BADGE_STYLES[tree.growthRate]}`}
+                      <Button
+                        asChild
+                        size="sm"
+                        className="bg-emerald-600 text-white hover:bg-emerald-700"
                       >
-                        {tree.growthRate} growth
-                      </span>
+                        <Link href={`/donate?species=${encodeURIComponent(tree.species)}`}>
+                          Sponsor
+                        </Link>
+                      </Button>
                     </div>
-
-                    <p className="mt-3 text-sm text-muted-foreground">{tree.description}</p>
-
-                    <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-muted/50 p-3 text-xs">
-                      <div>
-                        <dt className="flex items-center gap-1 text-muted-foreground">
-                          <Leaf className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                          CO₂ Sequestration
-                        </dt>
-                        <dd className="mt-1 text-sm font-semibold text-foreground">
-                          {tree.co2KgPerYear} kg/yr
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="flex items-center gap-1 text-muted-foreground">
-                          <Globe2 className="h-3.5 w-3.5 text-sky-600" aria-hidden="true" />
-                          Native Region
-                        </dt>
-                        <dd className="mt-1 text-sm font-semibold text-foreground">
-                          {tree.nativeRegion}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="flex items-center gap-1 text-muted-foreground">
-                          <Sprout className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                          Maturity
-                        </dt>
-                        <dd className="mt-1 font-medium text-foreground">
-                          {tree.maturityYears} years
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Available</dt>
-                        <dd className="mt-1 font-medium text-foreground">
-                          {tree.availableCount} trees
-                        </dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div className="mt-5 flex items-center justify-between border-t border-border pt-4">
-                    <div>
-                      <p className="text-xs text-muted-foreground">{tree.projectName}</p>
-                      <p className="text-base font-bold text-foreground">
-                        ${tree.priceUsd}
-                        <span className="text-xs font-normal text-muted-foreground"> / tree</span>
-                      </p>
-                    </div>
-                    <Button
-                      asChild
-                      size="sm"
-                      className="bg-emerald-600 text-white hover:bg-emerald-700"
-                    >
-                      <Link href={`/donate?species=${encodeURIComponent(tree.species)}`}>
-                        Sponsor
-                      </Link>
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                  </CardContent>
+                </Card>
+              );
+            })}
           </div>
         )}
       </section>
