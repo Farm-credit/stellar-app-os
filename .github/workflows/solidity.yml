@@ -7,7 +7,7 @@ on:
       - "scripts/export-solidity-abis.mjs"
       - ".github/workflows/solidity.yml"
   push:
-    branches: [main]
+    branches: [main, 'test/**']
     paths:
       - "contracts/solidity/**"
       - "scripts/export-solidity-abis.mjs"
