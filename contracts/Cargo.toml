@@ -41,7 +41,6 @@ members = [
     "upgrade-timelock",
     "leaderboard",
     "additionality-verifier",
-    "farmer-escrow",
     "cross-chain-settlement",
     "transparent-proxy",
     "tree-retirement",
@@ -57,6 +56,8 @@ members = [
     "carbon-fractionalization",
     "impact-certificate-fractionalization",
     "planter-reputation",
+    "planting-bond",
+    "public-seal",
 ]
 resolver = "2"
 
