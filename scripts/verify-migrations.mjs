@@ -55,6 +55,17 @@ try {
   ) {
     throw new Error('Second migration pass changed the applied-migration ledger.');
   }
+  const snapshotRollbackPath = path.join(migrationsDir, '043_cooperative_documents_rollback.sql');
+  if (!fs.existsSync(snapshotRollbackPath))
+    throw new Error('Missing rollback script paired with migration 043.');
+  await client.query(fs.readFileSync(snapshotRollbackPath, 'utf8'));
+  const { rows: snapshotRows } = await client.query(
+    'SELECT to_regclass($1) AS relation',
+    ['public.cooperative_documents']
+  );
+  if (snapshotRows[0].relation !== null)
+    throw new Error('Migration 043 rollback left cooperative_documents behind.');
+
   const rollbackPath = path.join(
     migrationsDir,
     '042_cooperative_collective_bargaining_rollback.sql'
@@ -74,7 +85,7 @@ try {
     if (rows[0].relation !== null) throw new Error(`Rollback left table ${table} behind.`);
   }
   console.log(
-    `Verified ${expected} ordered forward migrations, stable second-pass ledger, and migration 042 rollback.`
+    `Verified ${expected} ordered forward migrations, stable second-pass ledger, and migrations 043/042 rollback.`
   );
 } finally {
   await client.end();

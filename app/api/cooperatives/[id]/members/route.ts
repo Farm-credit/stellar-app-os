@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import {
   addMember,
+  loadCooperativeStoreFromDatabase,
+  persistCooperativeToDatabase,
   getCooperative,
   removeMember,
   setCooperativeMemberShares,
@@ -22,6 +24,7 @@ export const runtime = 'nodejs';
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const cooperative = getCooperative(id);
     return NextResponse.json({
       success: true,
@@ -41,6 +44,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const body = await readJsonBody<AddMemberInput & { requesterId?: string }>(request);
     if (!body) return invalidJsonResponse();
     if (!body.requesterId?.trim()) {
@@ -51,6 +55,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     }
 
     const cooperative = addMember(id, body, body.requesterId);
+    await persistCooperativeToDatabase(id);
     return NextResponse.json(
       {
         success: true,
@@ -73,6 +78,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const body = await readJsonBody<{
       requesterId?: string;
       shares?: CooperativeMemberShareInput[];
@@ -86,6 +92,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
     }
 
     const cooperative = setCooperativeMemberShares(id, body.requesterId, body.shares);
+    await persistCooperativeToDatabase(id);
     return NextResponse.json({ success: true, cooperative, members: cooperative.members });
   } catch (error) {
     return cooperativeErrorResponse(error);
@@ -101,6 +108,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const { searchParams } = new URL(request.url);
 
     let memberId = searchParams.get('memberId') ?? undefined;
@@ -118,6 +126,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     }
 
     const cooperative = removeMember(id, memberId, requesterId);
+    await persistCooperativeToDatabase(id);
     return NextResponse.json({ success: true, cooperative });
   } catch (error) {
     return cooperativeErrorResponse(error);

@@ -109,6 +109,9 @@ impl Treasury {
             panic!("already initialized");
         }
         validate_policy(&env, &signers, REQUIRED_APPROVALS, TOTAL_SIGNERS);
+        for signer in signers.iter() {
+            signer.require_auth();
+        }
         env.storage().instance().set(&DataKey::Signers, &signers);
         env.storage().instance().set(&DataKey::Token, &token);
         env.storage().instance().set(&DataKey::NextId, &0u32);

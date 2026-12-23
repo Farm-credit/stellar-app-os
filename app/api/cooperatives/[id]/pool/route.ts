@@ -3,6 +3,8 @@ import {
   addPooledProject,
   computeCollectiveBargainingTerms,
   getCooperative,
+  loadCooperativeStoreFromDatabase,
+  persistCooperativeToDatabase,
   recordCooperativePayout,
   removePooledProject,
 } from '@/lib/api/cooperatives';
@@ -23,6 +25,7 @@ export const runtime = 'nodejs';
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const cooperative = getCooperative(id);
     return NextResponse.json({
       success: true,
@@ -47,6 +50,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const body = await readJsonBody<
       | (AddPooledProjectInput & { action?: undefined })
       | ({ action: 'record_payout' } & RecordCooperativePayoutInput)
@@ -55,10 +59,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
     if (body.action === 'record_payout') {
       const payout = recordCooperativePayout(id, body);
+      await persistCooperativeToDatabase(id);
       return NextResponse.json({ success: true, payout }, { status: 201 });
     }
 
     const pooled = await addPooledProject(id, body);
+    await persistCooperativeToDatabase(id);
     return NextResponse.json(
       {
         success: true,
@@ -81,6 +87,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+    await loadCooperativeStoreFromDatabase();
     const { searchParams } = new URL(request.url);
     const pooledProjectId = searchParams.get('pooledProjectId');
     const requesterId = searchParams.get('requesterId') ?? undefined;
@@ -93,6 +100,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
     }
 
     const cooperative = removePooledProject(id, pooledProjectId, requesterId);
+    await persistCooperativeToDatabase(id);
     return NextResponse.json({
       success: true,
       cooperative,
