@@ -76,6 +76,7 @@ export function useDonationPayment() {
       void fetch('/api/planting-location-requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
         body: JSON.stringify({
           sponsorId: sponsorId ?? null,
           sponsorName: donationState.donorInfo.name.trim(),
@@ -86,6 +87,8 @@ export function useDonationPayment() {
           preferredCountry: preferredCountry.trim() || null,
           preferenceNotes: preferenceNotes.trim() || null,
         }),
+      }).catch((err) => {
+        console.error('[donate] Failed to submit planting location request:', err);
       });
     },
     [

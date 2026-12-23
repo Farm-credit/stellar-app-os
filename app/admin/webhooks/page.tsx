@@ -4,7 +4,15 @@ import type { ReactNode } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Text } from '@/components/atoms/Text';
+import type {
+  CatalogEventDescriptor,
+  SubscriptionFormValues,
+} from '@/components/molecules/WebhookSubscriptionModal/WebhookSubscriptionModal';
 import { WebhookEventLogsViewer } from '@/components/organisms/WebhookEventLogsViewer/WebhookEventLogsViewer';
+import {
+  WebhookSubscriptionsManager,
+  type AdminWebhookSubscriptionItem,
+} from '@/components/organisms/WebhookSubscriptionsManager/WebhookSubscriptionsManager';
 import type { WebhookEvent } from '@/lib/types/webhook';
 
 type PaymentCurrency = 'XLM' | 'USDC' | 'FIAT';
@@ -126,49 +134,49 @@ function buildPayoutDestination(payment: FarmerPayment) {
   };
 }
 
-interface ApiWebhookSubscription {
-  id: string;
-  url: string;
-  events: string[];
-  status: 'active' | 'paused' | 'disabled';
-  createdAt: string;
-}
-
-const subscriptionStatusClasses: Record<ApiWebhookSubscription['status'], string> = {
-  active: 'bg-green-100 text-green-800',
-  paused: 'bg-yellow-100 text-yellow-800',
-  disabled: 'bg-gray-200 text-gray-700',
-};
-
 export default function AdminWebhooksPage(): ReactNode {
   const [payments, setPayments] = useState<FarmerPayment[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState<boolean>(true);
   const [paymentsError, setPaymentsError] = useState<string | null>(null);
 
+  const [subscriptions, setSubscriptions] = useState<AdminWebhookSubscriptionItem[]>([]);
+  const [catalogEvents, setCatalogEvents] = useState<CatalogEventDescriptor[]>([]);
   const [webhookEvents, setWebhookEvents] = useState<WebhookEvent[]>([]);
   const [eventsLoading, setEventsLoading] = useState<boolean>(true);
   const [eventsError, setEventsError] = useState<string | null>(null);
+  const [loadingWebhooks, setLoadingWebhooks] = useState(true);
 
-  const [subscriptions, setSubscriptions] = useState<ApiWebhookSubscription[]>([]);
-
-  const loadWebhookEvents = useCallback(async () => {
+  const loadWebhookData = useCallback(async () => {
     setEventsLoading(true);
     setEventsError(null);
     try {
-      const response = await fetch('/api/webhooks/events?limit=100', {
-        method: 'GET',
-        cache: 'no-store',
-      });
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? `Failed to load webhook events (${response.status})`);
+      const [subsRes, eventsRes, catRes] = await Promise.all([
+        fetch('/api/admin/webhooks/subscriptions'),
+        fetch('/api/webhooks/events?limit=100', { method: 'GET', cache: 'no-store' }),
+        fetch('/api/webhooks/events/catalog'),
+      ]);
+      if (subsRes.ok) {
+        const subsJson = (await subsRes.json()) as {
+          subscriptions?: AdminWebhookSubscriptionItem[];
+        };
+        setSubscriptions(subsJson.subscriptions ?? []);
       }
-      const data = (await response.json()) as { events?: WebhookEvent[] };
-      setWebhookEvents(Array.isArray(data.events) ? data.events : []);
+      if (eventsRes.ok) {
+        const data = (await eventsRes.json()) as { events?: WebhookEvent[] };
+        setWebhookEvents(Array.isArray(data.events) ? data.events : []);
+      } else {
+        const body = (await eventsRes.json().catch(() => ({}))) as { error?: string };
+        setEventsError(body.error ?? `Failed to load webhook events (${eventsRes.status})`);
+      }
+      if (catRes.ok) {
+        const catJson = (await catRes.json()) as { events?: CatalogEventDescriptor[] };
+        setCatalogEvents(catJson.events ?? []);
+      }
     } catch (err) {
       setEventsError(err instanceof Error ? err.message : 'Failed to load webhook events');
     } finally {
       setEventsLoading(false);
+      setLoadingWebhooks(false);
     }
   }, []);
 
@@ -194,43 +202,88 @@ export default function AdminWebhooksPage(): ReactNode {
     }
   }, []);
 
-  const loadSubscriptions = useCallback(async () => {
-    try {
-      const response = await fetch('/api/webhooks/subscriptions', {
-        method: 'GET',
-        cache: 'no-store',
-      });
-      if (!response.ok) return;
-      const data = (await response.json()) as {
-        subscriptions?: Array<{
-          id: number | string;
-          url: string;
-          event_types?: string[];
-          is_active?: boolean;
-          created_at?: string;
-        }>;
-      };
-      if (Array.isArray(data.subscriptions)) {
-        setSubscriptions(
-          data.subscriptions.map((sub) => ({
-            id: String(sub.id),
-            url: sub.url,
-            events: sub.event_types ?? [],
-            status: sub.is_active === false ? 'paused' : 'active',
-            createdAt: sub.created_at ? new Date(sub.created_at).toISOString().slice(0, 10) : '—',
-          }))
-        );
-      }
-    } catch {
-      // Non-blocking: subscriptions table remains empty if endpoint is unavailable.
-    }
-  }, []);
-
   useEffect(() => {
-    void loadWebhookEvents();
+    void loadWebhookData();
     void loadFarmerPayments();
-    void loadSubscriptions();
-  }, [loadWebhookEvents, loadFarmerPayments, loadSubscriptions]);
+  }, [loadWebhookData, loadFarmerPayments]);
+
+  const handleCreateSubscription = async (
+    values: SubscriptionFormValues
+  ): Promise<{ secret: string }> => {
+    const res = await fetch('/api/admin/webhooks/subscriptions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(values),
+    });
+    const data = (await res.json()) as {
+      subscription?: AdminWebhookSubscriptionItem;
+      secret?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.secret) {
+      throw new Error(data.error ?? 'Failed to create subscription');
+    }
+    await loadWebhookData();
+    return { secret: data.secret };
+  };
+
+  const handleUpdateSubscription = async (
+    id: string,
+    values: Partial<SubscriptionFormValues>
+  ): Promise<void> => {
+    const res = await fetch(`/api/admin/webhooks/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(values),
+    });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      throw new Error(data.error ?? 'Failed to update subscription');
+    }
+    await loadWebhookData();
+  };
+
+  const handleRotateSecret = async (id: string): Promise<{ secret: string }> => {
+    const res = await fetch(
+      `/api/admin/webhooks/subscriptions/${encodeURIComponent(id)}/rotate-secret`,
+      { method: 'POST' }
+    );
+    const data = (await res.json()) as { secret?: string; error?: string };
+    if (!res.ok || !data.secret) {
+      throw new Error(data.error ?? 'Failed to rotate secret');
+    }
+    await loadWebhookData();
+    return { secret: data.secret };
+  };
+
+  const handleTestPing = async (
+    id: string
+  ): Promise<{
+    delivered: boolean;
+    httpStatus: number | null;
+    durationMs: number;
+    error: string | null;
+  }> => {
+    const res = await fetch(`/api/admin/webhooks/subscriptions/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    });
+    return (await res.json()) as {
+      delivered: boolean;
+      httpStatus: number | null;
+      durationMs: number;
+      error: string | null;
+    };
+  };
+
+  const handleDeleteSubscription = async (id: string): Promise<void> => {
+    const res = await fetch(`/api/admin/webhooks/subscriptions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      throw new Error('Failed to delete subscription');
+    }
+    await loadWebhookData();
+  };
 
   const handleProcessPayment = async (paymentId: string): Promise<void> => {
     const target = payments.find((payment) => payment.id === paymentId);
@@ -420,61 +473,29 @@ export default function AdminWebhooksPage(): ReactNode {
       <section className="mb-10">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <Text as="h2" variant="h3">
-            Public API Webhook Subscriptions
+            Public API &amp; Offset Webhook Subscriptions
           </Text>
           <Link
-            href="/docs/api"
+            href="/api-docs"
             className="text-sm font-medium text-blue-600 hover:text-blue-700 hover:underline"
           >
             View API documentation
           </Link>
         </div>
         <Text as="p" variant="muted" className="mb-4">
-          Third-party integrations receive sponsorship and tree events through the versioned public
-          API. Manage subscriptions and review delivery attempts below.
+          External integrations receive verified credit, project approval, retirement, price, and
+          project status notifications through signed webhooks. Manage subscriptions below.
         </Text>
-        <div className="mb-6 overflow-x-auto rounded-lg border border-gray-200">
-          <table className="min-w-full divide-y divide-gray-200 text-sm">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-3 text-left font-medium text-gray-600">Subscription</th>
-                <th className="px-4 py-3 text-left font-medium text-gray-600">Endpoint URL</th>
-                <th className="px-4 py-3 text-left font-medium text-gray-600">Events</th>
-                <th className="px-4 py-3 text-left font-medium text-gray-600">Status</th>
-                <th className="px-4 py-3 text-left font-medium text-gray-600">Created</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100 bg-white">
-              {subscriptions.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-gray-500">
-                    No webhook subscriptions configured.
-                  </td>
-                </tr>
-              ) : (
-                subscriptions.map((subscription) => (
-                  <tr key={subscription.id}>
-                    <td className="px-4 py-3 font-mono text-xs text-gray-900">{subscription.id}</td>
-                    <td className="px-4 py-3 text-gray-700">{subscription.url}</td>
-                    <td className="px-4 py-3 text-gray-700">
-                      {subscription.events.length > 0
-                        ? subscription.events.join(', ')
-                        : 'All events'}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium capitalize ${subscriptionStatusClasses[subscription.status]}`}
-                      >
-                        {subscription.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-gray-700">{subscription.createdAt}</td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <WebhookSubscriptionsManager
+          subscriptions={subscriptions}
+          catalogEvents={catalogEvents}
+          loading={loadingWebhooks}
+          onCreate={handleCreateSubscription}
+          onUpdate={handleUpdateSubscription}
+          onRotateSecret={handleRotateSecret}
+          onTestPing={handleTestPing}
+          onDelete={handleDeleteSubscription}
+        />
       </section>
 
       {eventsError && (
@@ -494,7 +515,8 @@ export default function AdminWebhooksPage(): ReactNode {
         <WebhookEventLogsViewer
           events={webhookEvents}
           onRetryEvent={handleRetryWebhook}
-          enableRealtime={false}
+          onRefresh={loadWebhookData}
+          enableRealtime={true}
         />
       )}
     </div>

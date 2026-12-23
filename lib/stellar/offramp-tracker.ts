@@ -182,21 +182,21 @@ export function buildOffRampTracker(
   }
 
   const failed = status === 'failed';
-  const actions: OffRampAction[] =
-    status === 'failed'
-      ? [
-          {
-            type: 'retry',
-            label: 'Retry transfer',
-            description: 'Re-submit this payout with the same destination details.',
-          },
-          {
-            type: 'support',
-            label: 'Contact support',
-            description: 'Escalate to support with your payout reference for manual review.',
-          },
-        ]
-      : [];
+  const actions: OffRampAction[] = [];
+  if (failed) {
+    actions.push({
+      type: 'retry',
+      label: 'Retry transfer',
+      description: 'Re-submit this payout with the same destination details.',
+    });
+  }
+  if (failed || status === 'refunded') {
+    actions.push({
+      type: 'support',
+      label: 'Contact support',
+      description: 'Escalate to support with your payout reference for manual review.',
+    });
+  }
 
   return {
     status,

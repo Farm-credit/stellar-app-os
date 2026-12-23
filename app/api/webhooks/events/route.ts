@@ -1,11 +1,13 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isAdminRequest } from '@/lib/auth/admin';
 import { getPool } from '@/lib/db/client';
 import type { WebhookEvent } from '@/lib/types/webhook';
 import { listDeliveries, type WebhookDeliveryWithEndpointRow } from '@/lib/webhook/repository';
 import type { DeliveryStatus } from '@/lib/webhook/types';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 const querySchema = z.object({
   status: z.enum(['pending', 'retrying', 'success', 'failed', 'all']).optional(),
@@ -21,7 +23,7 @@ function toWebhookEvent(row: WebhookDeliveryWithEndpointRow): WebhookEvent {
     timestamp: new Date(row.created_at).toISOString(),
     eventType: row.event_type as WebhookEvent['eventType'],
     status: row.status,
-    endpoint: row.endpoint_url,
+    endpoint: row.endpoint_url ?? row.subscription_url ?? '',
     httpStatus: row.http_status,
     payload: row.payload,
     response: row.response_body,
@@ -32,7 +34,11 @@ function toWebhookEvent(row: WebhookDeliveryWithEndpointRow): WebhookEvent {
   };
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  if (!(await isAdminRequest())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   try {
     const searchParams = request.nextUrl.searchParams;
     const rawParams = {
