@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { Keypair } from '@stellar/stellar-sdk';
-import { parseFlightLog } from '@/lib/geo/flightLogParser';
+import { FlightLogParseError, parseFlightLog } from '@/lib/geo/flightLogParser';
 import { submitPerimeterProofToContract } from '@/lib/stellar/locationProof';
 import type { NetworkType } from '@/lib/types/wallet';
 
@@ -35,9 +35,10 @@ export async function POST(request: Request) {
     if (
       !input || typeof input.content !== 'string' ||
       typeof input.farmerId !== 'string' || typeof input.signature !== 'string' ||
-      typeof input.contractId !== 'string' ||
+      typeof input.contractId !== 'string' || input.contractId.trim().length === 0 ||
+      input.farmerId.trim().length === 0 || input.signature.trim().length === 0 ||
       !Number.isSafeInteger(input.nonce) || input.nonce < 0 ||
-      !Number.isInteger(input.zoneId) || input.zoneId < 0 ||
+      !Number.isInteger(input.zoneId) || input.zoneId < 0 || input.zoneId > 0xffffffff ||
       !['testnet', 'mainnet'].includes(input.network)
     ) {
       return NextResponse.json({ error: 'Invalid flight-log verification request' }, { status: 400 });
@@ -110,6 +111,9 @@ export async function POST(request: Request) {
     }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Flight-log verification failed';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: error instanceof FlightLogParseError ? 400 : 500 }
+    );
   }
 }
