@@ -9,12 +9,14 @@ import { generateIdempotencyKey } from '@/lib/constants/donation';
 import { processDonationPayment } from '@/lib/stellar/donation';
 import type { TransactionStatus } from '@/lib/types/payment';
 import type { DonationPaymentMethod, DonationPaymentState } from '@/lib/types/donation-payment';
+import { useCurrency } from '@/contexts/CurrencyContext';
 
 export function useDonationPayment() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { state: donationState } = useDonationContext();
   const { wallet } = useWalletContext();
+  const { currentCurrency, xlmPerUsd, formatPrice } = useCurrency();
   const referralCode = searchParams.get('ref');
 
   const [paymentState, setPaymentState] = useState<DonationPaymentState>({
@@ -63,6 +65,40 @@ export function useDonationPayment() {
     }));
   }, []);
 
+  const submitLocationPreference = useCallback(
+    (transactionRef: string, sponsorId?: string) => {
+      const { preferredRegion, preferredCountry, preferenceNotes } =
+        donationState.locationPreference;
+      const requestedRegion = preferredRegion.trim() || preferredCountry.trim();
+      const sponsorEmail = donationState.donorInfo.email.trim();
+      if (!requestedRegion || !sponsorEmail) return;
+
+      void fetch('/api/planting-location-requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          sponsorId: sponsorId ?? null,
+          sponsorName: donationState.donorInfo.name.trim(),
+          sponsorEmail,
+          transactionRef,
+          treeCount: Math.max(1, donationState.treeCount),
+          preferredRegion: requestedRegion,
+          preferredCountry: preferredCountry.trim() || null,
+          preferenceNotes: preferenceNotes.trim() || null,
+        }),
+      }).catch((err) => {
+        console.error('[donate] Failed to submit planting location request:', err);
+      });
+    },
+    [
+      donationState.locationPreference,
+      donationState.donorInfo.email,
+      donationState.donorInfo.name,
+      donationState.treeCount,
+    ]
+  );
+
   // Stellar payment flow — delegates to service
   const processStellarPayment = useCallback(async () => {
     if (isProcessingRef.current || !wallet) return;
@@ -81,6 +117,12 @@ export function useDonationPayment() {
       );
 
       const totalAmount = donationState.amount * donationState.treeCount;
+      const xlmEquivalent =
+        result.asset === 'XLM'
+          ? Number(result.estimatedSourceAmount)
+          : xlmPerUsd
+            ? totalAmount * xlmPerUsd
+            : null;
       if (referralCode && wallet.publicKey) {
         void fetch('/api/referrals/attribute', {
           method: 'POST',
@@ -92,6 +134,7 @@ export function useDonationPayment() {
           }),
         });
       }
+      submitLocationPreference(result.transactionHash, wallet.publicKey);
       setPaymentState((prev) => ({
         ...prev,
         status: 'success',
@@ -99,7 +142,7 @@ export function useDonationPayment() {
       }));
       showToast('Payment successful!', 'success');
       router.push(
-        `/donate/confirmation?txHash=${result.transactionHash}&method=stellar&amount=${totalAmount}&trees=${donationState.treeCount}`
+        `/donate/confirmation?txHash=${result.transactionHash}&method=stellar&amount=${totalAmount}&trees=${donationState.treeCount}&currency=${currentCurrency}&localAmount=${encodeURIComponent(formatPrice(totalAmount))}${xlmEquivalent ? `&xlmAmount=${xlmEquivalent}` : ''}`
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Payment failed';
@@ -120,6 +163,10 @@ export function useDonationPayment() {
     paymentState.idempotencyKey,
     router,
     referralCode,
+    currentCurrency,
+    xlmPerUsd,
+    formatPrice,
+    submitLocationPreference,
   ]);
 
   // Stripe callbacks — coordinated with StripePaymentForm
@@ -136,6 +183,7 @@ export function useDonationPayment() {
       }));
       showToast('Payment successful!', 'success');
       const totalAmount = donationState.amount * donationState.treeCount;
+      const xlmEquivalent = xlmPerUsd ? totalAmount * xlmPerUsd : null;
       if (referralCode) {
         void fetch('/api/referrals/attribute', {
           method: 'POST',
@@ -147,11 +195,21 @@ export function useDonationPayment() {
           }),
         });
       }
+      submitLocationPreference(paymentIntentId);
       router.push(
-        `/donate/confirmation?txId=${paymentIntentId}&method=card&amount=${totalAmount}&trees=${donationState.treeCount}`
+        `/donate/confirmation?txId=${paymentIntentId}&method=card&amount=${totalAmount}&trees=${donationState.treeCount}&currency=${currentCurrency}&localAmount=${encodeURIComponent(formatPrice(totalAmount))}${xlmEquivalent ? `&xlmAmount=${xlmEquivalent}` : ''}`
       );
     },
-    [router, donationState.amount, donationState.treeCount, referralCode]
+    [
+      router,
+      donationState.amount,
+      donationState.treeCount,
+      referralCode,
+      currentCurrency,
+      xlmPerUsd,
+      formatPrice,
+      submitLocationPreference,
+    ]
   );
 
   const onStripeError = useCallback((message: string) => {

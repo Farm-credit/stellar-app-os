@@ -13,11 +13,15 @@
 import { NextResponse } from 'next/server';
 import {
   fetchStellarToml,
-  getNairaQuote,
+  getAnchorQuote,
   initiateSep24Withdrawal,
   initiateSep31Payout,
+  OFF_RAMP_CURRENCIES,
+  SUPPORTED_OFFRAMP_CURRENCIES,
 } from '@/lib/stellar/anchor-payout';
-import type { Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
+import type { OffRampCurrency, Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
+import { buildTrackerFromAnchorStatus } from '@/lib/stellar/offramp-tracker';
+import { FUNDABLE_HOME_DOMAIN } from '@/lib/config/fundable';
 import Stripe from 'stripe';
 
 interface NairaPayoutRequestBody {
@@ -30,6 +34,8 @@ interface NairaPayoutRequestBody {
   sep10Jwt: string;
   /** 'sep24' for interactive UI, 'sep31' for programmatic (default), 'stripe' for credit card sponsorship */
   mode?: 'stripe' | 'sep24' | 'sep31';
+  /** Destination fiat currency: NGN (default), KES, or GHS */
+  currency?: OffRampCurrency;
   /** Required for mobile_money */
   mobileNumber?: string;
   /** Required for bank_transfer */
@@ -49,6 +55,7 @@ export async function POST(request: Request) {
       offRampMethod,
       sep10Jwt,
       mode = 'sep31',
+      currency = 'NGN',
       mobileNumber,
       bankAccountNumber,
       bankCode,
@@ -62,6 +69,17 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+
+    if (!SUPPORTED_OFFRAMP_CURRENCIES.includes(currency)) {
+      return NextResponse.json(
+        {
+          error: `Unsupported currency: ${String(currency)}. Supported: ${SUPPORTED_OFFRAMP_CURRENCIES.join(', ')}`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const currencyConfig = OFF_RAMP_CURRENCIES[currency];
 
     if (usdcAmount <= 0) {
       return NextResponse.json({ error: 'usdcAmount must be positive' }, { status: 400 });
@@ -81,23 +99,24 @@ export async function POST(request: Request) {
       );
     }
 
-    console.log('[AUDIT] naira_payout initiated', JSON.stringify({
-      actor: farmerPublicKey,
-      mode,
-      usdcAmount,
-      offRampMethod,
-      hasQuoteId: Boolean(quoteId),
-      timestamp: new Date().toISOString(),
-      ip: request.headers.get('x-forwarded-for') || null,
-    }));
+    console.log(
+      '[AUDIT] naira_payout initiated',
+      JSON.stringify({
+        actor: farmerPublicKey,
+        mode,
+        currency,
+        usdcAmount,
+        offRampMethod,
+        hasQuoteId: Boolean(quoteId),
+        timestamp: new Date().toISOString(),
+        ip: request.headers.get('x-forwarded-for') || null,
+      })
+    );
 
     // ── Stripe credit card sponsorship ──────────────────────────────────────
     if (mode === 'stripe') {
       if (!process.env.STRIPE_SECRET_KEY) {
-        return NextResponse.json(
-          { error: 'STRIPE_SECRET_KEY is not configured' },
-          { status: 500 }
-        );
+        return NextResponse.json({ error: 'STRIPE_SECRET_KEY is not configured' }, { status: 500 });
       }
 
       const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -108,6 +127,7 @@ export async function POST(request: Request) {
           farmerPublicKey,
           usdcAmount: usdcAmount.toString(),
           offRampMethod,
+          currency,
           sep10Jwt: sep10Jwt ?? '',
           mobileNumber: mobileNumber ?? '',
           bankAccountNumber: bankAccountNumber ?? '',
@@ -124,7 +144,7 @@ export async function POST(request: Request) {
     }
 
     // ── Discover anchor endpoints from stellar.toml ───────────────────────────
-    const anchorHomeDomain = process.env.NEXT_PUBLIC_ANCHOR_HOME_DOMAIN ?? 'testanchor.stellar.org';
+    const anchorHomeDomain = FUNDABLE_HOME_DOMAIN;
     const usdcIssuer = process.env.NEXT_PUBLIC_USDC_ISSUER ?? '';
     const usdcAssetCode = 'USDC';
 
@@ -136,7 +156,13 @@ export async function POST(request: Request) {
 
     if (toml.ANCHOR_QUOTE_SERVER && !resolvedQuoteId) {
       try {
-        ngnQuote = await getNairaQuote(toml.ANCHOR_QUOTE_SERVER, usdcAmount, usdcIssuer, sep10Jwt);
+        ngnQuote = await getAnchorQuote(
+          toml.ANCHOR_QUOTE_SERVER,
+          usdcAmount,
+          usdcIssuer,
+          sep10Jwt,
+          currency
+        );
         resolvedQuoteId = ngnQuote.quoteId || undefined;
       } catch {
         // Quote server optional — continue without it
@@ -164,7 +190,9 @@ export async function POST(request: Request) {
       return NextResponse.json({
         mode: 'sep24',
         ...result,
+        currency,
         quote: ngnQuote,
+        tracker: buildTrackerFromAnchorStatus(result.status, { currency }),
       });
     }
 
@@ -180,6 +208,7 @@ export async function POST(request: Request) {
       farmerPublicKey,
       usdcAmount,
       offRampMethod,
+      currency,
       mobileNumber,
       bankAccountNumber,
       bankCode,
@@ -198,14 +227,20 @@ export async function POST(request: Request) {
     return NextResponse.json({
       mode: 'sep31',
       ...result,
+      currency,
+      currencyLabel: currencyConfig.label,
       quote: ngnQuote,
+      tracker: buildTrackerFromAnchorStatus(result.status, { currency }),
     });
   } catch (error) {
     console.error('[naira-payout] error:', error);
-    console.log('[AUDIT] naira_payout failed', JSON.stringify({
-      error: error instanceof Error ? error.message : 'Unknown error',
-      timestamp: new Date().toISOString(),
-    }));
+    console.log(
+      '[AUDIT] naira_payout failed',
+      JSON.stringify({
+        error: error instanceof Error ? error.message : 'Unknown error',
+        timestamp: new Date().toISOString(),
+      })
+    );
     const message = error instanceof Error ? error.message : 'Internal server error';
     return NextResponse.json({ error: message }, { status: 500 });
   }

@@ -5,6 +5,7 @@ import { decryptClientPayload } from '@/lib/crypto/plantingVerification';
 import { generateLocationProof } from '@/lib/zk/locationProof';
 import { submitLocationProofToContract } from '@/lib/stellar/locationProof';
 import { sendTreeVerifiedEmail } from '@/lib/email/sendgrid';
+import { emitTreeLifecycleEvent } from '@/lib/webhook/events';
 import type { ClientEncryptedPayload } from '@/lib/crypto/plantingVerification';
 import type { NetworkType } from '@/lib/types/wallet';
 
@@ -101,6 +102,16 @@ export async function POST(request: Request) {
       network
     );
 
+    if (treeId) {
+      void emitTreeLifecycleEvent('tree.planted', {
+        treeId,
+        farmerId,
+        species,
+        transactionHash,
+        occurredAt: new Date().toISOString(),
+      });
+    }
+
     // Notify sponsor if contact info provided
     if (sponsorEmail && sponsorName && treeId && species) {
       const co2KgPerYear = co2KgPerYearStr ? parseFloat(co2KgPerYearStr) : 0;
@@ -110,6 +121,7 @@ export async function POST(request: Request) {
         treeId,
         species,
         co2KgPerYear,
+        source: 'api',
       }).catch((err) => console.error('[planting/verification] email error:', err));
     }
 

@@ -105,6 +105,32 @@ export const mockAdminProjectDetails: AdminProjectDetail[] = [
         details: 'Added amazon-mrv-q4-2025.pdf (v1.4).',
       },
     ],
+    primarySpecies: 'Brazil Nut',
+    climateZone: 'Tropical',
+    bufferZone: {
+      // Buffer polygon surrounding the Amazon project core area (simplified for demo)
+      polygonCoordinates: [
+        [-55.2, -3.5],
+        [-54.8, -3.5],
+        [-54.5, -3.8],
+        [-54.6, -4.2],
+        [-55.0, -4.4],
+        [-55.3, -4.2],
+        [-55.4, -3.8],
+        [-55.2, -3.5],
+      ],
+      areaHectares: 1200,
+      deforestationAlert: false,
+      lastCheckedAt: '2026-10-15T08:00:00.000Z',
+      designationLabel: 'Amazon Reforestation Protective Buffer — ARR-VM0047',
+      forestBaseline: {
+        forestCoverPercent: 78,
+        baselineAnnualLossPercent: 1.2,
+        protectionEffectivenessPercent: 60,
+        protectedSince: '2024-03-01',
+        dataSource: 'Hansen GFC v1.11 tree cover ≥30%; matched unprotected controls, 2015–2023',
+      },
+    },
   },
   {
     id: 'proj-002',

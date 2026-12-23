@@ -1,5 +1,6 @@
 import { createLogger, format, transports } from 'winston';
 import { AsyncLocalStorage } from 'async_hooks';
+import { trace } from '@opentelemetry/api';
 
 // ── Request context ────────────────────────────────────────────────────────────
 
@@ -7,6 +8,13 @@ export const requestContext = new AsyncLocalStorage<{ txId: string }>();
 
 export function getTxId(): string {
   return requestContext.getStore()?.txId ?? 'no-txid';
+}
+
+export function getTraceIds(): { traceId: string; spanId: string } {
+  const span = trace.getActiveSpan();
+  if (!span) return { traceId: 'no-trace', spanId: 'no-span' };
+  const spanContext = span.spanContext();
+  return { traceId: spanContext.traceId, spanId: spanContext.spanId };
 }
 
 // ── Sensitive-key redaction ────────────────────────────────────────────────────
@@ -63,6 +71,9 @@ const logger = createLogger({
   format: format.combine(
     format((info) => {
       info.txId = getTxId();
+      const traceIds = getTraceIds();
+      info.traceId = traceIds.traceId;
+      info.spanId = traceIds.spanId;
       info.service = process.env.SERVICE_NAME ?? 'harvesta-app';
       info.environment = process.env.NODE_ENV ?? 'development';
       // Redact the entire log info object (splat args included)

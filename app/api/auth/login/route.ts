@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { Keypair } from '@stellar/stellar-sdk';
+import { verifyWalletMessage } from '@/lib/auth/verifyWalletMessage';
 import { consumeNonce } from '@/lib/auth/nonce';
 import { signPlanterJwt, verifyPlanterJwt } from '@/lib/auth/jwt';
 import { getUserData, deleteUserData } from '@/lib/db/user';
@@ -10,8 +10,9 @@ export const runtime = 'nodejs';
 interface LoginBody {
   walletAddress: string;
   nonce: string;
-  /** Base64-encoded Ed25519 signature of `stellar-auth:<nonce>`. */
+  /** Base64-encoded signature of `stellar-auth:<nonce>` (raw or SEP-53). */
   signature: string;
+  scheme?: 'raw' | 'sep53';
 }
 
 // CORS configuration: list of allowed partner domains
@@ -37,13 +38,21 @@ function getCorsHeaders(origin: string | null): Record<string, string> {
 
 function getRequestMeta(request: NextRequest) {
   return {
-    ip: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? request.headers.get('x-real-ip') ?? 'unknown',
+    ip:
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
+      request.headers.get('x-real-ip') ??
+      'unknown',
     userAgent: request.headers.get('user-agent') ?? 'unknown',
     origin: request.headers.get('origin') ?? 'unknown',
   };
 }
 
-function logAudit(request: NextRequest, action: string, walletAddress?: string, details: Record<string, unknown> = {}) {
+function logAudit(
+  request: NextRequest,
+  action: string,
+  walletAddress?: string,
+  details: Record<string, unknown> = {}
+) {
   logger.info(`[api:auth:login] audit`, {
     audit: true,
     action,
@@ -86,7 +95,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400, headers: corsHeaders });
   }
 
-  const { walletAddress, nonce, signature } = body;
+  const { walletAddress, nonce, signature, scheme = 'raw' } = body;
+  if (scheme !== 'raw' && scheme !== 'sep53') {
+    return NextResponse.json(
+      { error: 'Unsupported signature scheme' },
+      { status: 400, headers: corsHeaders }
+    );
+  }
   if (!walletAddress || !nonce || !signature) {
     return NextResponse.json(
       { error: 'w!lletAddress, nonce, and signature are required' },
@@ -100,22 +115,29 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const consumed = await consumeNonce(walletAddress, nonce);
     if (!consumed) {
       logAudit(request, 'login_failed', walletAddress, { reason: 'invalid_or_expired_nonce' });
-      return NextResponse.json({ error: 'Invalid or expired nonce' }, { status: 401, headers: corsHeaders });
+      return NextResponse.json(
+        { error: 'Invalid or expired nonce' },
+        { status: 401, headers: corsHeaders }
+      );
     }
 
     // Verify the Ed25519 signature produced by the planter's Stellar keypair.
     try {
-      const keypair = Keypair.fromPublicKey(walletAddress);
-      const message = Buffer.from(`stellar-auth:${nonce}`);
-      const sigBytes = Buffer.from(signature, 'base64');
-
-      if (!keypair.verify(message, sigBytes)) {
-        logAudit(request, 'login_failed', walletAddress, { reason: 'signature_verification_failed' });
-        return NextResponse.json({ error: 'Signature verification failed' }, { status: 401, headers: corsHeaders });
+      if (!verifyWalletMessage(walletAddress, `stellar-auth:${nonce}`, signature, scheme)) {
+        logAudit(request, 'login_failed', walletAddress, {
+          reason: 'signature_verification_failed',
+        });
+        return NextResponse.json(
+          { error: 'Signature verification failed' },
+          { status: 401, headers: corsHeaders }
+        );
       }
     } catch {
       logAudit(request, 'login_failed', walletAddress, { reason: 'invalid_wallet_or_signature' });
-      return NextResponse.json({ error: 'Invalid wallet address or signature' }, { status: 400, headers: corsHeaders });
+      return NextResponse.json(
+        { error: 'Invalid wallet address or signature' },
+        { status: 400, headers: corsHeaders }
+      );
     }
 
     const token = await signPlanterJwt(walletAddress);
@@ -124,7 +146,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     return NextResponse.json({ token, expiresIn: '8h' }, { headers: corsHeaders });
   } catch (err) {
-    logAudit(request, 'login_error', walletAddress, { error: err instanceof Error ? err.message : String(err) });
+    logAudit(request, 'login_error', walletAddress, {
+      error: err instanceof Error ? err.message : String(err),
+    });
     const msg = err instanceof Error ? err.message : 'Login failed';
     return NextResponse.json({ error: msg }, { status: 500, headers: corsHeaders });
   }
@@ -140,7 +164,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const walletAddress = await getWalletFromRequest(request);
   if (!walletAddress) {
-    logAudit(request, 'unauthorized_access', undefined, { path: request.nextUrl.pathname, method: request.method });
+    logAudit(request, 'unauthorized_access', undefined, {
+      path: request.nextUrl.pathname,
+      method: request.method,
+    });
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: corsHeaders });
   }
 
@@ -149,7 +176,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     logAudit(request, 'data_export', walletAddress);
     return NextResponse.json({ walletAddress, data: userData ?? null }, { headers: corsHeaders });
   } catch (err) {
-    logAudit(request, 'data_export_error', walletAddress, { error: err instanceof Error ? err.message : String(err) });
+    logAudit(request, 'data_export_error', walletAddress, {
+      error: err instanceof Error ? err.message : String(err),
+    });
     const msg = err instanceof Error ? err.message : 'Data export failed';
     return NextResponse.json({ error: msg }, { status: 500, headers: corsHeaders });
   }
@@ -165,7 +194,10 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
 
   const walletAddress = await getWalletFromRequest(request);
   if (!walletAddress) {
-    logAudit(request, 'unauthorized_access', undefined, { path: request.nextUrl.pathname, method: request.method });
+    logAudit(request, 'unauthorized_access', undefined, {
+      path: request.nextUrl.pathname,
+      method: request.method,
+    });
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers: corsHeaders });
   }
 
@@ -174,7 +206,9 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
     logAudit(request, 'data_deletion', walletAddress);
     return NextResponse.json({ success: true }, { headers: corsHeaders });
   } catch (err) {
-    logAudit(request, 'data_deletion_error', walletAddress, { error: err instanceof Error ? err.message : String(err) });
+    logAudit(request, 'data_deletion_error', walletAddress, {
+      error: err instanceof Error ? err.message : String(err),
+    });
     const msg = err instanceof Error ? err.message : 'Data deletion failed';
     return NextResponse.json({ error: msg }, { status: 500, headers: corsHeaders });
   }
@@ -193,7 +227,7 @@ async function getWalletFromRequest(request: NextRequest): Promise<string | null
   const token = authHeader.slice(7);
   try {
     const payload = await verifyPlanterJwt(token);
-    return payload.sub ?? null; // 'sub' represents the wallet address
+    return payload?.sub ?? null; // 'sub' represents the wallet address
   } catch {
     return null;
   }

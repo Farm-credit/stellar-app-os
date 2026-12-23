@@ -9,6 +9,7 @@
     "transactions": "Transactions",
     "cooperatives": "Cooperatives",
     "corporateBuyers": "Corporate Buyers"
+    "offramp": "Off-ramp"
   },
   "header": {
     "connectWallet": "Connect Wallet",
@@ -93,7 +94,13 @@
     "en": "English",
     "es": "Spanish",
     "fr": "French",
+    "de": "German",
     "pt": "Portuguese",
+    "ja": "Japanese",
+    "zh": "Mandarin",
+    "hi": "Hindi",
+    "ar": "Arabic",
+    "sw": "Swahili",
     "ha": "Hausa"
   }
 }

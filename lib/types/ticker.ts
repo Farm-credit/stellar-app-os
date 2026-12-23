@@ -49,12 +49,7 @@ export interface MarketTickerUpdate {
 }
 
 export type TickerEventName =
-  | 'trade:new'
-  | 'trade:update'
-  | 'ticker:update'
-  | 'listing:ticker'
-  | 'market:ticker'
-  | 'error';
+  'trade:new' | 'trade:update' | 'ticker:update' | 'listing:ticker' | 'market:ticker' | 'error';
 
 export interface TickerClientToServerEvents {
   'listing:subscribe': (listingId: string) => void;
@@ -80,4 +75,40 @@ export interface TickerSocketData {
   subscribedListings: Set<string>;
   subscribedMarket: boolean;
   connectedAt: number;
+}
+
+export type MarketplaceActivityEventType = 'purchase' | 'listing' | 'retirement';
+
+export interface MarketplaceActivityEvent {
+  id: string;
+  type: MarketplaceActivityEventType;
+  projectId: string;
+  projectName: string;
+  txHash: string;
+  ledger: number;
+  occurredAt: string;
+  quantity: number;
+  pricePerTon: number | null;
+  actor: string;
+}
+
+export type MarketplaceActivityFilter = 'all' | MarketplaceActivityEventType;
+
+export interface MarketplaceActivityQuery {
+  filter?: MarketplaceActivityFilter;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface MarketplaceActivityResponse {
+  events: MarketplaceActivityEvent[];
+  nextCursor: string | null;
+  fetchedAt: string;
+}
+
+export interface MarketplaceActivityStreamMessage {
+  type: 'activity:new' | 'activity:snapshot' | 'activity:error';
+  events?: MarketplaceActivityEvent[];
+  event?: MarketplaceActivityEvent;
+  message?: string;
 }

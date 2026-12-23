@@ -43,9 +43,17 @@ function DonationConfirmationContent() {
   // Get donor name and amount from state, fallback to search params or defaults if state lost on refresh
   const donorName = state.donorInfo.name || 'Generous Donor';
   const amount = state.amount || parseFloat(searchParams.get('amount') || '0');
+  const localAmount = searchParams.get('localAmount');
+  const xlmAmount = searchParams.get('xlmAmount');
+  const currency = searchParams.get('currency');
   const trees = Math.round(amount * TREES_PER_DOLLAR);
   const projectName = 'Stellar Amazon Reforestation'; // Default or project selection if available
   const regionAllocations = state.regionAllocations;
+  const preferredLocationLabel = state.locationPreference.preferredRegion
+    ? state.locationPreference.preferredCountry
+      ? `${state.locationPreference.preferredCountry} (${state.locationPreference.preferredRegion})`
+      : state.locationPreference.preferredRegion
+    : state.locationPreference.preferredCountry;
 
   useEffect(() => {
     // Fire analytics event
@@ -188,6 +196,23 @@ function DonationConfirmationContent() {
                   Trees Planted
                 </Text>
               </div>
+
+              <div className="rounded-xl border border-gray-100 bg-gray-50 p-4 text-left space-y-2">
+                <div className="flex items-center justify-between gap-4">
+                  <Text className="text-sm font-medium text-gray-500">
+                    Local currency{currency ? ` (${currency})` : ''}
+                  </Text>
+                  <Text className="font-semibold text-gray-800">
+                    {localAmount || formatCurrency(amount)}
+                  </Text>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <Text className="text-sm font-medium text-gray-500">XLM equivalent</Text>
+                  <Text className="font-semibold text-gray-800">
+                    {xlmAmount ? `${Number(xlmAmount).toFixed(7)} XLM` : 'Unavailable'}
+                  </Text>
+                </div>
+              </div>
               <div className="bg-stellar-blue/5 p-4 rounded-xl border border-stellar-blue/10 text-center">
                 <DollarSign className="w-6 h-6 text-stellar-blue mx-auto mb-2" />
                 <Text className="text-2xl font-bold text-stellar-blue">
@@ -198,6 +223,30 @@ function DonationConfirmationContent() {
                 </Text>
               </div>
             </div>
+
+            {/* Preferred Planting Location Request Status */}
+            {preferredLocationLabel && (
+              <div
+                className="pt-4 border-t border-gray-100 text-left"
+                data-testid="location-preference-confirmation"
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                    <MapPin className="w-4 h-4 text-stellar-green" />
+                    <Text>Preferred Planting Location Request</Text>
+                  </div>
+                  <Badge variant="secondary" className="text-xs">
+                    Pending Review
+                  </Badge>
+                </div>
+                <Text className="text-sm text-gray-600">
+                  Requested:{' '}
+                  <span className="font-semibold text-gray-800">{preferredLocationLabel}</span>. Our
+                  admin team will match your preference to an available planting zone and notify you
+                  by email once confirmed or if an alternative zone is assigned.
+                </Text>
+              </div>
+            )}
 
             {/* Region Breakdown */}
             {regionAllocations.length > 0 && (

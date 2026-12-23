@@ -41,11 +41,23 @@ export function fetchMarketPrice(_creditType: string): Promise<MarketPriceData> 
   });
 }
 
+export interface CreateListingParams {
+  credit: Credit;
+  pricePerCredit: number;
+  quantity: number;
+  creditType?: string;
+  verificationMethod?: string;
+}
+
 export async function createListing(
   _wallet: unknown,
-  params: { credit: Credit; pricePerCredit: number; quantity: number }
+  params: CreateListingParams
 ): Promise<ListingResult> {
   await new Promise((resolve) => setTimeout(resolve, 2000));
+
+  const creditType = params.creditType ?? params.credit.type;
+  const verificationMethod =
+    params.verificationMethod ?? params.credit.metadata?.methodology ?? 'VCS';
 
   return {
     hash: 'TXHASH' + Math.random().toString(36).substring(7),
@@ -56,8 +68,24 @@ export async function createListing(
       buying: 'XLM',
       amount: params.quantity.toString(),
       price: params.pricePerCredit.toString(),
+      creditType,
+      verificationMethod,
     },
   };
+}
+
+export async function publishListing(_wallet: unknown, listingId: string): Promise<string> {
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  return 'PUBLISH' + listingId + '_' + Math.random().toString(36).substring(7);
+}
+
+export function validateVerifiedProject(
+  _publicKey: string,
+  _projectId: string,
+  _verificationMethod: string
+): Promise<boolean> {
+  return Promise.resolve(true);
 }
 
 export function validateCreditOwnership(

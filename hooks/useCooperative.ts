@@ -14,12 +14,15 @@ import type {
   BargainingVoteChoice,
   CollectiveBargainingTerms,
   Cooperative,
+  CooperativeMemberShareInput,
+  CooperativePayout,
   CooperativeStatus,
   CooperativeSummary,
   CreateBargainingRoundInput,
   CreateCooperativeInput,
   AddMemberInput,
   AddPooledProjectInput,
+  RecordCooperativePayoutInput,
   SubmitBuyerOfferInput,
 } from '@/lib/types/cooperative';
 
@@ -43,9 +46,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   });
 
-  const payload = (await response.json().catch(() => null)) as
-    | (T & { error?: string })
-    | null;
+  const payload = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
 
   if (!response.ok || !payload) {
     throw new Error(payload?.error ?? `Request failed with status ${response.status}`);
@@ -83,17 +84,42 @@ export async function createCooperativeRequest(
   return data.cooperative;
 }
 
-export async function getCooperativeRequest(id: string): Promise<CooperativeDetail> {
+export function getCooperativeRequest(id: string): Promise<CooperativeDetail> {
   return requestJson<CooperativeDetail>(`${BASE}/${id}`);
 }
 
 export async function addCooperativeMemberRequest(
   id: string,
-  input: AddMemberInput
+  input: AddMemberInput,
+  requesterId: string
 ): Promise<Cooperative> {
   const data = await requestJson<{ cooperative: Cooperative }>(`${BASE}/${id}/members`, {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({ ...input, requesterId }),
+  });
+  return data.cooperative;
+}
+
+export async function removeCooperativeMemberRequest(
+  id: string,
+  memberId: string,
+  requesterId: string
+): Promise<Cooperative> {
+  const data = await requestJson<{ cooperative: Cooperative }>(
+    `${BASE}/${id}/members?memberId=${encodeURIComponent(memberId)}&requesterId=${encodeURIComponent(requesterId)}`,
+    { method: 'DELETE' }
+  );
+  return data.cooperative;
+}
+
+export async function updateCooperativeMemberSharesRequest(
+  id: string,
+  requesterId: string,
+  shares: CooperativeMemberShareInput[]
+): Promise<Cooperative> {
+  const data = await requestJson<{ cooperative: Cooperative }>(`${BASE}/${id}/members`, {
+    method: 'PUT',
+    body: JSON.stringify({ requesterId, shares }),
   });
   return data.cooperative;
 }
@@ -107,6 +133,17 @@ export async function poolCooperativeProjectRequest(
     body: JSON.stringify(input),
   });
   return data.terms;
+}
+
+export async function recordCooperativePayoutRequest(
+  id: string,
+  input: RecordCooperativePayoutInput
+): Promise<CooperativePayout> {
+  const data = await requestJson<{ payout: CooperativePayout }>(`${BASE}/${id}/pool`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'record_payout', ...input }),
+  });
+  return data.payout;
 }
 
 export async function startBargainingRoundRequest(
@@ -209,7 +246,7 @@ export function useCooperative(id: string | null | undefined) {
   }, [refresh]);
 
   const runAction = useCallback(
-    async <T,>(action: () => Promise<T>): Promise<T | null> => {
+    async <T>(action: () => Promise<T>): Promise<T | null> => {
       if (!id) return null;
       setError(null);
       try {
@@ -230,8 +267,14 @@ export function useCooperative(id: string | null | undefined) {
     isLoading,
     error,
     refresh,
-    addMember: (input: AddMemberInput) =>
-      runAction(() => addCooperativeMemberRequest(id as string, input)),
+    addMember: (input: AddMemberInput, requesterId: string) =>
+      runAction(() => addCooperativeMemberRequest(id as string, input, requesterId)),
+    removeMember: (memberId: string, requesterId: string) =>
+      runAction(() => removeCooperativeMemberRequest(id as string, memberId, requesterId)),
+    updateMemberShares: (requesterId: string, shares: CooperativeMemberShareInput[]) =>
+      runAction(() => updateCooperativeMemberSharesRequest(id as string, requesterId, shares)),
+    recordPayout: (input: RecordCooperativePayoutInput) =>
+      runAction(() => recordCooperativePayoutRequest(id as string, input)),
     poolProject: (input: AddPooledProjectInput) =>
       runAction(() => poolCooperativeProjectRequest(id as string, input)),
     startRound: (input: CreateBargainingRoundInput = {}) =>

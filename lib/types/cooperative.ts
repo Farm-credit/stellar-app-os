@@ -19,9 +19,26 @@ export interface CooperativeMember {
   name: string;
   role: CooperativeRole;
   walletAddress?: string;
+  /** Percentage of cooperative pool payouts assigned to this member. */
+  shareWeightPercent: number;
   joinedAt: string;
   /** Total tonnes this member has contributed to the shared pool. */
   contributedTons: number;
+}
+
+/** A confirmed pool payout and its proportional member allocations. */
+export interface CooperativePayout {
+  id: string;
+  amount: number;
+  assetCode: string;
+  transactionHash: string;
+  createdAt: string;
+  allocations: Array<{
+    userId: string;
+    walletAddress: string;
+    shareWeightPercent: number;
+    amount: number;
+  }>;
 }
 
 /**
@@ -77,12 +94,7 @@ export interface BuyerOffer {
   submittedAt: string;
 }
 
-export type BargainingRoundStatus =
-  | 'open'
-  | 'offer_received'
-  | 'accepted'
-  | 'rejected'
-  | 'expired';
+export type BargainingRoundStatus = 'open' | 'offer_received' | 'accepted' | 'rejected' | 'expired';
 
 export type BargainingVoteChoice = 'accept' | 'reject';
 
@@ -97,6 +109,7 @@ export interface BargainingRound {
   id: string;
   cooperativeId: string;
   targetQuantityTons: number;
+  floorPricePerTon: number;
   status: BargainingRoundStatus;
   offer: BuyerOffer | null;
   votes: BargainingVote[];
@@ -114,6 +127,7 @@ export interface Cooperative {
   status: CooperativeStatus;
   founderId: string;
   members: CooperativeMember[];
+  payouts: CooperativePayout[];
   pooledProjects: PooledProject[];
   bargainingRounds: BargainingRound[];
   minMembersToBargain: number;
@@ -161,6 +175,19 @@ export interface AddMemberInput {
   walletAddress?: string;
 }
 
+export interface CooperativeMemberShareInput {
+  userId: string;
+  walletAddress?: string;
+  shareWeightPercent: number;
+}
+
+export interface RecordCooperativePayoutInput {
+  requesterId: string;
+  amount: number;
+  assetCode: string;
+  transactionHash: string;
+}
+
 export interface AddPooledProjectInput {
   projectId: string;
   contributorId: string;
@@ -169,6 +196,7 @@ export interface AddPooledProjectInput {
 
 export interface CreateBargainingRoundInput {
   targetQuantityTons?: number;
+  floorPricePerTon?: number;
   deadlineHours?: number;
 }
 

@@ -43,6 +43,43 @@ export interface AdminActivityLogEntry {
   details: string;
 }
 
+/**
+ * Forest cover and counterfactual loss baseline for a buffer zone, used to
+ * estimate deforestation prevention impact (issue #1700). See
+ * `lib/deforestation/preventionImpact.ts` for the methodology.
+ */
+export interface BufferForestBaseline {
+  /** Share of the buffer under tree cover at designation, 0–100 (Hansen et al. 2013). */
+  forestCoverPercent: number;
+  /** Compound annual forest loss rate in matched unprotected land nearby, % per year. */
+  baselineAnnualLossPercent: number;
+  /** Share of baseline loss prevented by protection, 0–100 (Andam et al. 2008). */
+  protectionEffectivenessPercent: number;
+  /** ISO-8601 date protection of the buffer began. */
+  protectedSince: string;
+  /** Where the baseline figures come from, e.g. dataset and assessment year. */
+  dataSource: string;
+}
+
+/**
+ * A designated forest protection buffer zone around a reforestation project.
+ * Implements issue #1714.
+ */
+export interface ProjectBufferZone {
+  /** GeoJSON polygon coordinates [lng, lat] defining the buffer boundary. */
+  polygonCoordinates: Array<[number, number]>;
+  /** Area of the protection zone in hectares. */
+  areaHectares: number;
+  /** Whether deforestation has been detected inside the buffer zone. */
+  deforestationAlert: boolean;
+  /** ISO-8601 timestamp of the last satellite check for deforestation. */
+  lastCheckedAt?: string;
+  /** Human-readable description of the protection designation. */
+  designationLabel?: string;
+  /** Forest cover / loss baseline for deforestation prevention impact (issue #1700). */
+  forestBaseline?: BufferForestBaseline;
+}
+
 export interface AdminProjectDetail {
   id: string;
   slug: string;
@@ -75,6 +112,21 @@ export interface AdminProjectDetail {
   mrvDocuments: AdminMrvDocument[];
   creditIssuanceHistory: AdminCreditIssuanceRecord[];
   activityLog: AdminActivityLogEntry[];
+  /**
+   * Optional forest protection buffer zone designation (issue #1714).
+   * Only present for reforestation / nature-based projects.
+   */
+  bufferZone?: ProjectBufferZone;
+  /**
+   * Primary tree species planted at this project site.
+   * Used by the forest regeneration simulation (issue #1710).
+   */
+  primarySpecies?: string;
+  /**
+   * Climate zone of the project location.
+   * Used by the forest regeneration simulation (issue #1710).
+   */
+  climateZone?: 'Tropical' | 'Subtropical' | 'Temperate' | 'Boreal' | 'Arid';
 }
 
 export interface AdminProjectFormValues {

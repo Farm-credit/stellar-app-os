@@ -246,7 +246,11 @@ function readLimit(raw: string | number | null | undefined, errors: string[]): n
   return parsed;
 }
 
-function readDate(raw: string | null | undefined, field: string, errors: string[]): string | undefined {
+function readDate(
+  raw: string | null | undefined,
+  field: string,
+  errors: string[]
+): string | undefined {
   if (raw === null || raw === undefined || raw === '') return undefined;
   if (!DATE_RE.test(raw) || Number.isNaN(Date.parse(`${raw}T00:00:00Z`))) {
     errors.push(`${field} must be an ISO date (YYYY-MM-DD)`);
@@ -262,11 +266,9 @@ function pickFilters(
   const limit = readLimit(get('limit'), errors);
   return {
     types: readList(get('types') ?? get('type'), 'types', CARBON_PROJECT_TYPES, errors) as
-      | CarbonProjectType[]
-      | undefined,
+      CarbonProjectType[] | undefined,
     regions: readList(get('regions') ?? get('region'), 'regions', CARBON_REGIONS, errors) as
-      | CarbonRegion[]
-      | undefined,
+      CarbonRegion[] | undefined,
     standards: readList(
       get('standards') ?? get('standard'),
       'standards',
@@ -352,11 +354,9 @@ export function parseCarbonPriceRequest(body: unknown): ParseResult<CarbonPriceF
   const limit = readLimit(record.limit as number | string | undefined, errors);
   const filters: CarbonPriceFilters = {
     types: bodyList(record.types ?? record.type, 'types', CARBON_PROJECT_TYPES, errors) as
-      | CarbonProjectType[]
-      | undefined,
+      CarbonProjectType[] | undefined,
     regions: bodyList(record.regions ?? record.region, 'regions', CARBON_REGIONS, errors) as
-      | CarbonRegion[]
-      | undefined,
+      CarbonRegion[] | undefined,
     standards: bodyList(
       record.standards ?? record.standard,
       'standards',
@@ -378,9 +378,7 @@ export function parseCarbonPriceRequest(body: unknown): ParseResult<CarbonPriceF
  * to a single asset's price history, so accepting them here would silently do
  * nothing.
  */
-export function parseCarbonPriceHistoryQuery(
-  params: URLSearchParams
-): ParseResult<HistoryRequest> {
+export function parseCarbonPriceHistoryQuery(params: URLSearchParams): ParseResult<HistoryRequest> {
   const errors: string[] = [];
   const assetCode = (params.get('assetCode') ?? params.get('asset') ?? '').trim();
   if (!assetCode) errors.push('assetCode is required');
@@ -446,7 +444,9 @@ export function buildDailySeries(
 ): CarbonPricePoint[] {
   const safeDays = Math.max(1, Math.floor(days));
   const random = pseudoRandom(hashSeed(record.assetCode));
-  const end = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
+  const end = new Date(
+    Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate())
+  );
 
   const prices: number[] = new Array(safeDays);
   const volumes: number[] = new Array(safeDays);
@@ -600,13 +600,21 @@ export interface CatalogSourceOptions {
 export function createCatalogPriceSource(
   catalog: readonly CarbonPriceSeriesRecord[] = CARBON_PRICE_CATALOG,
   options: CatalogSourceOptions = {}
-): CarbonPriceSource {
+): CarbonPriceSource & {
+  updatePrice(input: { assetCode: string; projectId?: string; pricePerTon: number; now?: Date }): {
+    record: CarbonPriceSeriesRecord;
+    previousPricePerTon: number;
+    pricePerTon: number;
+    changed: boolean;
+  } | null;
+} {
   const now = options.now ?? (() => new Date());
   const historyDays = options.historyDays ?? MAX_HISTORY_DAYS;
   const seriesCache = new Map<string, CarbonPricePoint[]>();
+  const mutableCatalog = catalog.map((entry) => ({ ...entry }));
 
   function seriesFor(assetCode: string): CarbonPricePoint[] | null {
-    const record = catalog.find((entry) => entry.assetCode === assetCode);
+    const record = mutableCatalog.find((entry) => entry.assetCode === assetCode);
     if (!record) return null;
     const cached = seriesCache.get(assetCode);
     if (cached) return cached;
@@ -617,19 +625,50 @@ export function createCatalogPriceSource(
 
   return {
     sourceId: 'catalog',
-    async listQuotes() {
-      return catalog.map((entry) => ({ ...entry }));
+    listQuotes() {
+      return Promise.resolve(mutableCatalog.map((entry) => ({ ...entry })));
     },
-    async getDailySeries(assetCode: string, days: number) {
+    getDailySeries(assetCode: string, days: number) {
       const series = seriesFor(assetCode);
-      if (!series) return null;
+      if (!series) return Promise.resolve(null);
       const window = Math.min(Math.max(1, Math.floor(days)), series.length);
-      return series.slice(series.length - window);
+      return Promise.resolve(series.slice(series.length - window));
+    },
+    updatePrice({ assetCode, projectId, pricePerTon, now: overrideNow }) {
+      const record = mutableCatalog.find(
+        (entry) => entry.assetCode === assetCode && (!projectId || entry.projectId === projectId)
+      );
+      if (!record) return null;
+
+      const previousPricePerTon = round2(record.basePricePerTon);
+      const nextPricePerTon = round2(pricePerTon);
+      const changed = nextPricePerTon !== previousPricePerTon;
+      if (changed) {
+        record.basePricePerTon = nextPricePerTon;
+        record.updatedAt = (overrideNow ?? now()).toISOString();
+        seriesCache.delete(record.assetCode);
+      }
+      return {
+        record: { ...record },
+        previousPricePerTon,
+        pricePerTon: nextPricePerTon,
+        changed,
+      };
     },
   };
 }
 
-export const defaultCarbonPriceSource: CarbonPriceSource = createCatalogPriceSource();
+export const defaultCatalogPriceSource = createCatalogPriceSource();
+export const defaultCarbonPriceSource: CarbonPriceSource = defaultCatalogPriceSource;
+
+export function updateCarbonPrice(input: {
+  assetCode: string;
+  projectId?: string;
+  pricePerTon: number;
+  now?: Date;
+}) {
+  return defaultCatalogPriceSource.updatePrice(input);
+}
 
 // ── Aggregation ───────────────────────────────────────────────────────────────
 
@@ -637,7 +676,10 @@ function matchesFilters(record: CarbonPriceSeriesRecord, filters: CarbonPriceFil
   if (filters.types && !filters.types.includes(record.projectType)) return false;
   if (filters.regions && !filters.regions.includes(record.region)) return false;
   if (filters.standards && !filters.standards.includes(record.standard)) return false;
-  if (filters.projectIds && !filters.projectIds.some((id) => normalizeToken(id) === normalizeToken(record.projectId)))
+  if (
+    filters.projectIds &&
+    !filters.projectIds.some((id) => normalizeToken(id) === normalizeToken(record.projectId))
+  )
     return false;
   if (
     filters.assetCodes &&
@@ -692,7 +734,10 @@ export async function aggregateCarbonPrices(
     records = await source.listQuotes();
   } catch (error) {
     throw new CarbonPriceError('Failed to load carbon price data', [
-      { sourceId: source.sourceId, message: error instanceof Error ? error.message : String(error) },
+      {
+        sourceId: source.sourceId,
+        message: error instanceof Error ? error.message : String(error),
+      },
     ]);
   }
 
@@ -705,7 +750,10 @@ export async function aggregateCarbonPrices(
       series = await source.getDailySeries(record.assetCode, 2);
     } catch (error) {
       throw new CarbonPriceError('Failed to load carbon price history', [
-        { sourceId: source.sourceId, message: error instanceof Error ? error.message : String(error) },
+        {
+          sourceId: source.sourceId,
+          message: error instanceof Error ? error.message : String(error),
+        },
       ]);
     }
 
@@ -725,8 +773,7 @@ export async function aggregateCarbonPrices(
       pricePerTon,
       previousClose,
       change24hAmount,
-      change24hPercent:
-        previousClose === 0 ? 0 : round2((change24hAmount / previousClose) * 100),
+      change24hPercent: previousClose === 0 ? 0 : round2((change24hAmount / previousClose) * 100),
       volume24h: last?.volume ?? record.volume24h,
       updatedAt: record.updatedAt,
     });
@@ -777,16 +824,17 @@ export async function getCarbonPriceHistory(
   }
 
   const spanDays =
-    Math.floor(
-      (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000
-    ) + 1;
+    Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 
   let series: CarbonPricePoint[] | null;
   try {
     series = await source.getDailySeries(request.assetCode, Math.min(spanDays, MAX_HISTORY_DAYS));
   } catch (error) {
     throw new CarbonPriceError('Failed to load carbon price history', [
-      { sourceId: source.sourceId, message: error instanceof Error ? error.message : String(error) },
+      {
+        sourceId: source.sourceId,
+        message: error instanceof Error ? error.message : String(error),
+      },
     ]);
   }
 

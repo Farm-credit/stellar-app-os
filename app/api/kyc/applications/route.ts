@@ -3,10 +3,9 @@
  * GET  /api/kyc/applications  — list applications (reviewer worklist)
  *
  * POST validates, screens for certification eligibility, and stores the
- * verdict. A submission that fails a blocking gate is stored as `rejected`
- * with the reason recorded, so the farmer gets a definite answer rather than a
- * quiet queue entry; only cases that could still be approved land in the
- * review queue.
+ * verdict. Applications that pass hard eligibility gates and only await
+ * verifier sign-off enter the review queue as `submitted`; submissions that
+ * fail a hard blocking gate are stored as `rejected` with the reason recorded.
  *
  * GET defaults to the open queue (`submitted`, `under_review`). Pass `status`
  * to look at settled cases.
@@ -42,10 +41,7 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json(
-      { error: 'Request body must be valid JSON.' },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 });
   }
 
   try {

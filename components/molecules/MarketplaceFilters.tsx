@@ -12,19 +12,61 @@ export function MarketplaceFilters({
   projectTypes,
   locations,
   fundingStatuses,
+  regions = [],
+  treeSpecies = [],
+  methodologies = [],
+  vintages = [],
   selectedType,
   selectedLocation,
   selectedFundingStatus,
+  selectedListingKind,
+  selectedRegions = [],
+  selectedSpecies = [],
+  selectedMethodologies = [],
+  selectedVintages = [],
+  minPrice,
+  maxPrice,
   sortBy,
   searchQuery,
   activeFilterCount,
   onTypeChange,
   onLocationChange,
   onFundingStatusChange,
+  onListingKindChange,
+  onRegionsChange,
+  onSpeciesChange,
+  onMethodologiesChange,
+  onVintagesChange,
+  onPriceRangeChange,
   onSortChange,
   onSearchChange,
   onClearAllFilters,
 }: MarketplaceFiltersProps) {
+  const toggleValue = useCallback(
+    (list: string[], value: string, onChange?: (next: string[]) => void) => {
+      if (!onChange) return;
+      onChange(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
+    },
+    []
+  );
+
+  const handleMinPriceChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value;
+      const parsed = raw === '' ? null : Number(raw);
+      onPriceRangeChange?.(parsed !== null && Number.isFinite(parsed) ? parsed : null, maxPrice ?? null);
+    },
+    [onPriceRangeChange, maxPrice]
+  );
+
+  const handleMaxPriceChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value;
+      const parsed = raw === '' ? null : Number(raw);
+      onPriceRangeChange?.(minPrice ?? null, parsed !== null && Number.isFinite(parsed) ? parsed : null);
+    },
+    [onPriceRangeChange, minPrice]
+  );
   const handleTypeChange = useCallback(
     (e: React.ChangeEvent<HTMLSelectElement>) => {
       const value = e.target.value;
@@ -47,6 +89,14 @@ export function MarketplaceFilters({
       onFundingStatusChange(value === '' ? null : (value as FundingStatus));
     },
     [onFundingStatusChange]
+  );
+
+  const handleListingKindChange = useCallback(
+    (e: React.ChangeEvent<HTMLSelectElement>) => {
+      const value = e.target.value;
+      onListingKindChange(value === '' ? null : (value as typeof selectedListingKind));
+    },
+    [onListingKindChange]
   );
 
   const handleSortChange = useCallback(
@@ -193,6 +243,179 @@ export function MarketplaceFilters({
             as="p"
             className="mb-2 text-xs uppercase tracking-wide text-muted-foreground"
           >
+            Listing type
+          </Text>
+          <Select
+            id="listing-kind-filter"
+            variant="primary"
+            value={selectedListingKind || ''}
+            onChange={handleListingKindChange}
+            aria-label="Filter by listing type"
+          >
+            <option value="">All Listings</option>
+            <option value="fixed-price">Fixed price</option>
+            <option value="auction">Auction</option>
+          </Select>
+        </div>
+
+        {regions.length > 0 && (
+          <fieldset>
+            <legend className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">
+              Region
+            </legend>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by region">
+              {regions.map((region) => {
+                const active = selectedRegions.includes(region);
+                return (
+                  <Button
+                    key={region}
+                    type="button"
+                    onClick={() => toggleValue(selectedRegions, region, onRegionsChange)}
+                    stellar={active ? 'primary' : 'primary-outline'}
+                    size="sm"
+                    className="h-8 text-xs"
+                    aria-pressed={active}
+                    aria-label={`${active ? 'Remove' : 'Add'} ${region} region filter`}
+                  >
+                    {region}
+                  </Button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
+        {treeSpecies.length > 0 && (
+          <fieldset>
+            <legend className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">
+              Tree species
+            </legend>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by tree species">
+              {treeSpecies.map((species) => {
+                const active = selectedSpecies.includes(species);
+                return (
+                  <Button
+                    key={species}
+                    type="button"
+                    onClick={() => toggleValue(selectedSpecies, species, onSpeciesChange)}
+                    stellar={active ? 'primary' : 'primary-outline'}
+                    size="sm"
+                    className="h-8 text-xs"
+                    aria-pressed={active}
+                    aria-label={`${active ? 'Remove' : 'Add'} ${species} species filter`}
+                  >
+                    {species}
+                  </Button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
+        {methodologies.length > 0 && (
+          <fieldset>
+            <legend className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">
+              Carbon methodology
+            </legend>
+            <div
+              className="flex flex-wrap gap-2"
+              role="group"
+              aria-label="Filter by carbon methodology"
+            >
+              {methodologies.map((methodology) => {
+                const active = selectedMethodologies.includes(methodology);
+                return (
+                  <Button
+                    key={methodology}
+                    type="button"
+                    onClick={() =>
+                      toggleValue(selectedMethodologies, methodology, onMethodologiesChange)
+                    }
+                    stellar={active ? 'primary' : 'primary-outline'}
+                    size="sm"
+                    className="h-8 text-xs"
+                    aria-pressed={active}
+                    aria-label={`${active ? 'Remove' : 'Add'} ${methodology} methodology filter`}
+                  >
+                    {methodology}
+                  </Button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
+        {vintages.length > 0 && (
+          <fieldset>
+            <legend className="mb-2 text-xs uppercase tracking-wide text-muted-foreground">
+              Vintage
+            </legend>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Filter by vintage">
+              {vintages.map((vintage) => {
+                const value = String(vintage);
+                const active = selectedVintages.includes(value);
+                return (
+                  <Button
+                    key={value}
+                    type="button"
+                    onClick={() => toggleValue(selectedVintages, value, onVintagesChange)}
+                    stellar={active ? 'primary' : 'primary-outline'}
+                    size="sm"
+                    className="h-8 text-xs"
+                    aria-pressed={active}
+                    aria-label={`${active ? 'Remove' : 'Add'} ${value} vintage filter`}
+                  >
+                    {value}
+                  </Button>
+                );
+              })}
+            </div>
+          </fieldset>
+        )}
+
+        <div>
+          <Text
+            variant="label"
+            as="p"
+            className="mb-2 text-xs uppercase tracking-wide text-muted-foreground"
+          >
+            Price range (USD)
+          </Text>
+          <div className="flex items-center gap-2">
+            <Input
+              id="min-price-filter"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              placeholder="Min"
+              value={minPrice ?? ''}
+              onChange={handleMinPriceChange}
+              variant="primary"
+              aria-label="Minimum price"
+            />
+            <span className="text-muted-foreground" aria-hidden="true">
+              –
+            </span>
+            <Input
+              id="max-price-filter"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              placeholder="Max"
+              value={maxPrice ?? ''}
+              onChange={handleMaxPriceChange}
+              variant="primary"
+              aria-label="Maximum price"
+            />
+          </div>
+        </div>
+
+        <div>
+          <Text
+            variant="label"
+            as="p"
+            className="mb-2 text-xs uppercase tracking-wide text-muted-foreground"
+          >
             Sort by
           </Text>
           <Select
@@ -205,12 +428,24 @@ export function MarketplaceFilters({
             <option value="date-newest">Newest</option>
             <option value="funded">Most Funded</option>
             <option value="ending-soon">Ending Soon</option>
+            <option value="auction-ending-soon">Auctions Ending Soon</option>
+            <option value="auction-highest-bid">Auctions: Highest Bid</option>
             <option value="alphabetical">Alphabetical</option>
           </Select>
         </div>
       </div>
 
-      {(selectedType || selectedLocation || selectedFundingStatus || searchQuery) && (
+      {(selectedType ||
+        selectedLocation ||
+        selectedFundingStatus ||
+        selectedListingKind ||
+        selectedRegions.length > 0 ||
+        selectedSpecies.length > 0 ||
+        selectedMethodologies.length > 0 ||
+        selectedVintages.length > 0 ||
+        minPrice != null ||
+        maxPrice != null ||
+        searchQuery) && (
         <div className="flex flex-col gap-3 rounded-2xl border border-border bg-muted/10 p-4">
           <div className="flex items-center justify-between gap-3">
             <Text variant="small" className="font-semibold">
@@ -260,6 +495,93 @@ export function MarketplaceFilters({
                 aria-label={`Remove ${selectedFundingStatus} funding status filter`}
               >
                 {selectedFundingStatus}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            )}
+            {selectedListingKind && (
+              <Button
+                onClick={() => onListingKindChange(null)}
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label={`Remove ${selectedListingKind} listing type filter`}
+              >
+                {selectedListingKind === 'auction' ? 'Auction' : 'Fixed price'}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            )}
+            {selectedRegions.map((region) => (
+              <Button
+                key={`region-${region}`}
+                onClick={() =>
+                  onRegionsChange?.(selectedRegions.filter((item) => item !== region))
+                }
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label={`Remove ${region} region filter`}
+              >
+                Region: {region}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            ))}
+            {selectedSpecies.map((species) => (
+              <Button
+                key={`species-${species}`}
+                onClick={() =>
+                  onSpeciesChange?.(selectedSpecies.filter((item) => item !== species))
+                }
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label={`Remove ${species} species filter`}
+              >
+                Species: {species}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            ))}
+            {selectedMethodologies.map((methodology) => (
+              <Button
+                key={`methodology-${methodology}`}
+                onClick={() =>
+                  onMethodologiesChange?.(
+                    selectedMethodologies.filter((item) => item !== methodology)
+                  )
+                }
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label={`Remove ${methodology} methodology filter`}
+              >
+                Methodology: {methodology}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            ))}
+            {selectedVintages.map((vintage) => (
+              <Button
+                key={`vintage-${vintage}`}
+                onClick={() =>
+                  onVintagesChange?.(selectedVintages.filter((item) => item !== vintage))
+                }
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label={`Remove ${vintage} vintage filter`}
+              >
+                Vintage: {vintage}
+                <X className="ml-1 h-3 w-3" />
+              </Button>
+            ))}
+            {(minPrice != null || maxPrice != null) && (
+              <Button
+                onClick={() => onPriceRangeChange?.(null, null)}
+                stellar="primary-outline"
+                size="sm"
+                className="h-8 text-xs"
+                aria-label="Remove price range filter"
+              >
+                Price: {minPrice != null ? `$${minPrice}` : 'Any'} –{' '}
+                {maxPrice != null ? `$${maxPrice}` : 'Any'}
                 <X className="ml-1 h-3 w-3" />
               </Button>
             )}

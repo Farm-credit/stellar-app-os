@@ -16,7 +16,12 @@ export default function CooperativesPage() {
     search: search.trim() || undefined,
   });
 
-  const [form, setForm] = useState({ name: '', region: '', founderId: '' });
+  const [form, setForm] = useState({
+    name: '',
+    region: '',
+    founderId: '',
+    walletAddress: '',
+  });
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -29,8 +34,9 @@ export default function CooperativesPage() {
         name: form.name,
         region: form.region.trim() || undefined,
         founderId: form.founderId,
+        walletAddress: form.walletAddress.trim() || undefined,
       });
-      setForm({ name: '', region: '', founderId: '' });
+      setForm({ name: '', region: '', founderId: '', walletAddress: '' });
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to create cooperative');
@@ -51,14 +57,16 @@ export default function CooperativesPage() {
 
       <section className="mb-10 rounded-lg border border-gray-200 p-6">
         <h2 className="text-xl font-semibold text-gray-900">Form a cooperative</h2>
-        <form className="mt-4 grid gap-4 sm:grid-cols-3" onSubmit={handleCreate}>
+        <form className="mt-4 grid gap-4 sm:grid-cols-2" onSubmit={handleCreate}>
           <label className="flex flex-col gap-1 text-sm text-gray-700">
             Name
             <input
               required
               minLength={3}
               value={form.name}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setForm({ ...form, name: event.target.value })}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setForm({ ...form, name: event.target.value })
+              }
               className="rounded border border-gray-300 px-3 py-2"
               placeholder="Nairobi Grain Alliance"
             />
@@ -67,7 +75,9 @@ export default function CooperativesPage() {
             Region
             <input
               value={form.region}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setForm({ ...form, region: event.target.value })}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setForm({ ...form, region: event.target.value })
+              }
               className="rounded border border-gray-300 px-3 py-2"
               placeholder="Kenya"
             />
@@ -77,12 +87,25 @@ export default function CooperativesPage() {
             <input
               required
               value={form.founderId}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => setForm({ ...form, founderId: event.target.value })}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setForm({ ...form, founderId: event.target.value })
+              }
               className="rounded border border-gray-300 px-3 py-2"
               placeholder="farmer-123"
             />
           </label>
-          <div className="sm:col-span-3">
+          <label className="flex flex-col gap-1 text-sm text-gray-700">
+            Your Stellar wallet
+            <input
+              value={form.walletAddress}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setForm({ ...form, walletAddress: event.target.value })
+              }
+              className="rounded border border-gray-300 px-3 py-2"
+              placeholder="G..."
+            />
+          </label>
+          <div className="sm:col-span-2">
             {formError && <p className="mb-2 text-sm text-red-600">{formError}</p>}
             <button
               type="submit"

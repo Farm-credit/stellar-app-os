@@ -28,8 +28,8 @@ import {
   type PortfolioSource,
   type SourcePosition,
 } from '@/lib/api/offset-aggregation';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
-import type { CarbonProject, ProjectType } from '@/lib/types/carbon';
+import { buyerLedgerSource, parseCoBenefits } from '@/lib/api/buyer-offset-ledger';
+import { getPool } from '@/lib/db/client';
 
 // ── Request shape & validation ────────────────────────────────────────────────
 
@@ -41,6 +41,18 @@ const STELLAR_PUBLIC_KEY_REGEX = /^G[A-Z2-7]{55}$/;
 
 export const ANALYTICS_INTERVALS = ['month', 'quarter'] as const;
 export type AnalyticsInterval = (typeof ANALYTICS_INTERVALS)[number];
+
+/**
+ * Which position feeds to aggregate.
+ *
+ * `synthetic` (default) keeps the deterministic catalogue-backed feeds that
+ * shipped with this endpoint, so existing callers keep working with no
+ * database. `ledger` reads the buyer's real purchase lots and retirement
+ * receipts from PostgreSQL (`lib/api/buyer-offset-ledger.ts`). `all` combines
+ * both, which will double-count tonnes for a buyer who has both.
+ */
+export const ANALYTICS_DATA_SOURCES = ['synthetic', 'ledger', 'all'] as const;
+export type AnalyticsDataSource = (typeof ANALYTICS_DATA_SOURCES)[number];
 
 const isoDateSchema = z
   .string()
@@ -64,8 +76,12 @@ export const buyerAnalyticsRequestSchema = z.object({
   from: isoDateSchema.optional(),
   /** Inclusive upper bound on a position's recordedAt timestamp. */
   to: isoDateSchema.optional(),
+  /** Optional region / location substring filter. */
+  region: z.string().min(1).max(128).optional(),
   /** Trend bucket size; defaults to `month`. */
   interval: z.enum(ANALYTICS_INTERVALS).optional(),
+  /** Which feeds to aggregate; defaults to `synthetic`. */
+  dataSource: z.enum(ANALYTICS_DATA_SOURCES).optional(),
 });
 
 export type BuyerAnalyticsRequest = z.infer<typeof buyerAnalyticsRequestSchema>;
@@ -135,8 +151,14 @@ export function parseBuyerAnalyticsQuery(searchParams: URLSearchParams): BuyerAn
   const to = searchParams.get('to');
   if (to !== null && to !== '') raw.to = to;
 
+  const region = searchParams.get('region');
+  if (region !== null && region !== '') raw.region = region;
+
   const interval = searchParams.get('interval');
   if (interval !== null && interval !== '') raw.interval = interval;
+
+  const dataSource = searchParams.get('dataSource');
+  if (dataSource !== null && dataSource !== '') raw.dataSource = dataSource;
 
   return parseBuyerAnalyticsRequest(raw);
 }
@@ -155,16 +177,29 @@ export interface BuyerOffsetTotals {
   sequestrationTonnes: number;
   activeTonnes: number;
   retiredTonnes: number;
-  /** Total amount spent, in USD, across priced positions. */
+  /** Total amount spent, in USD, across positions priced in USD. */
   totalCostUsd: number;
-  /** Tonnes that carried a price (denominator for cost per tonne). */
+  /** Tonnes that carried a USD price (denominator for cost per tonne). */
   pricedTonnes: number;
-  /** Effective (weighted-average) cost per tonne across priced positions. */
+  /** Effective (weighted-average) cost per tonne across USD-priced positions. */
   costPerTonUsd: number;
-  /** Lowest and highest unit price observed across priced positions. */
+  /** Lowest and highest unit price observed across USD-priced positions. */
   minCostPerTonUsd: number;
   maxCostPerTonUsd: number;
+  /**
+   * Spend split by currency. The real ledger prices purchases in USDC by
+   * default, so non-USD spend is reported here rather than being folded into
+   * the `*Usd` fields above.
+   */
+  costByCurrency: CurrencySpend[];
   retirementCount: number;
+}
+
+export interface CurrencySpend {
+  currency: string;
+  tonnes: number;
+  cost: number;
+  costPerTon: number;
 }
 
 export interface CoBenefitSummary {
@@ -196,7 +231,11 @@ export interface SupplyChainProject {
   projectName: string;
   platform: OffsetPlatform;
   assetType: OffsetAssetType;
-  projectType: ProjectType | null;
+  /**
+   * Free-form project type: catalogue types are the `ProjectType` union, but a
+   * real ledger can carry any string retired against the position.
+   */
+  projectType: string | null;
   location: string | null;
   vintages: number[];
   coBenefits: string[];
@@ -205,6 +244,8 @@ export interface SupplyChainProject {
   retiredTonnes: number;
   costUsd: number;
   costPerTonUsd: number;
+  /** Spend split by currency; only ever more than one entry for real ledgers. */
+  costByCurrency: CurrencySpend[];
   /** First and most recent purchase timestamps. */
   firstPurchasedAt: string;
   lastPurchasedAt: string;
@@ -223,6 +264,8 @@ export interface BuyerTrendPoint {
   tonnes: number;
   costUsd: number;
   costPerTonUsd: number;
+  /** Spend split by currency for this period. */
+  costByCurrency: CurrencySpend[];
 }
 
 export interface BuyerTrendAnalysis {
@@ -244,7 +287,9 @@ export interface BuyerAnalyticsSummary {
     status: OffsetStatusFilter;
     from: string | null;
     to: string | null;
+    region?: string | null;
     interval: AnalyticsInterval;
+    dataSource: AnalyticsDataSource;
   };
   totals: BuyerOffsetTotals;
   coBenefits: CoBenefitSummary[];
@@ -300,6 +345,51 @@ function positionCostUsd(position: SourcePosition): number {
   return 0;
 }
 
+/** Spend currency of a position; positions without one are treated as USD. */
+function positionCurrency(position: SourcePosition): string {
+  return (position.currency ?? 'USD').toUpperCase();
+}
+
+function isUsdPriced(position: SourcePosition): boolean {
+  return isPriced(position) && positionCurrency(position) === 'USD';
+}
+
+/**
+ * Tonnes of a position already retired. Sources that predate partial
+ * retirement only set `status`, so a `retired` position without an explicit
+ * `retiredTonnes` counts as fully retired.
+ */
+function retiredTonnesOf(position: SourcePosition): number {
+  if (typeof position.retiredTonnes === 'number') {
+    return Math.min(Math.max(position.retiredTonnes, 0), position.quantityTonnes);
+  }
+  return position.status === 'retired' ? position.quantityTonnes : 0;
+}
+
+/** Accumulates cost per currency so non-USD spend is never labelled USD. */
+class CurrencySpendAccumulator {
+  private readonly buckets = new Map<string, { tonnes: number; cost: number }>();
+
+  add(position: SourcePosition, cost: number): void {
+    const currency = positionCurrency(position);
+    const bucket = this.buckets.get(currency) ?? { tonnes: 0, cost: 0 };
+    bucket.tonnes += position.quantityTonnes;
+    bucket.cost += cost;
+    this.buckets.set(currency, bucket);
+  }
+
+  toSortedArray(): CurrencySpend[] {
+    return [...this.buckets.entries()]
+      .map(([currency, bucket]) => ({
+        currency,
+        tonnes: roundTonnes(bucket.tonnes),
+        cost: roundUsd(bucket.cost),
+        costPerTon: bucket.tonnes > 0 ? roundUsd(bucket.cost / bucket.tonnes) : 0,
+      }))
+      .sort((a, b) => b.cost - a.cost || a.currency.localeCompare(b.currency));
+  }
+}
+
 function isPriced(position: SourcePosition): boolean {
   return typeof position.valueUsd === 'number' || typeof position.pricePerTon === 'number';
 }
@@ -326,7 +416,68 @@ function isValidPosition(position: SourcePosition): boolean {
   );
 }
 
-function matchesFilters(position: SourcePosition, request: BuyerAnalyticsRequest): boolean {
+export interface AnalyticsProjectMetadata {
+  type: string | null;
+  location: string | null;
+  coBenefits: string[];
+}
+
+interface AnalyticsProjectMetadataRow {
+  project_id: string;
+  project_type: string | null;
+  project_location: string | null;
+  co_benefits: unknown;
+}
+
+/**
+ * Queries PostgreSQL (`retirement_receipts`, `corporate_offset_purchases`, and
+ * `indexed_transactions`) via parameterized SQL to resolve project metadata
+ * (type, location, co-benefits) for projects in scope.
+ */
+export async function loadAnalyticsProjectMetadata(
+  projectIds: string[],
+  filters: { from?: string; to?: string; region?: string } = {}
+): Promise<Map<string, AnalyticsProjectMetadata>> {
+  const uniqueIds = [...new Set(projectIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  const pool = getPool();
+  const normalizedRegion = filters.region?.trim() || null;
+  const result = await pool.query<AnalyticsProjectMetadataRow>(
+    `SELECT DISTINCT ON (r.project_id)
+            r.project_id,
+            r.project_type,
+            r.project_location,
+            r.co_benefits
+     FROM retirement_receipts r
+     LEFT JOIN corporate_offset_purchases p
+       ON p.project_id = r.project_id
+     LEFT JOIN indexed_transactions tx
+       ON tx.tx_hash = COALESCE(r.tx_hash, p.tx_hash)
+     WHERE r.project_id = ANY($1::text[])
+       AND ($2::timestamptz IS NULL OR COALESCE(tx.created_at, r.created_at) >= $2)
+       AND ($3::timestamptz IS NULL OR COALESCE(tx.created_at, r.created_at) <= $3)
+       AND ($4::text IS NULL OR r.project_location ILIKE '%' || $4 || '%')
+     ORDER BY r.project_id, r.created_at DESC`,
+    [uniqueIds, filters.from ?? null, filters.to ?? null, normalizedRegion]
+  );
+
+  const map = new Map<string, AnalyticsProjectMetadata>();
+  for (const row of result.rows) {
+    map.set(row.project_id, {
+      type: row.project_type ?? null,
+      location: row.project_location ?? null,
+      coBenefits: parseCoBenefits(row.co_benefits),
+    });
+  }
+  return map;
+}
+
+function matchesFilters(
+  position: SourcePosition,
+  request: BuyerAnalyticsRequest,
+  projectMetadata: Map<string, AnalyticsProjectMetadata> = new Map()
+): boolean {
   if (request.platforms?.length && !request.platforms.includes(position.platform)) return false;
   if (request.projectIds?.length && !request.projectIds.includes(position.projectId)) return false;
 
@@ -337,15 +488,12 @@ function matchesFilters(position: SourcePosition, request: BuyerAnalyticsRequest
   if (request.from && recordedAt < Date.parse(request.from)) return false;
   if (request.to && recordedAt > Date.parse(request.to)) return false;
 
+  if (request.region) {
+    const location = position.location ?? projectMetadata.get(position.projectId)?.location ?? '';
+    if (!location.toLowerCase().includes(request.region.trim().toLowerCase())) return false;
+  }
+
   return true;
-}
-
-const PROJECT_BY_ID = new Map<string, CarbonProject>(
-  mockCarbonProjects.map((project) => [project.id, project])
-);
-
-function projectFor(projectId: string): CarbonProject | undefined {
-  return PROJECT_BY_ID.get(projectId);
 }
 
 // ── Source loading ────────────────────────────────────────────────────────────
@@ -431,6 +579,7 @@ function buildTotals(positions: SourcePosition[]): BuyerOffsetTotals {
   let pricedTonnes = 0;
   let retirementCount = 0;
   const projectIds = new Set<string>();
+  const currencySpend = new CurrencySpendAccumulator();
   let minCostPerTonUsd = Number.POSITIVE_INFINITY;
   let maxCostPerTonUsd = 0;
 
@@ -442,22 +591,27 @@ function buildTotals(positions: SourcePosition[]): BuyerOffsetTotals {
       creditTonnes += position.quantityTonnes;
     }
 
-    if (position.status === 'retired') {
-      retiredTonnes += position.quantityTonnes;
-      retirementCount += 1;
-    } else {
-      activeTonnes += position.quantityTonnes;
-    }
+    // A lot can be partly retired, so split by real retired tonnage rather than
+    // by status; the remainder stays active.
+    const retiredForPosition = retiredTonnesOf(position);
+    retiredTonnes += retiredForPosition;
+    activeTonnes += position.quantityTonnes - retiredForPosition;
+    if (retiredForPosition > 0) retirementCount += 1;
 
     projectIds.add(position.projectId);
 
     if (isPriced(position)) {
-      totalCostUsd += positionCostUsd(position);
-      pricedTonnes += position.quantityTonnes;
-      const price = unitPrice(position);
-      if (price > 0) {
-        minCostPerTonUsd = Math.min(minCostPerTonUsd, price);
-        maxCostPerTonUsd = Math.max(maxCostPerTonUsd, price);
+      const cost = positionCostUsd(position);
+      currencySpend.add(position, cost);
+
+      if (isUsdPriced(position)) {
+        totalCostUsd += cost;
+        pricedTonnes += position.quantityTonnes;
+        const price = unitPrice(position);
+        if (price > 0) {
+          minCostPerTonUsd = Math.min(minCostPerTonUsd, price);
+          maxCostPerTonUsd = Math.max(maxCostPerTonUsd, price);
+        }
       }
     }
   }
@@ -475,18 +629,33 @@ function buildTotals(positions: SourcePosition[]): BuyerOffsetTotals {
     costPerTonUsd: pricedTonnes > 0 ? roundUsd(totalCostUsd / pricedTonnes) : 0,
     minCostPerTonUsd: Number.isFinite(minCostPerTonUsd) ? roundUsd(minCostPerTonUsd) : 0,
     maxCostPerTonUsd: roundUsd(maxCostPerTonUsd),
+    costByCurrency: currencySpend.toSortedArray(),
     retirementCount,
   };
 }
 
-function buildCoBenefits(positions: SourcePosition[], totalTonnes: number): CoBenefitSummary[] {
+/**
+ * Co-benefits recorded against the position itself win, because a real
+ * retirement receipt snapshots the co-benefits that were actually claimed.
+ * PostgreSQL project metadata is the fallback for positions that carry none.
+ */
+function coBenefitsOf(
+  position: SourcePosition,
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): string[] {
+  if (position.coBenefits && position.coBenefits.length > 0) return position.coBenefits;
+  return projectMetadata.get(position.projectId)?.coBenefits ?? [];
+}
+
+function buildCoBenefits(
+  positions: SourcePosition[],
+  totalTonnes: number,
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): CoBenefitSummary[] {
   const buckets = new Map<string, { projectIds: Set<string>; tonnes: number }>();
 
   for (const position of positions) {
-    const project = projectFor(position.projectId);
-    if (!project) continue;
-
-    for (const benefit of project.coBenefits) {
+    for (const benefit of coBenefitsOf(position, projectMetadata)) {
       const bucket = buckets.get(benefit) ?? { projectIds: new Set<string>(), tonnes: 0 };
       bucket.projectIds.add(position.projectId);
       bucket.tonnes += position.quantityTonnes;
@@ -509,19 +678,26 @@ interface ProjectBucket {
   projectName: string;
   platform: OffsetPlatform;
   assetType: OffsetAssetType;
+  projectType: string | null;
+  location: string | null;
+  coBenefits: string[];
   vintages: Set<number>;
   purchaseCount: number;
   tonnes: number;
   retiredTonnes: number;
   costUsd: number;
   pricedTonnes: number;
+  currencySpend: CurrencySpendAccumulator;
   firstPurchasedAt: string;
   lastPurchasedAt: string;
   latestRetirementAt: string | null;
   recordedAt: string[];
 }
 
-function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
+function buildSupplyChain(
+  positions: SourcePosition[],
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): SupplyChainProject[] {
   const buckets = new Map<string, ProjectBucket>();
 
   for (const position of positions) {
@@ -531,12 +707,16 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
       projectName: position.projectName,
       platform: position.platform,
       assetType: position.assetType,
+      projectType: position.projectType ?? null,
+      location: position.location ?? null,
+      coBenefits: [],
       vintages: new Set<number>(),
       purchaseCount: 0,
       tonnes: 0,
       retiredTonnes: 0,
       costUsd: 0,
       pricedTonnes: 0,
+      currencySpend: new CurrencySpendAccumulator(),
       firstPurchasedAt: position.recordedAt,
       lastPurchasedAt: position.recordedAt,
       latestRetirementAt: null,
@@ -546,11 +726,21 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
     bucket.purchaseCount += 1;
     bucket.tonnes += position.quantityTonnes;
     if (typeof position.vintage === 'number') bucket.vintages.add(position.vintage);
-    if (position.status === 'retired') bucket.retiredTonnes += position.quantityTonnes;
+    bucket.retiredTonnes += retiredTonnesOf(position);
+
+    if (position.projectType && !bucket.projectType) bucket.projectType = position.projectType;
+    if (position.location && !bucket.location) bucket.location = position.location;
+    for (const benefit of coBenefitsOf(position, projectMetadata)) {
+      if (!bucket.coBenefits.includes(benefit)) bucket.coBenefits.push(benefit);
+    }
 
     if (isPriced(position)) {
-      bucket.costUsd += positionCostUsd(position);
-      bucket.pricedTonnes += position.quantityTonnes;
+      const cost = positionCostUsd(position);
+      bucket.currencySpend.add(position, cost);
+      if (isUsdPriced(position)) {
+        bucket.costUsd += cost;
+        bucket.pricedTonnes += position.quantityTonnes;
+      }
     }
 
     bucket.recordedAt.push(position.recordedAt);
@@ -574,19 +764,23 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
 
   return [...buckets.values()]
     .map((bucket) => {
-      const project = projectFor(bucket.projectId);
+      const project = projectMetadata.get(bucket.projectId);
+      const projectType = bucket.projectType ?? project?.type ?? null;
+      const location = bucket.location ?? project?.location ?? null;
+      const coBenefits = [...bucket.coBenefits];
       const vintages = [...bucket.vintages].sort((a, b) => a - b);
       const issuanceAt =
         vintages.length > 0 ? new Date(Date.UTC(vintages[0], 0, 1)).toISOString() : undefined;
 
       const allRetired = bucket.retiredTonnes > 0 && bucket.retiredTonnes >= bucket.tonnes - 1e-9;
+      const hasMetadata = Boolean(projectType || location);
 
       const stages: SupplyChainStage[] = [
         {
           stage: 'origination',
-          status: project ? 'complete' : 'pending',
-          detail: project
-            ? [project.type, project.location].filter(Boolean).join(' · ')
+          status: hasMetadata ? 'complete' : 'pending',
+          detail: hasMetadata
+            ? [projectType, location].filter(Boolean).join(' · ')
             : 'Project metadata unavailable',
         },
         {
@@ -632,15 +826,16 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
         projectName: bucket.projectName,
         platform: bucket.platform,
         assetType: bucket.assetType,
-        projectType: project?.type ?? null,
-        location: project?.location ?? null,
+        projectType,
+        location,
         vintages,
-        coBenefits: project?.coBenefits ?? [],
+        coBenefits,
         purchaseCount: bucket.purchaseCount,
         tonnes: roundTonnes(bucket.tonnes),
         retiredTonnes: roundTonnes(bucket.retiredTonnes),
         costUsd: roundUsd(bucket.costUsd),
         costPerTonUsd: bucket.pricedTonnes > 0 ? roundUsd(bucket.costUsd / bucket.pricedTonnes) : 0,
+        costByCurrency: bucket.currencySpend.toSortedArray(),
         firstPurchasedAt: bucket.firstPurchasedAt,
         lastPurchasedAt: bucket.lastPurchasedAt,
         stages,
@@ -679,7 +874,14 @@ function bucketKey(iso: string, interval: AnalyticsInterval): { period: string; 
 function buildTrends(positions: SourcePosition[], interval: AnalyticsInterval): BuyerTrendAnalysis {
   const buckets = new Map<
     string,
-    { label: string; purchaseCount: number; tonnes: number; costUsd: number; pricedTonnes: number }
+    {
+      label: string;
+      purchaseCount: number;
+      tonnes: number;
+      costUsd: number;
+      pricedTonnes: number;
+      currencySpend: CurrencySpendAccumulator;
+    }
   >();
 
   for (const position of positions) {
@@ -690,13 +892,18 @@ function buildTrends(positions: SourcePosition[], interval: AnalyticsInterval): 
       tonnes: 0,
       costUsd: 0,
       pricedTonnes: 0,
+      currencySpend: new CurrencySpendAccumulator(),
     };
 
     bucket.purchaseCount += 1;
     bucket.tonnes += position.quantityTonnes;
     if (isPriced(position)) {
-      bucket.costUsd += positionCostUsd(position);
-      bucket.pricedTonnes += position.quantityTonnes;
+      const cost = positionCostUsd(position);
+      bucket.currencySpend.add(position, cost);
+      if (isUsdPriced(position)) {
+        bucket.costUsd += cost;
+        bucket.pricedTonnes += position.quantityTonnes;
+      }
     }
 
     buckets.set(period, bucket);
@@ -710,6 +917,7 @@ function buildTrends(positions: SourcePosition[], interval: AnalyticsInterval): 
       tonnes: roundTonnes(bucket.tonnes),
       costUsd: roundUsd(bucket.costUsd),
       costPerTonUsd: bucket.pricedTonnes > 0 ? roundUsd(bucket.costUsd / bucket.pricedTonnes) : 0,
+      costByCurrency: bucket.currencySpend.toSortedArray(),
     }))
     .sort((a, b) => a.period.localeCompare(b.period));
 
@@ -740,6 +948,20 @@ export interface AggregateBuyerAnalyticsOptions {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
+ * Resolves the source adapters for a data source selection.
+ *
+ * `synthetic` keeps the hermetic catalogue feeds, `ledger` reads the buyer's
+ * real purchase/retirement rows from PostgreSQL, and `all` combines them.
+ */
+export function resolveBuyerAnalyticsSources(
+  dataSource: AnalyticsDataSource = 'synthetic'
+): PortfolioSource[] {
+  if (dataSource === 'ledger') return [buyerLedgerSource];
+  if (dataSource === 'all') return [...DEFAULT_PORTFOLIO_SOURCES, buyerLedgerSource];
+  return DEFAULT_PORTFOLIO_SOURCES;
+}
+
+/**
  * Loads the buyer's offset positions, filters them, and returns the full
  * analytics view: totals, cost per tonne, co-benefits, per-project supply
  * chain, and trend analysis.
@@ -748,7 +970,8 @@ export async function aggregateBuyerAnalytics(
   request: BuyerAnalyticsRequest,
   options: AggregateBuyerAnalyticsOptions = {}
 ): Promise<BuyerAnalyticsSummary> {
-  const sources = options.sources ?? DEFAULT_PORTFOLIO_SOURCES;
+  const dataSource = request.dataSource ?? 'synthetic';
+  const sources = options.sources ?? resolveBuyerAnalyticsSources(dataSource);
   const asOf = options.now ?? new Date();
   const interval = request.interval ?? 'month';
 
@@ -758,11 +981,35 @@ export async function aggregateBuyerAnalytics(
     asOf
   );
 
-  const filtered = positions.filter((position) => matchesFilters(position, request));
+  const projectIdsNeedingMetadata = positions
+    .filter(
+      (position) =>
+        !position.projectType || !position.location || !position.coBenefits?.length
+    )
+    .map((position) => position.projectId);
+
+  let projectMetadata = new Map<string, AnalyticsProjectMetadata>();
+  if (projectIdsNeedingMetadata.length > 0) {
+    try {
+      projectMetadata = await loadAnalyticsProjectMetadata(projectIdsNeedingMetadata, {
+        from: request.from,
+        to: request.to,
+        region: request.region,
+      });
+    } catch {
+      // Allow callers without a configured PostgreSQL pool to still aggregate
+      // positions that carry their own metadata.
+      projectMetadata = new Map();
+    }
+  }
+
+  const filtered = positions.filter((position) =>
+    matchesFilters(position, request, projectMetadata)
+  );
 
   const totals = buildTotals(filtered);
-  const coBenefits = buildCoBenefits(filtered, totals.totalTonnes);
-  const supplyChain = buildSupplyChain(filtered);
+  const coBenefits = buildCoBenefits(filtered, totals.totalTonnes, projectMetadata);
+  const supplyChain = buildSupplyChain(filtered, projectMetadata);
   const trends = buildTrends(filtered, interval);
 
   return {
@@ -775,7 +1022,9 @@ export async function aggregateBuyerAnalytics(
       status: request.status ?? 'all',
       from: request.from ?? null,
       to: request.to ?? null,
+      ...(request.region ? { region: request.region } : {}),
       interval,
+      dataSource,
     },
     totals,
     coBenefits,
