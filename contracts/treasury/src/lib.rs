@@ -25,6 +25,7 @@
 //! proposals. They follow the same 4-of-7 flow but emit an additional
 //! `emrg_prp` event so off-chain monitors can raise alerts.
 
+use contract_utils::{record_approval, require_policy_signer, validate_policy};
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, token, Address, Env, Vec};
 
 // — Constants ————————————————————————————————————————————————————————————
@@ -82,6 +83,19 @@ enum DataKey {
 #[contract]
 pub struct Treasury;
 
+impl contract_utils::AdminAuthorization for Treasury {
+    fn policy_signers(env: &Env) -> Vec<Address> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Signers)
+            .unwrap_or_else(|| Vec::new(env))
+    }
+
+    fn policy_threshold(_env: &Env) -> u32 {
+        REQUIRED_APPROVALS
+    }
+}
+
 #[contractimpl]
 impl Treasury {
     // — Admin ———————————————————————————————————————————————————————
@@ -94,16 +108,9 @@ impl Treasury {
         if env.storage().instance().has(&DataKey::Signers) {
             panic!("already initialized");
         }
-        if signers.len() != TOTAL_SIGNERS {
-            panic!("must supply exactly 7 signers");
-        }
-        // Ensure all signers are distinct
-        for i in 0..signers.len() {
-            for j in (i + 1)..signers.len() {
-                if signers.get(i).unwrap() == signers.get(j).unwrap() {
-                    panic!("signers must be distinct");
-                }
-            }
+        validate_policy(&env, &signers, REQUIRED_APPROVALS, TOTAL_SIGNERS);
+        for signer in signers.iter() {
+            signer.require_auth();
         }
         env.storage().instance().set(&DataKey::Signers, &signers);
         env.storage().instance().set(&DataKey::Token, &token);
@@ -178,8 +185,12 @@ impl Treasury {
     /// If `amount >= EMERGENCY_THRESHOLD`, the proposal is flagged as an
     /// emergency and an `emrg_prp` event is published.
     pub fn propose(env: Env, signer: Address, to: Address, amount: i128) -> u32 {
-        signer.require_auth();
-        Self::assert_signer(&env, &signer);
+        let signers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Signers)
+            .expect("not initialized");
+        require_policy_signer(&env, &signers, &signer);
         if amount <= 0 {
             panic!("amount must be positive");
         }
@@ -221,9 +232,11 @@ impl Treasury {
     /// A *different* signer approves an open proposal.
     /// Reaching 4 total distinct approvals immediately executes the transfer.
     pub fn approve(env: Env, signer: Address, proposal_id: u32) {
-        signer.require_auth();
-        Self::assert_signer(&env, &signer);
-
+        let signers: Vec<Address> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Signers)
+            .expect("not initialized");
         let mut proposal: WithdrawProposal = env
             .storage()
             .instance()
@@ -234,16 +247,15 @@ impl Treasury {
             panic!("proposal is not open");
         }
 
-        // Ensure this signer hasn't already approved
-        for i in 0..proposal.approvers.len() {
-            if proposal.approvers.get(i).unwrap() == signer {
-                panic!("signer already approved");
-            }
-        }
+        let reached_threshold = record_approval(
+            &env,
+            &signers,
+            REQUIRED_APPROVALS,
+            &mut proposal.approvers,
+            &signer,
+        );
 
-        proposal.approvers.push_back(signer.clone());
-
-        if proposal.approvers.len() >= REQUIRED_APPROVALS {
+        if reached_threshold {
             let token: Address = env
                 .storage()
                 .instance()
@@ -553,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "must supply exactly 7 signers")]
+    #[should_panic(expected = "Error(Contract, #2)")]
     fn test_wrong_signer_count_rejected() {
         let env = Env::default();
         env.mock_all_auths();
@@ -568,7 +580,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "signers must be distinct")]
+    #[should_panic(expected = "Error(Contract, #4)")]
     fn test_duplicate_signers_rejected() {
         let env = Env::default();
         env.mock_all_auths();
@@ -584,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "signer already approved")]
+    #[should_panic(expected = "Error(Contract, #6)")]
     fn test_proposer_cannot_approve_own_proposal() {
         let Ctx {
             env,
@@ -600,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not a signer")]
+    #[should_panic(expected = "Error(Contract, #5)")]
     fn test_non_signer_cannot_propose() {
         let Ctx {
             env,
@@ -750,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "signer already approved")]
+    #[should_panic(expected = "Error(Contract, #6)")]
     fn test_double_approve_rejected() {
         let Ctx {
             env,

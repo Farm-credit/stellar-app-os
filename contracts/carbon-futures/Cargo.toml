@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 soroban-sdk = { version = "21.7.7", features = ["alloc"] }
 
 [dev-dependencies]
 soroban-sdk = { version = "21.7.7", features = ["testutils", "alloc"] }
+carbon-price-oracle = { path = "../carbon-price-oracle" }
 
 [profile.release]
 opt-level = "z"

@@ -9,12 +9,13 @@
  *  - evaluating the pool against a tiered volume-discount curve
  *  - running bargaining rounds: buyer offers, member voting, quorum resolution
  *
- * Persistence is an in-process Map so the feature works in dev and unit tests
- * without a database. Every public function below is storage agnostic — swap
- * the `store` for the Postgres/Prisma layer in production without changing the
- * routes or the hooks.
+ * Domain functions remain synchronous for unit-test compatibility. API routes
+ * hydrate and persist the aggregate through PostgreSQL at request boundaries;
+ * optimistic revisions prevent stale server instances from silently overwriting
+ * a newer aggregate snapshot.
  */
 
+import { randomUUID } from 'node:crypto';
 import { getPool } from '@/lib/db/client';
 import { StrKey } from '@stellar/stellar-sdk';
 import type { ProjectType, VerificationStatus } from '@/lib/types/carbon';
@@ -95,16 +96,80 @@ const store: { cooperatives: Map<string, Cooperative>; seq: number } = {
   cooperatives: new Map(),
   seq: 0,
 };
+const storeRevisions = new Map<string, number>();
+
+/** Hydrate the process cache from durable cooperative snapshots when configured. */
+export async function loadCooperativeStoreFromDatabase(): Promise<void> {
+  if (!process.env.DATABASE_URL) return;
+  const { rows } = await getPool().query<{
+    cooperative_id: string;
+    payload: Cooperative;
+    revision: number;
+  }>('SELECT cooperative_id, payload, revision FROM cooperative_documents ORDER BY cooperative_id');
+  store.cooperatives.clear();
+  storeRevisions.clear();
+  for (const row of rows) {
+    const cooperative =
+      typeof row.payload === 'string' ? (JSON.parse(row.payload) as Cooperative) : row.payload;
+    store.cooperatives.set(row.cooperative_id, cooperative);
+    storeRevisions.set(row.cooperative_id, Number(row.revision));
+  }
+}
+
+/** Persist a changed aggregate using compare-and-swap to detect stale writers. */
+export async function persistCooperativeToDatabase(cooperativeId: string): Promise<void> {
+  if (!process.env.DATABASE_URL) return;
+  const cooperative = store.cooperatives.get(cooperativeId);
+  if (!cooperative) throw notFound(`Cooperative ${cooperativeId} not found`);
+  const expectedRevision = storeRevisions.get(cooperativeId) ?? 0;
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO cooperatives (id, name, description, region, founder_id, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
+         region = EXCLUDED.region, status = EXCLUDED.status, updated_at = NOW()`,
+      [
+        cooperative.id,
+        cooperative.name,
+        cooperative.description,
+        cooperative.region,
+        cooperative.founderId,
+        cooperative.status,
+        cooperative.createdAt,
+      ]
+    );
+    const { rowCount, rows } = await client.query<{ revision: number }>(
+      `INSERT INTO cooperative_documents (cooperative_id, payload, revision)
+       VALUES ($1, $2::jsonb, 1)
+       ON CONFLICT (cooperative_id) DO UPDATE
+         SET payload = EXCLUDED.payload, revision = cooperative_documents.revision + 1,
+             updated_at = NOW()
+         WHERE cooperative_documents.revision = $3
+       RETURNING revision`,
+      [cooperativeId, JSON.stringify(cooperative), expectedRevision]
+    );
+    if (!rowCount) throw conflict('Cooperative changed in another request; refresh and retry.');
+    await client.query('COMMIT');
+    storeRevisions.set(cooperativeId, Number(rows[0].revision));
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 /** Clears all cooperative state. Used by tests; never call in production code. */
 export function resetCooperativeStore(): void {
   store.cooperatives.clear();
+  storeRevisions.clear();
   store.seq = 0;
 }
 
 function nextId(prefix: string): string {
-  store.seq += 1;
-  return `${prefix}-${store.seq}`;
+  return `${prefix}-${randomUUID()}`;
 }
 
 function nowIso(): string {

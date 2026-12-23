@@ -5,13 +5,16 @@
  * service: formation, membership, pooling and bargaining.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keypair } from '@stellar/stellar-sdk';
 
-const { query } = vi.hoisted(() => ({ query: vi.fn() }));
+const { query, persisted } = vi.hoisted(() => ({
+  query: vi.fn(),
+  persisted: { row: null as null | { cooperative_id: string; payload: any; revision: number } },
+}));
 
 vi.mock('@/lib/db/client', () => ({
-  getPool: () => ({ query }),
+  getPool: () => ({ query, connect: () => ({ query, release: vi.fn() }) }),
 }));
 
 import { resetCooperativeStore } from '@/lib/api/cooperatives';
@@ -97,8 +100,24 @@ async function seedActiveCoop(): Promise<string> {
 
 beforeEach(() => {
   resetCooperativeStore();
+  persisted.row = null;
   query.mockReset();
-  query.mockImplementation((_sql: string, params: unknown[]) => {
+  query.mockImplementation((sql: string, params: unknown[] = []) => {
+    if (sql.includes('SELECT cooperative_id, payload, revision')) {
+      return Promise.resolve({ rows: persisted.row ? [persisted.row] : [] });
+    }
+    if (sql.includes('INSERT INTO cooperative_documents')) {
+      if (persisted.row && persisted.row.revision !== params[2]) {
+        return Promise.resolve({ rowCount: 0, rows: [] });
+      }
+      const revision = (persisted.row?.revision ?? 0) + 1;
+      persisted.row = {
+        cooperative_id: String(params[0]),
+        payload: JSON.parse(String(params[1])),
+        revision,
+      };
+      return Promise.resolve({ rowCount: 1, rows: [{ revision }] });
+    }
     const projectId = String(params?.[0] ?? '');
     const projects: Record<string, Record<string, string>> = {
       'proj-001': {
@@ -125,9 +144,31 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => vi.unstubAllEnvs());
+
 // ── /api/cooperatives ─────────────────────────────────────────────────────────
 
 describe('GET/POST /api/cooperatives', () => {
+  it('hydrates and persists cooperative snapshots with an increasing revision', async () => {
+    vi.stubEnv('DATABASE_URL', 'postgres://test/database');
+    const id = await createCooperativeViaApi();
+    expect(persisted.row).toMatchObject({ cooperative_id: id, revision: 1 });
+    const added = await membersPOST(
+      request(`${BASE}/${id}/members`, 'POST', {
+        userId: 'farmer-2',
+        requesterId: 'farmer-founder',
+      }),
+      ctx(id)
+    );
+    expect(added.status).toBe(201);
+    expect(persisted.row?.revision).toBe(2);
+    expect(persisted.row?.payload.members).toHaveLength(2);
+    resetCooperativeStore();
+    const fetched = await detailGET(request(`${BASE}/${id}`), ctx(id));
+    expect(fetched.status).toBe(200);
+    expect((await readJson(fetched)).cooperative.members).toHaveLength(2);
+  });
+
   it('forms a cooperative and returns it in the list', async () => {
     const id = await createCooperativeViaApi();
 
