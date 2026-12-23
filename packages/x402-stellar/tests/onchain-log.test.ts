@@ -1,27 +1,30 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
-let getTransactionStatuses: Array<{ status: string }> = [];
-let getTransactionCalls = 0;
-let sendTransactionResult: { status: string; hash: string; errorResult?: unknown } = {
-  status: 'PENDING',
-  hash: 'deadbeef',
-};
+const sdkState = vi.hoisted(() => ({
+  getTransactionStatuses: [] as Array<{ status: string }>,
+  getTransactionCalls: 0,
+  sendTransactionResult: {
+    status: 'PENDING',
+    hash: 'deadbeef',
+    errorResult: undefined as unknown,
+  },
+}));
 
-mock.module('@stellar/stellar-sdk', () => {
+vi.mock('@stellar/stellar-sdk', () => {
   class FakeServer {
-    async getAccount() {
-      return { accountId: 'GFAKEACCOUNT', sequenceNumber: () => '1' };
+    getAccount() {
+      return Promise.resolve({ accountId: 'GFAKEACCOUNT', sequenceNumber: () => '1' });
     }
-    async prepareTransaction(tx: { sign?: unknown }) {
-      return tx;
+    prepareTransaction(tx: { sign?: unknown }) {
+      return Promise.resolve(tx);
     }
-    async sendTransaction() {
-      return sendTransactionResult;
+    sendTransaction() {
+      return Promise.resolve(sdkState.sendTransactionResult);
     }
-    async getTransaction() {
-      getTransactionCalls += 1;
-      const next = getTransactionStatuses.shift();
-      return next ?? { status: 'NOT_FOUND' };
+    getTransaction() {
+      sdkState.getTransactionCalls += 1;
+      const next = sdkState.getTransactionStatuses.shift();
+      return Promise.resolve(next ?? { status: 'NOT_FOUND' });
     }
   }
 
@@ -69,25 +72,25 @@ const baseOpts = {
 const payment = { txHash: 'aabbccdd', payer: 'GPAYER', amount: '0.005' };
 
 beforeEach(() => {
-  getTransactionStatuses = [];
-  getTransactionCalls = 0;
-  sendTransactionResult = { status: 'PENDING', hash: 'deadbeef' };
+  sdkState.getTransactionStatuses = [];
+  sdkState.getTransactionCalls = 0;
+  sdkState.sendTransactionResult = { status: 'PENDING', hash: 'deadbeef', errorResult: undefined };
 });
 
 describe('logPaymentOnChain', () => {
   test('resolves when getTransaction reaches SUCCESS', async () => {
-    getTransactionStatuses = [
+    sdkState.getTransactionStatuses = [
       { status: 'NOT_FOUND' },
       { status: 'NOT_FOUND' },
       { status: 'SUCCESS' },
     ];
 
     await expect(logPaymentOnChain(baseOpts, payment)).resolves.toBeUndefined();
-    expect(getTransactionCalls).toBe(3);
+    expect(sdkState.getTransactionCalls).toBe(3);
   });
 
   test('throws a clear error when confirmation times out (max attempts)', async () => {
-    getTransactionStatuses = [
+    sdkState.getTransactionStatuses = [
       { status: 'NOT_FOUND' },
       { status: 'NOT_FOUND' },
       { status: 'NOT_FOUND' },
@@ -106,11 +109,11 @@ describe('logPaymentOnChain', () => {
       )
     ).rejects.toThrow(/confirmation timed out/i);
 
-    expect(getTransactionCalls).toBe(3);
+    expect(sdkState.getTransactionCalls).toBe(3);
   });
 
   test('throws when sendTransaction returns ERROR', async () => {
-    sendTransactionResult = {
+    sdkState.sendTransactionResult = {
       status: 'ERROR',
       hash: 'deadbeef',
       errorResult: { code: 'tx_failed' },
