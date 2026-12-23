@@ -2,8 +2,11 @@
 const CACHE_NAME = 'farmcredit-v2';
 const RUNTIME_CACHE = 'farmcredit-runtime-v2';
 const SYNC_TAG = 'sync-data';
+const STELLAR_TX_SYNC_TAG = 'sync-stellar-transactions';
 const DB = 'farmcredit-offline';
 const STORE = 'pending-records';
+const STELLAR_TX_DB = 'stellar-offline-tx';
+const STELLAR_TX_STORE = 'queued-transactions';
 const SYNC_ENDPOINT = '/api/field-reports';
 
 // Assets to cache on install
@@ -142,6 +145,8 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('sync', (event) => {
   if (event.tag === SYNC_TAG) {
     event.waitUntil(syncData());
+  } else if (event.tag === STELLAR_TX_SYNC_TAG) {
+    event.waitUntil(syncStellarTransactions());
   }
 });
 
@@ -295,8 +300,137 @@ self.addEventListener('message', (event) => {
         // Failures are recorded per-record and retried on the next sync
       })
     );
+  } else if (event.data && event.data.type === 'SYNC_STELLAR_TX') {
+    event.waitUntil(
+      syncStellarTransactions().catch(() => {
+        // Failures are recorded per-record and retried on the next sync
+      })
+    );
   }
 });
+
+// ─── Stellar offline transaction broadcast (Issue #2020) ───────────────────
+//
+// Signed XDRs queued in IndexedDB (stellar-offline-tx) are broadcast to
+// Horizon once connectivity resumes. This runs in the service worker so it
+// works even when the main page is closed.
+
+function openStellarTxDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(STELLAR_TX_DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STELLAR_TX_STORE)) {
+        const store = db.createObjectStore(STELLAR_TX_STORE, { keyPath: 'id' });
+        store.createIndex('status', 'status', { unique: false });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function getPendingStellarTransactions() {
+  return openStellarTxDb().then((db) => {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STELLAR_TX_STORE, 'readonly');
+      const request = tx.objectStore(STELLAR_TX_STORE).getAll();
+      request.onsuccess = () => {
+        const records = (request.result || []).filter(
+          (r) => r.status === 'pending' || r.status === 'failed'
+        );
+        resolve(records);
+      };
+      request.onerror = () => reject(request.error);
+    });
+  });
+}
+
+function updateStellarTxStatus(id, status, extra) {
+  return openStellarTxDb().then((db) => {
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STELLAR_TX_STORE, 'readwrite');
+      const store = tx.objectStore(STELLAR_TX_STORE);
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const record = getReq.result;
+        if (!record) {
+          resolve(null);
+          return;
+        }
+        record.status = status;
+        record.updatedAt = Date.now();
+        if (extra) Object.assign(record, extra);
+        const putReq = store.put(record);
+        putReq.onsuccess = () => resolve(record);
+        putReq.onerror = () => reject(putReq.error);
+      };
+      getReq.onerror = () => reject(getReq.error);
+    });
+  });
+}
+
+function broadcastStellarTx(record) {
+  // The Horizon URL is resolved at runtime via the main thread's network
+  // config; the service worker falls back to the public Stellar testnet.
+  const url = record.horizonUrl || 'https://horizon-testnet.stellar.org';
+  return fetch(`${url}/transactions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `tx=${encodeURIComponent(record.signedXdr)}`,
+  }).then(async (response) => {
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const txCode = data.extras && data.extras.result_codes && data.extras.result_codes.transaction;
+      const error = new Error(txCode ? `Transaction failed: ${txCode}` : 'Broadcast failed');
+      error.badSeq = txCode === 'tx_bad_seq';
+      throw error;
+    }
+    return response.json();
+  });
+}
+
+async function syncStellarTransactions() {
+  const records = await getPendingStellarTransactions();
+  if (!records.length) {
+    await notifyClients({ type: 'STELLAR_TX_SYNC_COMPLETE', count: 0 });
+    return;
+  }
+
+  await notifyClients({ type: 'STELLAR_TX_SYNC_STARTED', count: records.length });
+
+  let broadcast = 0;
+  let hasRetryableFailure = false;
+  for (const record of records) {
+    try {
+      await updateStellarTxStatus(record.id, 'broadcasting');
+      const result = await broadcastStellarTx(record);
+      await updateStellarTxStatus(record.id, 'broadcast', {
+        lastBroadcastHash: result && result.hash ? result.hash : null,
+        error: undefined,
+      });
+      broadcast += 1;
+    } catch (error) {
+      const badSeq = error && error.badSeq;
+      const retryable = !badSeq;
+      hasRetryableFailure = hasRetryableFailure || retryable;
+      await updateStellarTxStatus(
+        record.id,
+        badSeq ? 'needs_resign' : 'failed',
+        {
+          error: error && error.message ? error.message : 'Unknown error',
+          retryCount: (record.retryCount || 0) + 1,
+        }
+      );
+      if (retryable) throw error;
+    }
+  }
+
+  await notifyClients({ type: 'STELLAR_TX_SYNC_COMPLETE', count: broadcast });
+  if (hasRetryableFailure) {
+    throw new Error(`Broadcast ${broadcast} of ${records.length} transactions`);
+  }
+}
 
 // Push notification handler
 // Payloads are JSON: { type, title, body, url, tag, treeId, achievementId,
