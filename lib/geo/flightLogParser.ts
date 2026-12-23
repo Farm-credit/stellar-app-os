@@ -9,7 +9,6 @@ import {
   normalizeLng,
   polygonIntersectsPolygon,
 } from '@/lib/geo/polygon';
-import type { LocationProof } from '@/lib/types/location';
 
 export type FlightLogFormat = 'kml' | 'geojson';
 
@@ -1317,26 +1316,3 @@ export function parseFlightLog(
   };
 }
 
-/**
- * Convert a parsed flight log's deterministic perimeter commitment into a
- * Soroban location-proof payload compatible with `submitLocationProofToContract`.
- */
-export function buildBoundaryLocationProof(
-  parsed: ParsedFlightLog,
-  nonce: number,
-  inRegion = true
-): LocationProof {
-  if (!Number.isInteger(nonce) || nonce < 0) {
-    throw new FlightLogParseError(
-      'INVALID_COORDINATES',
-      'Location proof nonce must be a non-negative integer.'
-    );
-  }
-
-  return {
-    commitment: parsed.perimeterCommitmentHash,
-    inRegion,
-    nonce,
-    generatedAt: Date.now(),
-  };
-}
