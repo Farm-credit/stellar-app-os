@@ -12,6 +12,7 @@ import { getTreeAsset } from './tree-asset';
 import { DEFAULT_CONVERSION_SLIPPAGE, computeSendMax, getXlmPerUsdcRate } from './conversion';
 import type { DonationAsset } from '@/lib/types/donation-payment';
 import { getRegionPlanterAddresses } from './region-pools';
+import { getOfflineTransactionQueue, type QueuedTransaction } from './offline-transaction-queue';
 
 // Re-export so callers can import TREE asset helper from this module
 export { getTreeAsset };
@@ -440,4 +441,77 @@ export async function buildBulkPurchaseTransaction(
     ipfsCid,
     memoValue,
   };
+}
+
+// ─── Offline transaction queueing (Issue #2020) ─────────────────────────────
+//
+// Signed XDRs can be queued in IndexedDB when the device is offline and
+// broadcast automatically once connectivity resumes. The queue lives in
+// `./offline-transaction-queue`; these helpers expose it from the transaction
+// module so callers don't need to import the queue directly.
+
+export interface EnqueueSignedTransactionOptions {
+  signedXdr: string;
+  networkPassphrase: string;
+  network?: NetworkType;
+  sourcePublicKey: string;
+  description?: string;
+}
+
+/**
+ * Queues a signed transaction XDR for later broadcast. Use this when the
+ * device is offline or when `submitTransaction` fails due to a network error.
+ */
+export async function enqueueSignedTransaction(
+  options: EnqueueSignedTransactionOptions
+): Promise<QueuedTransaction> {
+  return getOfflineTransactionQueue().enqueue(options);
+}
+
+/** Lists all transactions currently in the offline queue. */
+export async function listQueuedTransactions(): Promise<QueuedTransaction[]> {
+  return getOfflineTransactionQueue().list();
+}
+
+/**
+ * Attempts to broadcast a single queued transaction. Returns the updated
+ * record (status `broadcast`, `failed`, or `needs_resign`).
+ */
+export async function broadcastQueuedTransaction(id: string): Promise<QueuedTransaction> {
+  return getOfflineTransactionQueue().broadcast(id);
+}
+
+/** Removes a queued transaction (cancel before broadcast). */
+export async function cancelQueuedTransaction(id: string): Promise<boolean> {
+  return getOfflineTransactionQueue().cancel(id);
+}
+
+/** Broadcasts every pending/failed queued transaction. Call on reconnect. */
+export async function flushQueuedTransactions(): Promise<QueuedTransaction[]> {
+  return getOfflineTransactionQueue().flushPending();
+}
+
+/**
+ * Submits a signed transaction directly; if submission fails with a network
+ * error, the XDR is queued for later broadcast. Horizon-level failures
+ * (e.g. `tx_bad_seq`) are thrown to the caller.
+ */
+export async function submitOrQueueTransaction(
+  options: EnqueueSignedTransactionOptions
+): Promise<{ hash?: string; queued?: QueuedTransaction }> {
+  try {
+    const hash = await submitTransaction(options.signedXdr, options.network);
+    return { hash };
+  } catch (error) {
+    // Network-level failures (no response / non-Horizon error) → queue it.
+    const message = error instanceof Error ? error.message : String(error);
+    const isNetworkFailure =
+      error instanceof TypeError ||
+      /network|failed to fetch|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message);
+    if (isNetworkFailure) {
+      const queued = await enqueueSignedTransaction(options);
+      return { queued };
+    }
+    throw error;
+  }
 }
