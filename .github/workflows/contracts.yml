@@ -114,14 +114,22 @@ jobs:
           echo "contract_id=$CONTRACT_ID" >> "$GITHUB_OUTPUT"
           echo "ESCROW_MILESTONE_CONTRACT_ID=$CONTRACT_ID" >> "$GITHUB_ENV"
 
-      - name: Deploy location-proof
+      - name: Deploy and initialize location-proof
         id: deploy_location_proof
         run: |
           CONTRACT_ID=$(stellar contract deploy \
             --wasm wasm/location_proof.wasm \
             --source deployer \
             --network testnet)
+          ADMIN_ADDRESS=$(stellar keys address deployer --network testnet)
+          stellar contract invoke \
+            --id "$CONTRACT_ID" \
+            --source deployer \
+            --network testnet \
+            -- initialize \
+            --admin "$ADMIN_ADDRESS"
           echo "contract_id=$CONTRACT_ID" >> "$GITHUB_OUTPUT"
+          echo "admin_address=$ADMIN_ADDRESS" >> "$GITHUB_OUTPUT"
 
       - name: Deploy nullifier-registry
         id: deploy_nullifier_registry
