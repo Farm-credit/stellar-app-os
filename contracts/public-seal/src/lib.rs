@@ -984,3 +984,6 @@ mod tests {
         assert!(!client.is_signer_revoked(&ctx.sa));
     }
 }
+
+#[cfg(test)]
+mod test;
