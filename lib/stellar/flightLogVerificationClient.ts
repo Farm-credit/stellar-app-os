@@ -79,3 +79,18 @@ export function createFlightLogVerificationHandler(
     };
   };
 }
+
+/** Sign a flight-log authorization message with the connected Freighter account. */
+export async function signFlightLogMessageWithFreighter(
+  farmerId: string,
+  message: string
+): Promise<string> {
+  const { signMessage } = await import('@stellar/freighter-api');
+  const result = await signMessage(message, { address: farmerId });
+  if (result.error || !result.signedMessage || result.signerAddress !== farmerId) {
+    throw new Error('Freighter did not approve the flight-log authorization signature');
+  }
+  return typeof result.signedMessage === 'string'
+    ? result.signedMessage
+    : result.signedMessage.toString('base64');
+}
