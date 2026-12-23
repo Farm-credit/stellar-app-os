@@ -643,7 +643,7 @@ function BoundaryVisualizerInner({
           </div>
           <p className="text-xs text-muted-foreground">
             Upload a KML or GeoJSON drone flight log to map plot perimeter polygons, inspect
-            telemetry, and generate a deterministic Soroban verification commitment.
+            telemetry, and generate a deterministic perimeter commitment for downstream verification.
           </p>
         </div>
 
