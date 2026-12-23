@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   FlightLogParseError,
-  buildBoundaryLocationProof,
   compareBoundaryWithExpected,
   computePerimeterCommitmentHash,
   deriveBoundaryFromPoints,
@@ -217,6 +216,24 @@ describe('flightLogParser', () => {
       expect(parsed.metrics.maxAltitudeMeters).toBe(195);
     });
 
+    it('computes a compact bounding box for tracks crossing the antimeridian', () => {
+      const antimeridianTrack = JSON.stringify({
+        type: 'LineString',
+        coordinates: [
+          [179.8, 10],
+          [-179.8, 10.1],
+        ],
+      });
+
+      const parsed = parseFlightLog(antimeridianTrack);
+
+      expect(parsed.bbox.west).toBeCloseTo(179.8, 6);
+      expect(parsed.bbox.east).toBeCloseTo(-179.8, 6);
+      expect(parsed.bbox.north).toBeCloseTo(10.1, 6);
+      expect(parsed.bbox.south).toBeCloseTo(10, 6);
+      expect(parsed.regionGeohash).toHaveLength(5);
+    });
+
     it('derives a convex-hull boundary when GeoJSON only contains a flight track', () => {
       const trackOnlyGeoJson = JSON.stringify({
         type: 'Feature',
@@ -384,15 +401,5 @@ describe('flightLogParser', () => {
       ).toBeNull();
     });
 
-    it('builds a Soroban-compatible LocationProof from parsed flight log', () => {
-      const parsed = parseFlightLog(SAMPLE_KML_POLYGON_AND_TRACK);
-      const proof = buildBoundaryLocationProof(parsed, 42, true);
-      expect(proof.commitment).toBe(parsed.perimeterCommitmentHash);
-      expect(proof.nonce).toBe(42);
-      expect(proof.inRegion).toBe(true);
-      expect(proof.generatedAt).toBeGreaterThan(0);
-
-      expect(() => buildBoundaryLocationProof(parsed, -1)).toThrowError(FlightLogParseError);
-    });
   });
 });

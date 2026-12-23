@@ -59,6 +59,8 @@ use soroban_sdk::{
 
 /// Minimum number of vertices required for a valid polygon.
 const MIN_VERTICES: u32 = 3;
+const MAX_ZONE_VERTICES: u32 = 128;
+const MAX_PERIMETER_VERTICES: u32 = 64;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -156,6 +158,10 @@ impl LocationProof {
         if vertices.len() < MIN_VERTICES {
             panic!("polygon too few vertices");
         }
+        if vertices.len() > MAX_ZONE_VERTICES {
+            panic!("polygon too many vertices");
+        }
+        Self::validate_zone_coordinates(&vertices);
 
         let zone = AfforestationZone {
             zone_id,
@@ -195,6 +201,10 @@ impl LocationProof {
         if vertices.len() < MIN_VERTICES {
             panic!("polygon too few vertices");
         }
+        if vertices.len() > MAX_ZONE_VERTICES {
+            panic!("polygon too many vertices");
+        }
+        Self::validate_zone_coordinates(&vertices);
 
         let zone = AfforestationZone {
             zone_id,
@@ -229,7 +239,7 @@ impl LocationProof {
     ///   1. Loads the polygon for `zone_id`.
     ///   2. Runs the even-odd ray-casting algorithm in pure integer arithmetic.
     ///   3. Panics with `PointOutsidePolygon` if the point is outside.
-    ///   4. Panics with `ProofCmntAlreadyRegistered` on replay.
+    ///   4. Panics with `ProofCommitmentAlreadyRegistered` on replay.
     ///   5. Stores the proof entry tagged with the matched `zone_id`.
     ///
     /// `commitment` — SHA-256(lat_i32_be || lon_i32_be || farmer_id_xdr || nonce_be)
@@ -242,7 +252,7 @@ impl LocationProof {
     /// - `NotInitialized`                  — contract not initialised
     /// - `ZoneNotFound`                    — zone_id is not registered
     /// - `PointOutsidePolygon`             — ray-casting says outside
-    /// - `ProofCmntAlreadyRegistered` — duplicate commitment
+    /// - `ProofCommitmentAlreadyRegistered` — duplicate commitment
     pub fn submit_proof_in_zone(
         env: Env,
         farmer_id: Address,
@@ -268,7 +278,7 @@ impl LocationProof {
 
         // Reject duplicate commitments (replay protection)
         if env.storage().persistent().has(&commitment) {
-            panic_with_error!(&env, HarvestaError::ProofCmntAlreadyRegistered);
+            panic_with_error!(&env, HarvestaError::ProofCommitmentAlreadyRegistered);
         }
 
         let entry = LocationProofEntry {
@@ -288,12 +298,140 @@ impl LocationProof {
         );
     }
 
+    /// Anchor a complete flight-log perimeter after checking it against a registered zone.
+    ///
+    /// `perimeter` is a flat [lat, lon, ...] list in microdegrees. The ring must
+    /// be explicitly closed (last coordinate equals first). Every vertex must
+    /// be inside the registered zone and no perimeter edge may properly cross
+    /// a zone edge. This prevents a concave-zone perimeter from escaping between
+    /// two individually valid vertices.
+    pub fn submit_perimeter_proof(
+        env: Env,
+        farmer_id: Address,
+        commitment: BytesN<32>,
+        perimeter: Vec<i32>,
+        nonce: u64,
+        zone_id: u32,
+    ) {
+        Self::require_admin(&env);
+
+        if perimeter.len() < 8
+            || perimeter.len() > (MAX_PERIMETER_VERTICES + 1) * 2
+            || perimeter.len() % 2 != 0
+        {
+            panic!("invalid perimeter ring");
+        }
+
+        let zone: AfforestationZone = env
+            .storage()
+            .persistent()
+            .get(&zone_key(&env, zone_id))
+            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::ZoneNotFound));
+
+        let point_count = perimeter.len() / 2;
+        let first_lat = perimeter.get(0).unwrap();
+        let first_lon = perimeter.get(1).unwrap();
+        let last_lat = perimeter.get(perimeter.len() - 2).unwrap();
+        let last_lon = perimeter.get(perimeter.len() - 1).unwrap();
+        if first_lat != last_lat || first_lon != last_lon {
+            panic!("perimeter ring must be closed");
+        }
+
+        let edge_count = point_count - 1;
+        let mut twice_area = 0i64;
+        let mut area_index = 0u32;
+        while area_index < edge_count {
+            let next = area_index + 1;
+            let lat_a = perimeter.get(area_index * 2).unwrap() as i64;
+            let lon_a = perimeter.get(area_index * 2 + 1).unwrap() as i64;
+            let lat_b = perimeter.get(next * 2).unwrap() as i64;
+            let lon_b = perimeter.get(next * 2 + 1).unwrap() as i64;
+            twice_area += lon_a * lat_b - lon_b * lat_a;
+            area_index += 1;
+        }
+        let mut edge_a = 0u32;
+        while edge_a < edge_count {
+            let mut edge_b = edge_a + 1;
+            while edge_b < edge_count {
+                // Consecutive edges share a vertex and the first/last pair
+                // closes the ring; those contacts are expected.
+                if edge_b != edge_a + 1 && !(edge_a == 0 && edge_b == edge_count - 1) {
+                    let ax = perimeter.get(edge_a * 2 + 1).unwrap();
+                    let ay = perimeter.get(edge_a * 2).unwrap();
+                    let bx = perimeter.get((edge_a + 1) * 2 + 1).unwrap();
+                    let by = perimeter.get((edge_a + 1) * 2).unwrap();
+                    let cx = perimeter.get(edge_b * 2 + 1).unwrap();
+                    let cy = perimeter.get(edge_b * 2).unwrap();
+                    let dx = perimeter.get((edge_b + 1) * 2 + 1).unwrap();
+                    let dy = perimeter.get((edge_b + 1) * 2).unwrap();
+                    if Self::proper_segments_intersect(ax, ay, bx, by, cx, cy, dx, dy) {
+                        panic!("self-intersecting perimeter ring");
+                    }
+                }
+                edge_b += 1;
+            }
+            edge_a += 1;
+        }
+        if twice_area == 0 {
+            panic!("perimeter area must be non-zero");
+        }
+
+        let mut i = 0u32;
+        while i < point_count - 1 {
+            let lat = perimeter.get(i * 2).unwrap();
+            let lon = perimeter.get(i * 2 + 1).unwrap();
+            if lat < -90_000_000
+                || lat > 90_000_000
+                || lon < -180_000_000
+                || lon > 180_000_000
+            {
+                panic!("perimeter coordinate out of range");
+            }
+            if !Self::point_in_polygon(&env, lat, lon, &zone.vertices) {
+                panic_with_error!(&env, HarvestaError::PointOutsidePolygon);
+            }
+
+            let next_lat = perimeter.get((i + 1) * 2).unwrap();
+            let next_lon = perimeter.get((i + 1) * 2 + 1).unwrap();
+            let mut j = 0u32;
+            while j < zone.vertices.len() {
+                let a = zone.vertices.get(j).unwrap();
+                let b = zone.vertices.get((j + 1) % zone.vertices.len()).unwrap();
+                if Self::proper_segments_intersect(
+                    lon, lat, next_lon, next_lat, a.lon, a.lat, b.lon, b.lat
+                ) {
+                    panic_with_error!(&env, HarvestaError::PointOutsidePolygon);
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+
+        if env.storage().persistent().has(&commitment) {
+            panic_with_error!(&env, HarvestaError::ProofCommitmentAlreadyRegistered);
+        }
+
+        let entry = LocationProofEntry {
+            commitment: commitment.clone(),
+            in_region: true,
+            farmer_id: farmer_id.clone(),
+            submitted_at: env.ledger().timestamp(),
+            nonce,
+            zone_id,
+        };
+        env.storage().persistent().set(&commitment, &entry);
+        env.events().publish(
+            (symbol_short!("loc_proof"), farmer_id),
+            (commitment, zone_id),
+        );
+    }
+
     // ── Proof submission — legacy boolean path (unchanged) ────────────────────
 
     /// Submit a ZK location proof using the original boolean `in_region` flag.
     ///
-    /// Preserved for backward compatibility.  New integrations should prefer
-    /// `submit_proof_in_zone` which performs on-chain polygon validation.
+    /// Preserved for backward compatibility. New perimeter integrations should
+    /// use `submit_perimeter_proof` to validate the complete ring on-chain.
     ///
     /// `commitment` — SHA-256(lat_i32_be || lon_i32_be || farmer_id_xdr || nonce_be)
     /// `in_region`  — true iff the prover verified the point is in Northern Nigeria
@@ -312,7 +450,7 @@ impl LocationProof {
         }
 
         if env.storage().persistent().has(&commitment) {
-            panic_with_error!(&env, HarvestaError::ProofCmntAlreadyRegistered);
+            panic_with_error!(&env, HarvestaError::ProofCommitmentAlreadyRegistered);
         }
 
         let entry = LocationProofEntry {
@@ -351,6 +489,36 @@ impl LocationProof {
             .get(&symbol_short!("ADMIN"))
             .unwrap_or_else(|| panic_with_error!(env, HarvestaError::NotInitialized));
         admin.require_auth();
+    }
+
+    fn validate_zone_coordinates(vertices: &Vec<Vertex>) {
+        let mut i = 0u32;
+        while i < vertices.len() {
+            let vertex = vertices.get(i).unwrap();
+            if vertex.lat < -90_000_000 || vertex.lat > 90_000_000
+                || vertex.lon < -180_000_000 || vertex.lon > 180_000_000
+            {
+                panic!("zone coordinate out of range");
+            }
+            i += 1;
+        }
+    }
+
+    /// Returns true only for a proper crossing (touching endpoints are allowed).
+    fn proper_segments_intersect(
+        ax: i32, ay: i32, bx: i32, by: i32,
+        cx: i32, cy: i32, dx: i32, dy: i32,
+    ) -> bool {
+        let orient = |x1: i32, y1: i32, x2: i32, y2: i32, x3: i32, y3: i32| -> i64 {
+            (x2 as i64 - x1 as i64) * (y3 as i64 - y1 as i64)
+                - (y2 as i64 - y1 as i64) * (x3 as i64 - x1 as i64)
+        };
+        let o1 = orient(ax, ay, bx, by, cx, cy);
+        let o2 = orient(ax, ay, bx, by, dx, dy);
+        let o3 = orient(cx, cy, dx, dy, ax, ay);
+        let o4 = orient(cx, cy, dx, dy, bx, by);
+        ((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0))
+            && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))
     }
 
     /// Even-odd ray-casting algorithm in pure integer arithmetic.
@@ -711,6 +879,112 @@ mod tests {
         let c = commitment(&env, 51);
         // Point in the notch: (1_500_000, 1_500_000) — outside the L
         client.submit_proof_in_zone(&farmer, &c, &1_500_000i32, &1_500_000i32, &1u64, &1u32);
+    }
+
+    #[test]
+    fn test_complete_perimeter_inside_zone_is_accepted() {
+        let (env, _, client) = setup();
+        client.register_zone(&1u32, &rect_zone(&env), &zone_name(&env, "Rect"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 60);
+        let ring = vec![
+            &env,
+            9_500_000i32, 7_500_000i32,
+            10_500_000i32, 7_500_000i32,
+            10_500_000i32, 8_500_000i32,
+            9_500_000i32, 8_500_000i32,
+            9_500_000i32, 7_500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+        let entry = client.get_proof(&c).unwrap();
+        assert!(entry.in_region);
+        assert_eq!(entry.zone_id, 1u32);
+        assert_eq!(entry.nonce, 1u64);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #76)")]
+    fn test_complete_perimeter_outside_zone_is_rejected() {
+        let (env, _, client) = setup();
+        client.register_zone(&1u32, &rect_zone(&env), &zone_name(&env, "Rect"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 61);
+        let ring = vec![
+            &env,
+            9_500_000i32, 7_500_000i32,
+            10_500_000i32, 7_500_000i32,
+            10_500_000i32, 9_500_000i32,
+            9_500_000i32, 9_500_000i32,
+            9_500_000i32, 7_500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+    }
+
+    #[test]
+    #[should_panic(expected = "perimeter ring must be closed")]
+    fn test_open_perimeter_ring_is_rejected() {
+        let (env, _, client) = setup();
+        client.register_zone(&1u32, &rect_zone(&env), &zone_name(&env, "Rect"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 62);
+        let ring = vec![
+            &env,
+            9_500_000i32, 7_500_000i32,
+            10_500_000i32, 7_500_000i32,
+            10_500_000i32, 8_500_000i32,
+            9_500_000i32, 8_500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #76)")]
+    fn test_perimeter_edge_crossing_concave_zone_notch_is_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, LocationProof);
+        let client = LocationProofClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let l_shape = vec![
+            &env,
+            v(0, 0),
+            v(0, 2_000_000),
+            v(1_000_000, 2_000_000),
+            v(1_000_000, 1_000_000),
+            v(2_000_000, 1_000_000),
+            v(2_000_000, 0),
+        ];
+        client.register_zone(&1u32, &l_shape, &zone_name(&env, "L-shape"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 63);
+        // Every vertex is in the L, but the first edge cuts through its notch.
+        let ring = vec![
+            &env,
+            1_800_000i32, 500_000i32,
+            500_000i32, 1_800_000i32,
+            200_000i32, 200_000i32,
+            1_800_000i32, 500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+    }
+
+    #[test]
+    #[should_panic(expected = "self-intersecting perimeter ring")]
+    fn test_self_intersecting_perimeter_is_rejected() {
+        let (env, _, client) = setup();
+        client.register_zone(&1u32, &rect_zone(&env), &zone_name(&env, "Rect"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 64);
+        let ring = vec![
+            &env,
+            9_500_000i32, 7_500_000i32,
+            10_500_000i32, 8_500_000i32,
+            9_500_000i32, 8_500_000i32,
+            10_500_000i32, 7_500_000i32,
+            9_500_000i32, 7_500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
     }
 
     // ── legacy submit_proof (backward compatibility) ──────────────────────────
