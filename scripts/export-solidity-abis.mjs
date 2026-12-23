@@ -21,6 +21,10 @@ execFileSync(
 );
 
 const artifact = JSON.parse(readFileSync(artifactPath, "utf8"));
+const metadata =
+  typeof artifact.metadata === "string"
+    ? JSON.parse(artifact.metadata)
+    : artifact.metadata;
 if (!Array.isArray(artifact.abi) || artifact.abi.length === 0) {
   throw new Error("Foundry artifact did not contain a compiled CarbonCreditNFT ABI");
 }
@@ -32,9 +36,7 @@ writeFileSync(
     {
       contractName: "CarbonCreditNFT",
       sourceName: "CarbonCreditNFT.sol",
-      compilerVersion: artifact.metadata
-        ? JSON.parse(artifact.metadata).compiler.version
-        : "0.8.20",
+      compilerVersion: metadata?.compiler?.version ?? "0.8.20",
       abi: artifact.abi,
     },
     null,
