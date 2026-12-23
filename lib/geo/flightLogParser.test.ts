@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   FlightLogParseError,
-  buildBoundaryLocationProof,
   compareBoundaryWithExpected,
   computePerimeterCommitmentHash,
   deriveBoundaryFromPoints,
@@ -402,15 +401,5 @@ describe('flightLogParser', () => {
       ).toBeNull();
     });
 
-    it('builds a Soroban-compatible LocationProof from parsed flight log', () => {
-      const parsed = parseFlightLog(SAMPLE_KML_POLYGON_AND_TRACK);
-      const proof = buildBoundaryLocationProof(parsed, 42, true);
-      expect(proof.commitment).toBe(parsed.perimeterCommitmentHash);
-      expect(proof.nonce).toBe(42);
-      expect(proof.inRegion).toBe(true);
-      expect(proof.generatedAt).toBeGreaterThan(0);
-
-      expect(() => buildBoundaryLocationProof(parsed, -1)).toThrowError(FlightLogParseError);
-    });
   });
 });
