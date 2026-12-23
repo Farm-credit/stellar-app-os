@@ -22,6 +22,8 @@ import {
   verifyAnchorCallbackSignature,
 } from '@/lib/stellar/anchor-payout';
 import { applyAnchorCallback } from '@/lib/db/anchor-payouts';
+import { applyAnchorStatusToMatchingPayout } from '@/lib/farmers/paymentProcessing';
+import { normalizeAnchorStatus } from '@/lib/stellar/offramp-tracker';
 
 export const runtime = 'nodejs';
 
@@ -85,6 +87,19 @@ export async function POST(request: Request) {
 
   try {
     const result = await applyAnchorCallback(payload);
+
+    // Best-effort sync for the in-memory payout tracker used by the off-ramp UI.
+    // The DB upsert above is the source of truth for persistence/idempotency.
+    try {
+      applyAnchorStatusToMatchingPayout(payload.id, normalizeAnchorStatus(payload.rawStatus), {
+        message: payload.message,
+        externalTransactionId: payload.externalTransactionId,
+        rawStatus: payload.rawStatus,
+      });
+    } catch (syncErr) {
+      console.warn('[anchor/callback] in-memory tracker sync skipped:', syncErr);
+    }
+
     console.log(
       '[AUDIT] anchor_callback processed',
       JSON.stringify({
