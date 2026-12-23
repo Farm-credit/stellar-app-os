@@ -25,7 +25,8 @@ using the server-side verifier key configured by
 `LOCATION_PROOF_SIGNER_SECRET`. The contract independently checks the full
 ring against the registered zone.
 
-The farmer signature must be a base64-encoded 64-byte Ed25519 signature over
+The farmer signature must be the base64-encoded SEP-53 signature returned by
+Freighter (verified using the repository's shared SEP-53 wallet verifier) over
 this exact UTF-8 payload:
 
 ```text
@@ -71,6 +72,7 @@ const onVerifyPerimeter = createFlightLogVerificationHandler({
 />
 ```
 
-The wallet adapter's `signMessage` must return the raw Ed25519 signature
-encoded as base64, not a decorated-signature envelope. Configure the deployed
+The wallet adapter's `signMessage` must return Freighter's `signedMessage`
+value encoded as base64; the server verifies it using the existing SEP-53
+wallet-message verification helper. Configure the deployed
 contract's verifier/admin secret on the server; never expose it to the browser.
