@@ -1,45 +1,54 @@
 # Drone flight-log perimeter verification
 
-The KML/GeoJSON parser produces a deterministic SHA-256 digest of the uploaded
-flight-log geometry. The digest is an opaque perimeter commitment; it is **not**
-the same payload as the existing location-proof contract's coordinate proof.
+The KML/GeoJSON parser produces a deterministic SHA-256 digest over the
+uploaded flight-log geometry. This digest is an opaque commitment to the file;
+it is not the legacy coordinate-based location-proof commitment.
 
-The current `location-proof` contract exposes two submission paths:
+## On-chain perimeter validation
 
-- `submit_proof(farmer_id, commitment, in_region, nonce)` uses the legacy
-  verifier-supplied boolean.
-- `submit_proof_in_zone(farmer_id, commitment, lat, lon, nonce, zone_id)`
-  checks one coordinate against a previously registered on-chain zone.
+The location-proof contract exposes `submit_perimeter_proof`. It accepts a
+closed, flat `[lat, lon, ...]` microdegree ring, checks every vertex against
+the registered zone, and rejects proper intersections between perimeter edges
+and zone edges. It stores the commitment with the farmer, nonce, and zone ID.
+The contract enforces a 3-to-64 unique-vertex limit.
 
-Neither entry point validates an uploaded perimeter ring or proves that every
-flight-log boundary vertex lies inside a registered zone. In particular, passing
-the parser's perimeter digest to the existing `submitLocationProofToContract`
-helper does not make it a valid coordinate commitment: that helper's documented
-commitment scheme is based on latitude, longitude, farmer address, and nonce.
+## Server endpoint
 
-For that reason, `BoundaryVisualizer` keeps blockchain submission behind the
-explicit `onVerifyPerimeter` integration callback. When no callback is supplied,
-the UI only prepares the perimeter commitment and clearly reports that no
-transaction was submitted. It must never display an on-chain success state.
+The endpoint is `POST /api/flight-log/verify`. Its JSON request includes
+`content`, optional `fileName`, `farmerId`, `signature`, `nonce`,
+`zoneId`, `contractId`, and `network`.
 
-A production adapter requires a contract/API contract that binds the complete
-perimeter digest to a registered plot/zone and validates the uploaded geometry
-server-side before the trusted verifier signs and submits the transaction.
-Until that binding exists, the client-side digest must not be treated as proof
-of ecological impact or as an authoritative geofence result.
+The server reparses the uploaded KML/GeoJSON and recomputes the commitment. It
+rejects multiple separate polygons and interior holes rather than silently
+verifying only part of a file. It then submits the selected closed perimeter
+using the server-side verifier key configured by
+`LOCATION_PROOF_SIGNER_SECRET`. The contract independently checks the full
+ring against the registered zone.
 
-## Callback contract
+The farmer signature must be a base64-encoded 64-byte Ed25519 signature over
+this exact UTF-8 payload:
 
-The host application can provide `onVerifyPerimeter(payload)` to the visualizer.
-The callback receives the parsed log, its deterministic digest, the plot/project
-context, and the expected-boundary comparison result. It must:
+```text
+FARM-CREDIT-FLIGHT-LOG-PERIMETER-V1:<farmerId>:<contractId>:<network>:<zoneId>:<nonce>:<commitmentHex>
+```
 
-1. Authenticate and authorize the farmer/project server-side.
-2. Re-parse or otherwise validate the original uploaded geometry on the server;
-   never trust a client-provided `inExpectedBoundary` value.
-3. Bind the full perimeter digest to a registered on-chain plot/zone using a
-   contract method whose semantics cover the complete perimeter.
-4. Return a transaction hash only after Soroban confirms the transaction.
+The farmer signature authorizes the request; the verifier key remains the
+contract admin. The contract also rejects replayed commitments.
 
-The component treats callback resolution as success and callback rejection as
-failure. Without the callback, it reports a prepared commitment only.
+## Visualizer integration
+
+The visualizer's `onVerifyPerimeter(payload)` callback is the host-app
+integration point. It should submit the original file content and the signed
+request to the endpoint, then return a receipt containing the transaction hash
+only after the endpoint reports a confirmed Soroban transaction. The
+visualizer must not treat the client-side expected-boundary comparison as
+authorization; it is display information only.
+
+The host application must pass a connected farmer's public key, a registered
+zone ID, the deployed contract ID, and a signature created by that farmer's
+wallet. The server requires `LOCATION_PROOF_SIGNER_SECRET` to be configured
+with the contract's authorized verifier/admin key.
+
+A single contract call represents one perimeter. Files containing multiple
+separate polygons or holes are explicitly rejected for now and must be
+submitted as separate supported perimeters rather than partially verified.
