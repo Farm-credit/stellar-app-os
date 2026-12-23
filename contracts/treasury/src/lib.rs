@@ -135,7 +135,10 @@ impl Treasury {
     /// then reports the amount here so the treasury keeps a per-asset ledger of
     /// siphoned trading fees. This entry point never moves funds, so any caller
     /// may report; `balance()` / `asset_balance(token)` remain authoritative.
-    pub fn record_protocol_fee(env: Env, payment_token: Address, amount: i128) {
+    ///
+    /// Returns the updated per-token lifetime fee total so the marketplace can
+    /// surface the settled ledger value in its receipt.
+    pub fn record_protocol_fee(env: Env, payment_token: Address, amount: i128) -> i128 {
         if amount <= 0 {
             panic!("amount must be positive");
         }
@@ -164,6 +167,8 @@ impl Treasury {
 
         env.events()
             .publish((symbol_short!("fee_rcvd"),), (payment_token, amount));
+
+        updated
     }
 
     // — Multisig flow ————————————————————————————————————————————
@@ -672,6 +677,76 @@ mod tests {
             ..
         } = setup();
         TreasuryClient::new(&env, &contract).record_protocol_fee(&token, &0);
+    }
+
+    #[test]
+    #[should_panic(expected = "amount must be positive")]
+    fn test_record_negative_protocol_fee_rejected() {
+        let Ctx {
+            env,
+            contract,
+            token,
+            ..
+        } = setup();
+        TreasuryClient::new(&env, &contract).record_protocol_fee(&token, &-1);
+    }
+
+    #[test]
+    fn test_record_protocol_fee_returns_updated_ledger() {
+        let Ctx {
+            env,
+            contract,
+            token,
+            ..
+        } = setup();
+        let client = TreasuryClient::new(&env, &contract);
+        assert_eq!(client.record_protocol_fee(&token, &100), 100);
+        assert_eq!(client.record_protocol_fee(&token, &250), 350);
+        assert_eq!(client.protocol_fees(&token), 350);
+    }
+
+    #[test]
+    fn test_record_protocol_fee_tracks_multiple_tokens() {
+        let Ctx {
+            env,
+            contract,
+            token,
+            ..
+        } = setup();
+        let client = TreasuryClient::new(&env, &contract);
+        let admin = Address::generate(&env);
+        let other_token = deploy_token(&env, &admin);
+
+        client.record_protocol_fee(&token, &100);
+        client.record_protocol_fee(&other_token, &40);
+        client.record_protocol_fee(&token, &60);
+
+        assert_eq!(client.protocol_fees(&token), 160);
+        assert_eq!(client.protocol_fees(&other_token), 40);
+        assert_eq!(client.total_protocol_fees(), 200);
+    }
+
+    #[test]
+    fn test_record_protocol_fee_accumulates_after_marketplace_transfer() {
+        let Ctx {
+            env,
+            contract,
+            token,
+            ..
+        } = setup();
+        let client = TreasuryClient::new(&env, &contract);
+        let buyer = Address::generate(&env);
+        mint(&env, &token, &buyer, 10_000);
+
+        // Simulate two marketplace settlements routing 1% fees to the treasury.
+        soroban_sdk::token::Client::new(&env, &token).transfer(&buyer, &contract, &100);
+        client.record_protocol_fee(&token, &100);
+        soroban_sdk::token::Client::new(&env, &token).transfer(&buyer, &contract, &50);
+        client.record_protocol_fee(&token, &50);
+
+        assert_eq!(client.protocol_fees(&token), 150);
+        assert_eq!(client.total_protocol_fees(), 150);
+        assert_eq!(client.asset_balance(&token), 150);
     }
 
     #[test]

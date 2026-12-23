@@ -43,6 +43,8 @@ export interface MarketplaceListingRecord extends Listing {
   species?: string;
   /** Carbon methodology identifier (migration 025). */
   methodology?: string;
+  /** Hash of the most recent confirmed purchase settlement for this listing. */
+  lastPurchaseTxHash?: string;
 }
 
 export interface PublishedListingFilters {
@@ -1129,6 +1131,188 @@ export function mergePublishedListings(
     byId.set(listing.id, listing);
   }
   return [...byId.values()];
+}
+
+export interface MarketplacePurchasePayload {
+  listingId: string;
+  buyerId: string;
+  quantity: number;
+  /** Optional client-supplied idempotency key to prevent duplicate purchases. */
+  idempotencyKey?: string;
+}
+
+export interface MarketplacePurchaseReceipt {
+  purchaseId: string;
+  listingId: string;
+  buyerId: string;
+  sellerId: string;
+  quantity: number;
+  pricePerTon: number;
+  grossAmount: number;
+  /** 1% protocol fee routed on-chain to the treasury contract. */
+  protocolFee: number;
+  /** Net proceeds transferred to the seller (grossAmount - protocolFee). */
+  sellerProceeds: number;
+  /** Confirmed Stellar transaction hash for the settlement. */
+  txHash: string;
+  /** Ledger sequence the settlement was confirmed in, when available. */
+  ledger?: number;
+  /** Remaining inventory on the listing after the purchase. */
+  remainingQuantity: number;
+  purchasedAt: string;
+}
+
+export const PROTOCOL_FEE_BPS = 100; // 1%
+
+/**
+ * Splits a gross purchase amount into the 1% protocol fee and the net
+ * proceeds owed to the seller. Uses integer base units to avoid floating
+ * point drift on the fee calculation.
+ */
+export function calculateProtocolFeeSplit(grossAmount: number): {
+  protocolFee: number;
+  sellerProceeds: number;
+} {
+  if (!Number.isFinite(grossAmount) || grossAmount < 0) {
+    throw new Error('Gross amount must be a non-negative number');
+  }
+  const grossBaseUnits = Math.round(grossAmount * 10_000_000);
+  const feeBaseUnits = Math.floor((grossBaseUnits * PROTOCOL_FEE_BPS) / 10_000);
+  const sellerBaseUnits = grossBaseUnits - feeBaseUnits;
+  return {
+    protocolFee: feeBaseUnits / 10_000_000,
+    sellerProceeds: sellerBaseUnits / 10_000_000,
+  };
+}
+
+export interface PurchaseExecutionDeps {
+  /** Signs and submits the settlement transaction via the connected wallet. */
+  signAndSubmit: (params: {
+    listingId: string;
+    buyerId: string;
+    sellerId: string;
+    quantity: number;
+    grossAmount: number;
+    protocolFee: number;
+    sellerProceeds: number;
+  }) => Promise<{ txHash: string; ledger?: number }>;
+  /** Persists the confirmed purchase and decrements listing inventory. */
+  persistPurchase: (params: {
+    listingId: string;
+    buyerId: string;
+    quantity: number;
+    pricePerTon: number;
+    grossAmount: number;
+    protocolFee: number;
+    sellerProceeds: number;
+    txHash: string;
+    ledger?: number;
+    idempotencyKey?: string;
+  }) => Promise<{ purchaseId: string; remainingQuantity: number; purchasedAt: string }>;
+}
+
+/**
+ * Executes a marketplace purchase end-to-end: validates the listing and
+ * requested quantity, computes the 1% protocol fee split, submits the
+ * on-chain settlement (fee -> treasury contract, net -> seller), and records
+ * the confirmed transaction hash while updating inventory.
+ */
+export async function executeMarketplacePurchase(
+  payload: MarketplacePurchasePayload,
+  deps: PurchaseExecutionDeps,
+): Promise<MarketplacePurchaseReceipt> {
+  if (!payload.listingId || !payload.listingId.trim()) {
+    throw new Error('Listing ID is required');
+  }
+  if (!payload.buyerId || !payload.buyerId.trim()) {
+    throw new Error('Buyer wallet address is required');
+  }
+  if (!Number.isFinite(payload.quantity) || payload.quantity <= 0) {
+    throw new Error('Purchase quantity must be greater than zero');
+  }
+
+  const listing = await getListingById(payload.listingId);
+  if (!listing) {
+    throw new Error(`Listing ${payload.listingId} not found`);
+  }
+  if (listing.status && listing.status !== 'published') {
+    throw new Error(`Listing ${payload.listingId} is not available for purchase`);
+  }
+  if (listing.sellerId === payload.buyerId) {
+    throw new Error('Sellers cannot purchase their own listings');
+  }
+  if (listing.quantity < payload.quantity) {
+    throw new Error(
+      `Requested quantity ${payload.quantity} exceeds available inventory ${listing.quantity}`,
+    );
+  }
+
+  const grossAmount = payload.quantity * listing.pricePerTon;
+  const { protocolFee, sellerProceeds } = calculateProtocolFeeSplit(grossAmount);
+
+  const { txHash, ledger } = await deps.signAndSubmit({
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    sellerId: listing.sellerId,
+    quantity: payload.quantity,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+  });
+  if (!txHash || !txHash.trim()) {
+    throw new Error('Settlement transaction did not return a confirmed hash');
+  }
+
+  const persisted = await deps.persistPurchase({
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    quantity: payload.quantity,
+    pricePerTon: listing.pricePerTon,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+    txHash,
+    ledger,
+    idempotencyKey: payload.idempotencyKey,
+  });
+
+  return {
+    purchaseId: persisted.purchaseId,
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    sellerId: listing.sellerId,
+    quantity: payload.quantity,
+    pricePerTon: listing.pricePerTon,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+    txHash,
+    ledger,
+    remainingQuantity: persisted.remainingQuantity,
+    purchasedAt: persisted.purchasedAt,
+  };
+}
+
+/**
+ * Applies a confirmed purchase to the in-memory listing inventory so the
+ * detail page reflects updated availability immediately after settlement.
+ */
+export function applyPurchaseToInventory(
+  listingId: string,
+  quantity: number,
+  txHash: string,
+): MarketplaceListingRecord | null {
+  const record = MOCK_LISTING_RECORDS[listingId];
+  if (!record) return null;
+  record.quantity = Math.max(0, record.quantity - quantity);
+  record.totalPrice = record.quantity * record.pricePerTon;
+  record.lastPurchaseTxHash = txHash;
+  if (record.quantity === 0) {
+    record.isActive = false;
+  }
+  syncLegacyListing(record);
+  invalidateCache('listings:');
+  return record;
 }
 
 export async function getListingById(id: string): Promise<Listing | null> {

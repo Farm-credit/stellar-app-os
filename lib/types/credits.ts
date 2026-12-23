@@ -130,3 +130,90 @@ export interface PriceCache {
     timestamp: number;
   };
 }
+
+/**
+ * A verified carbon project as returned by the live project inventory API.
+ * Backed by PostgreSQL project records reconciled with Soroban contract state.
+ */
+export interface VerifiedCarbonProject {
+  /** Internal project identifier. */
+  id: string;
+  name: string;
+  /** Human-readable project location (country / region). */
+  location: string;
+  /** Registry that verified the project. */
+  certificationProvider: CertificationProvider;
+  /** Current verification state of the project against its registry. */
+  certificationStatus: CertificationStatus;
+  /** Registry-native project identifier, when known. */
+  registryProjectId?: string | null;
+  /** Co-benefits attributed to the project. */
+  coBenefits: string[];
+  /** ISO-8601 timestamp of the last successful registry verification. */
+  verificationCheckedAt?: string | null;
+  /** ISO-8601 date when renewal documentation is due, if applicable. */
+  renewalDueAt?: string | null;
+  /** Soroban asset code used to represent this project's credits. */
+  assetCode: string;
+  /** Stellar issuer of the credit asset. */
+  issuer: string;
+  /** Available (unretired, unsold) credit batches for this project. */
+  inventory: CreditInventoryItem[];
+  /** Total available quantity across all batches, in tonnes CO2e. */
+  availableQuantity: number;
+  /** Lowest available price per tonne across batches, when inventory exists. */
+  pricePerTon: number | null;
+  /** ISO-8601 timestamp when the inventory snapshot was produced. */
+  updatedAt: string;
+}
+
+/**
+ * A single purchasable credit batch within a project's live inventory.
+ */
+export interface CreditInventoryItem {
+  /** Unique identifier for this inventory batch. */
+  id: string;
+  projectId: string;
+  vintage: number;
+  /** Quantity currently available for purchase, in tonnes CO2e. */
+  availableQuantity: number;
+  /** Quantity already retired against this batch, in tonnes CO2e. */
+  retiredQuantity: number;
+  /** Price per tonne in the settlement currency. */
+  pricePerTon: number;
+  /** Soroban asset code for this batch. */
+  assetCode: string;
+  /** Stellar issuer of the batch asset. */
+  issuer: string;
+  /** Current verification state of the batch. */
+  certificationStatus: CertificationStatus;
+  /** ISO-8601 timestamp of the last inventory update. */
+  updatedAt: string;
+}
+
+/**
+ * Response envelope returned by the live project inventory endpoint.
+ */
+export interface CreditInventoryResponse {
+  projects: VerifiedCarbonProject[];
+  /** ISO-8601 timestamp when the response was generated. */
+  fetchedAt: string;
+}
+
+/**
+ * Query parameters accepted by the live project inventory endpoint.
+ */
+export interface CreditInventoryQuery {
+  /** Restrict results to a single certification provider. */
+  provider?: CertificationProvider;
+  /** Restrict results to a single verification status. */
+  status?: CertificationStatus;
+  /** Restrict results to batches with at least this vintage. */
+  minVintage?: number;
+  /** Restrict results to batches with at most this vintage. */
+  maxVintage?: number;
+  /** Only include projects with available quantity greater than zero. */
+  availableOnly?: boolean;
+  /** Free-text search over project name and location. */
+  search?: string;
+}

@@ -2313,6 +2313,7 @@ mod tests {
 
         let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
         let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let buyer_before = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
 
         ctx.client.buy(&ctx.buyer, &id, &200);
 
@@ -2326,6 +2327,16 @@ mod tests {
             bal(&ctx.env, &ctx.payment_token, &ctx.seller),
             seller_before + 19_800
         );
+        // Buyer is debited exactly the gross payment.
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            buyer_before - 20_000
+        );
+        // Credits are delivered to the buyer and the listing inventory updates.
+        assert_eq!(bal(&ctx.env, &ctx.tree_token, &ctx.buyer), 200);
+        let listing = ctx.client.get_listing(&id).unwrap();
+        assert_eq!(listing.filled, 200);
+        assert_eq!(listing.amount - listing.filled, 800);
         assert_eq!(
             treasury::TreasuryClient::new(&ctx.env, &ctx.treasury)
                 .protocol_fees(&ctx.payment_token),
@@ -2333,6 +2344,97 @@ mod tests {
         );
         assert_eq!(ctx.client.get_total_fees_siphoned(), expected_fee);
         assert_eq!(ctx.client.get_accrued_fees(&ctx.payment_token), 0);
+    }
+
+    #[test]
+    fn test_checkout_fee_and_net_proceeds_are_conserved() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &37, &ctx.payment_token);
+
+        let buyer_before = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
+
+        let qty = 123i128;
+        ctx.client.buy(&ctx.buyer, &id, &qty);
+
+        let gross = qty * 37;
+        let fee = gross / 100;
+        let net = gross - fee;
+
+        assert_eq!(fee, 45);
+        assert_eq!(
+            buyer_before - bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            gross
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            net
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.treasury) - treasury_before,
+            fee
+        );
+        // Nothing is stranded in the marketplace contract.
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.client.address),
+            0
+        );
+        assert_eq!(ctx.client.get_accrued_fees(&ctx.payment_token), 0);
+        assert_eq!(ctx.client.get_total_fees_siphoned(), fee);
+    }
+
+    #[test]
+    fn test_checkout_with_royalty_routes_fee_and_net_proceeds() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &100, &ctx.payment_token);
+
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
+
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        // gross 20_000, royalty 1_000, post-royalty 19_000, fee 190, seller 18_810
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 1_000);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.treasury) - treasury_before,
+            190
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            18_810
+        );
+        assert_eq!(ctx.client.get_total_fees_siphoned(), 190);
+    }
+
+    #[test]
+    fn test_checkout_self_seller_planter_pays_no_royalty() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&1_000); // 10 %
+
+        // Seller is also the planter: no royalty, only the 1 % fee applies.
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.seller, &1_000, &100, &ctx.payment_token);
+
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            19_800
+        );
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 200);
     }
 
     #[test]
