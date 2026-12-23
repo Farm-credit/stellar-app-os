@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useCallback, useMemo, useState, Suspense } from 'react';
 import dynamic from 'next/dynamic';
@@ -32,7 +32,7 @@ import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
 import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
 import { getPublishedListings } from '@/lib/services/carbonCreditListings';
-import { useWallet } from '@/lib/hooks/useWallet';
+import { useWallet } from '@/hooks/useWallet';
 
 const MarketplaceChart = dynamic(
   () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
@@ -159,7 +159,8 @@ function MarketplacePageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { isConnected } = useWallet();
+  const { wallet } = useWallet();
+  const isConnected = !!wallet?.isConnected;
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [publishedListings, setPublishedListings] = useState<MarketplaceListing[]>(() =>
     getPublishedListings()
@@ -567,17 +568,17 @@ function MarketplacePageContent() {
           </Button>
           <Link href="/marketplace/corporate">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🏢 Corporate Program
+              ðŸ¢ Corporate Program
             </Button>
           </Link>
           <Link href="/projects/map">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🗺 Offset Map
+              ðŸ—º Offset Map
             </Button>
           </Link>
-          <Link href="/marketplace/auctions/new">
+          <Link href="/marketplace/auctions">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🔨 Create Auction
+              ðŸ”¨ Create Auction
             </Button>
           </Link>
           <Link href="/marketplace/bulk">
@@ -788,7 +789,7 @@ function MarketplacePageContent() {
           <div className="rounded-3xl border border-border bg-background p-6">
             {listingsQuery.isLoading ? (
               <Text variant="small" className="text-muted-foreground">
-                Loading listings…
+                Loading listingsâ€¦
               </Text>
             ) : listingsQuery.isError ? (
               <Text variant="small" className="text-destructive" role="alert">
@@ -829,3 +830,6 @@ export default function MarketplacePage() {
     </Suspense>
   );
 }
+
+
+
