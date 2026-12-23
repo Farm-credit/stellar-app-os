@@ -334,6 +334,46 @@ impl LocationProof {
             panic!("perimeter ring must be closed");
         }
 
+        let edge_count = point_count - 1;
+        let mut twice_area = 0i64;
+        let mut area_index = 0u32;
+        while area_index < edge_count {
+            let next = area_index + 1;
+            let lat_a = perimeter.get(area_index * 2).unwrap() as i64;
+            let lon_a = perimeter.get(area_index * 2 + 1).unwrap() as i64;
+            let lat_b = perimeter.get(next * 2).unwrap() as i64;
+            let lon_b = perimeter.get(next * 2 + 1).unwrap() as i64;
+            twice_area += lon_a * lat_b - lon_b * lat_a;
+            area_index += 1;
+        }
+        if twice_area == 0 {
+            panic!("perimeter area must be non-zero");
+        }
+
+        let mut edge_a = 0u32;
+        while edge_a < edge_count {
+            let mut edge_b = edge_a + 1;
+            while edge_b < edge_count {
+                // Consecutive edges share a vertex and the first/last pair
+                // closes the ring; those contacts are expected.
+                if edge_b != edge_a + 1 && !(edge_a == 0 && edge_b == edge_count - 1) {
+                    let ax = perimeter.get(edge_a * 2 + 1).unwrap();
+                    let ay = perimeter.get(edge_a * 2).unwrap();
+                    let bx = perimeter.get((edge_a + 1) * 2 + 1).unwrap();
+                    let by = perimeter.get((edge_a + 1) * 2).unwrap();
+                    let cx = perimeter.get(edge_b * 2 + 1).unwrap();
+                    let cy = perimeter.get(edge_b * 2).unwrap();
+                    let dx = perimeter.get((edge_b + 1) * 2 + 1).unwrap();
+                    let dy = perimeter.get((edge_b + 1) * 2).unwrap();
+                    if Self::proper_segments_intersect(ax, ay, bx, by, cx, cy, dx, dy) {
+                        panic!("self-intersecting perimeter ring");
+                    }
+                }
+                edge_b += 1;
+            }
+            edge_a += 1;
+        }
+
         let mut i = 0u32;
         while i < point_count - 1 {
             let lat = perimeter.get(i * 2).unwrap();
@@ -919,6 +959,24 @@ mod tests {
             500_000i32, 1_800_000i32,
             200_000i32, 200_000i32,
             1_800_000i32, 500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+    }
+
+    #[test]
+    #[should_panic(expected = "self-intersecting perimeter ring")]
+    fn test_self_intersecting_perimeter_is_rejected() {
+        let (env, _, client) = setup();
+        client.register_zone(&1u32, &rect_zone(&env), &zone_name(&env, "Rect"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 64);
+        let ring = vec![
+            &env,
+            9_500_000i32, 7_500_000i32,
+            10_500_000i32, 8_500_000i32,
+            9_500_000i32, 8_500_000i32,
+            10_500_000i32, 7_500_000i32,
+            9_500_000i32, 7_500_000i32,
         ];
         client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
     }
