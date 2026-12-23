@@ -346,10 +346,6 @@ impl LocationProof {
             twice_area += lon_a * lat_b - lon_b * lat_a;
             area_index += 1;
         }
-        if twice_area == 0 {
-            panic!("perimeter area must be non-zero");
-        }
-
         let mut edge_a = 0u32;
         while edge_a < edge_count {
             let mut edge_b = edge_a + 1;
@@ -372,6 +368,9 @@ impl LocationProof {
                 edge_b += 1;
             }
             edge_a += 1;
+        }
+        if twice_area == 0 {
+            panic!("perimeter area must be non-zero");
         }
 
         let mut i = 0u32;
