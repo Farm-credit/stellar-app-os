@@ -3,6 +3,7 @@
 import { useTranslation as useI18nTranslation } from 'react-i18next';
 import type { SupportedLanguage } from '@/lib/i18n/config';
 import { SUPPORTED_LANGUAGES, isRTL, normalizeLanguage } from '@/lib/i18n/config';
+import { useLanguage } from '@/contexts/LanguageContext';
 
 interface UseAppTranslationReturn {
   t: ReturnType<typeof useI18nTranslation>['t'];
@@ -31,16 +32,31 @@ const LOCALE_MAP: Record<SupportedLanguage, string> = {
 
 export function useAppTranslation(): UseAppTranslationReturn {
   const { t, i18n } = useI18nTranslation();
+  const languageContext = useLanguage();
 
-  const language = normalizeLanguage(i18n.language);
+  // Prefer the LanguageContext language so the selector and translations stay in sync,
+  // falling back to the i18next instance when the provider is not mounted.
+  const language = normalizeLanguage(languageContext?.language ?? i18n.language);
 
   const locale = LOCALE_MAP[language];
 
   async function changeLanguage(lang: SupportedLanguage): Promise<void> {
-    await i18n.changeLanguage(lang);
+    const normalized = normalizeLanguage(lang);
+
+    if (!SUPPORTED_LANGUAGES.includes(normalized)) {
+      console.warn(
+        `[useTranslation] Unsupported language "${lang}" requested; falling back to "${normalized}".`
+      );
+    }
+
+    if (languageContext?.setLanguage) {
+      await languageContext.setLanguage(normalized);
+    }
+
+    await i18n.changeLanguage(normalized);
     // Update <html> dir and lang attributes for accessibility + RTL prep
-    document.documentElement.lang = lang;
-    document.documentElement.dir = isRTL(lang) ? 'rtl' : 'ltr';
+    document.documentElement.lang = normalized;
+    document.documentElement.dir = isRTL(normalized) ? 'rtl' : 'ltr';
   }
 
   function formatDate(date: Date, options?: Intl.DateTimeFormatOptions): string {
@@ -69,3 +85,5 @@ export function useAppTranslation(): UseAppTranslationReturn {
     formatCurrency,
   };
 }
+
+export default useAppTranslation;

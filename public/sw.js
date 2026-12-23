@@ -4,7 +4,7 @@ const RUNTIME_CACHE = 'farmcredit-runtime-v2';
 const SYNC_TAG = 'sync-data';
 const DB = 'farmcredit-offline';
 const STORE = 'pending-records';
-const SYNC_ENDPOINT = '/api/field-records';
+const SYNC_ENDPOINT = '/api/field-reports';
 
 // Assets to cache on install
 const PRECACHE_ASSETS = [
@@ -171,7 +171,7 @@ function getPendingRecords() {
       const request = store.getAll();
       request.onsuccess = () => {
         const records = (request.result || []).filter(
-          (r) => r.status !== 'synced'
+          (r) => r.status !== 'synced' && r.status !== 'quarantined'
         );
         resolve(records);
       };
@@ -213,6 +213,7 @@ function uploadRecord(record) {
     clientId: record.clientId,
     treeId: record.treeId,
     healthStatus: record.healthStatus,
+    score: typeof record.score === 'number' ? record.score : record.healthScore,
     notes: record.notes,
     latitude: record.latitude,
     longitude: record.longitude,
@@ -220,13 +221,19 @@ function uploadRecord(record) {
     capturedAt: record.createdAt,
   };
 
+  const headers = { 'Content-Type': 'application/json' };
+  if (record.authToken) headers.Authorization = `Bearer ${record.authToken}`;
+
   return fetch(SYNC_ENDPOINT, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
-  }).then((response) => {
+  }).then(async (response) => {
     if (!response.ok) {
-      throw new Error(`Upload failed with status ${response.status}`);
+      const error = new Error(`Upload failed with status ${response.status}`);
+      error.status = response.status;
+      error.retryable = response.status >= 500;
+      throw error;
     }
     return response.json().catch(() => ({}));
   });
@@ -252,6 +259,7 @@ async function syncData() {
   await notifyClients({ type: 'SYNC_STARTED', count: records.length });
 
   let synced = 0;
+  let hasRetryableFailure = false;
   for (const record of records) {
     try {
       await updateRecordStatus(record.id, 'syncing');
@@ -261,19 +269,22 @@ async function syncData() {
       });
       synced += 1;
     } catch (error) {
-      // Mark as failed but keep it for a future retry
-      await updateRecordStatus(record.id, 'failed', {
+      // 4xx payloads are quarantined for review. Network and 5xx failures
+      // remain retryable when the browser reconnects.
+      const retryable = error && (error.retryable === true || !error.status);
+      hasRetryableFailure = hasRetryableFailure || retryable;
+      await updateRecordStatus(record.id, retryable ? 'retryable' : 'quarantined', {
         error: error && error.message ? error.message : 'Unknown error',
+        ...(error && error.status ? { responseStatus: error.status } : {}),
       });
+      if (retryable) throw error;
     }
   }
 
   await notifyClients({ type: 'SYNC_COMPLETE', count: synced });
 
-  // If some records failed, rethrow so the browser retries the sync event
-  if (synced < records.length) {
-    throw new Error(`Synced ${synced} of ${records.length} records`);
-  }
+  // Only transient failures should cause Background Sync to retry.
+  if (hasRetryableFailure) throw new Error(`Synced ${synced} of ${records.length} records`);
 }
 
 // Message handler - allow the app to trigger a manual sync

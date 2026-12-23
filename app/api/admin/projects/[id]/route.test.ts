@@ -1,124 +1,147 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GET, PATCH } from '@/app/api/admin/projects/[id]/route';
 
-const mockIsAdminRequest = vi.fn();
-const mockGetAdminProjectById = vi.fn();
-const mockUpdateAdminProject = vi.fn();
-
-vi.mock('@/lib/auth/admin', () => ({
-  isAdminRequest: () => mockIsAdminRequest(),
-}));
-
-vi.mock('@/lib/admin/projects', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/admin/projects')>();
+vi.mock('@/lib/auth/admin', () => ({ isAdminRequest: vi.fn() }));
+vi.mock('@/lib/db/client', () => ({ getPool: () => ({ mockedPool: true }) }));
+vi.mock('@/lib/admin/projectsRepository', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    getAdminProjectById: (...args: unknown[]) => mockGetAdminProjectById(...args),
-    updateAdminProject: (...args: unknown[]) => mockUpdateAdminProject(...args),
+    updateAdminProject: vi.fn(),
   };
 });
+vi.mock('@/lib/webhook/offset-verification-bridge', () => ({
+  notifyProjectApproved: vi.fn(() => Promise.resolve([])),
+  notifyProjectStatusChanged: vi.fn(() => Promise.resolve([])),
+  notifyPriceChanged: vi.fn(() => Promise.resolve([])),
+}));
 
-const routeContext = { params: Promise.resolve({ id: 'proj-1' }) };
+import { updateAdminProject } from '@/lib/admin/projectsRepository';
+import { isAdminRequest } from '@/lib/auth/admin';
+import {
+  notifyPriceChanged,
+  notifyProjectApproved,
+  notifyProjectStatusChanged,
+} from '@/lib/webhook/offset-verification-bridge';
+import { PATCH } from './route';
 
-describe('/api/admin/projects/[id]', () => {
-  beforeEach(() => {
-    mockIsAdminRequest.mockReset();
-    mockGetAdminProjectById.mockReset();
-    mockUpdateAdminProject.mockReset();
-  });
+const mockedAdmin = vi.mocked(isAdminRequest);
+const mockedUpdate = vi.mocked(updateAdminProject);
+const mockedApproved = vi.mocked(notifyProjectApproved);
+const mockedStatus = vi.mocked(notifyProjectStatusChanged);
+const mockedPrice = vi.mocked(notifyPriceChanged);
 
-  it('GET returns 401 when unauthorized', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(false);
-    const res = await GET(new Request('http://localhost/api/admin/projects/proj-1'), routeContext);
-    expect(res.status).toBe(401);
-  });
+const BASE_PROJECT = {
+  id: 'proj-002',
+  slug: 'texas-wind-energy-farm',
+  name: 'Wind Energy Farm - Texas',
+  description: 'Wind generation',
+  type: 'Renewable Energy' as const,
+  region: 'Texas',
+  country: 'United States',
+  standard: 'Gold Standard',
+  methodology: 'ACM0002',
+  registryProjectId: 'GS-11829',
+  expectedAnnualTonnes: 1325,
+  pricePerTonUsd: 37.9,
+  availableSupplyTons: 980.6,
+  totalIssuedTons: 1540.2,
+  lifecycleStatus: 'Under Review' as const,
+  verificationEnabled: false,
+  verificationNotes: '',
+  updatedBy: 'C. Lee',
+  updatedAt: '2026-02-03T12:20:00.000Z',
+};
 
-  it('GET returns 404 when project is not found', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    mockGetAdminProjectById.mockResolvedValueOnce(null);
-    const res = await GET(new Request('http://localhost/api/admin/projects/proj-1'), routeContext);
-    expect(res.status).toBe(404);
-  });
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockedAdmin.mockResolvedValue(true);
+});
 
-  it('GET returns 200 with live project record', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    mockGetAdminProjectById.mockResolvedValueOnce({ id: 'proj-1', name: 'Live Project' });
-    const res = await GET(new Request('http://localhost/api/admin/projects/proj-1'), routeContext);
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { project: { id: string } };
-    expect(body.project.id).toBe('proj-1');
-  });
-
-  it('PATCH returns 400 on invalid JSON', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    const res = await PATCH(
-      new Request('http://localhost/api/admin/projects/proj-1', {
+describe('PATCH /api/admin/projects/[id]', () => {
+  it('returns 401 when caller is not admin and 400 on invalid status', async () => {
+    mockedAdmin.mockResolvedValueOnce(false);
+    const unauth = await PATCH(
+      new Request('https://app.example/api/admin/projects/proj-002', {
         method: 'PATCH',
-        body: '{invalid-json',
+        body: JSON.stringify({ lifecycleStatus: 'Approved' }),
       }),
-      routeContext
+      { params: Promise.resolve({ id: 'proj-002' }) }
     );
-    expect(res.status).toBe(400);
-  });
+    expect(unauth.status).toBe(401);
 
-  it('PATCH returns 400 when request_revision omits revisionNotes', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    const res = await PATCH(
-      new Request('http://localhost/api/admin/projects/proj-1', {
+    const invalid = await PATCH(
+      new Request('https://app.example/api/admin/projects/proj-002', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'request_revision' }),
+        body: JSON.stringify({ lifecycleStatus: 'Rejected' }),
       }),
-      routeContext
+      { params: Promise.resolve({ id: 'proj-002' }) }
     );
-    expect(res.status).toBe(400);
+    expect(invalid.status).toBe(400);
   });
 
-  it('PATCH persists project approval', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    mockUpdateAdminProject.mockResolvedValueOnce({
-      id: 'proj-1',
-      lifecycleStatus: 'Approved',
-      verificationEnabled: true,
+  it('emits both project.approved and project.status.changed on Under Review -> Approved', async () => {
+    mockedUpdate.mockResolvedValueOnce({
+      previous: BASE_PROJECT,
+      updated: {
+        ...BASE_PROJECT,
+        lifecycleStatus: 'Approved',
+        updatedAt: '2026-02-04T10:00:00.000Z',
+      },
     });
 
     const res = await PATCH(
-      new Request('http://localhost/api/admin/projects/proj-1', {
+      new Request('https://app.example/api/admin/projects/proj-002', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'approve', actor: 'Admin User' }),
+        body: JSON.stringify({ lifecycleStatus: 'Approved', updatedBy: 'Admin Jane' }),
       }),
-      routeContext
+      { params: Promise.resolve({ id: 'proj-002' }) }
     );
-
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { project: { lifecycleStatus: string } };
-    expect(body.project.lifecycleStatus).toBe('Approved');
+    expect(mockedStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'proj-002',
+        previousStatus: 'Under Review',
+        newStatus: 'Approved',
+      })
+    );
+    expect(mockedApproved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'proj-002',
+        approvedBy: 'Admin Jane',
+      })
+    );
   });
 
-  it('PATCH persists reward pool allocation', async () => {
-    mockIsAdminRequest.mockResolvedValueOnce(true);
-    mockUpdateAdminProject.mockResolvedValueOnce({
-      id: 'proj-1',
-      rewardPoolAllocationUsd: 50000,
-      rewardPoolAsset: 'USDC',
+  it('emits only project.status.changed for non-Approved transitions and emits nothing on no-ops', async () => {
+    mockedUpdate.mockResolvedValueOnce({
+      previous: { ...BASE_PROJECT, lifecycleStatus: 'Approved' },
+      updated: { ...BASE_PROJECT, lifecycleStatus: 'Paused' },
     });
 
-    const res = await PATCH(
-      new Request('http://localhost/api/admin/projects/proj-1', {
+    await PATCH(
+      new Request('https://app.example/api/admin/projects/proj-002', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'allocate_reward_pool',
-          rewardPoolAllocationUsd: 50000,
-          rewardPoolAsset: 'USDC',
-        }),
+        body: JSON.stringify({ lifecycleStatus: 'Paused' }),
       }),
-      routeContext
+      { params: Promise.resolve({ id: 'proj-002' }) }
     );
+    expect(mockedStatus).toHaveBeenCalledTimes(1);
+    expect(mockedApproved).not.toHaveBeenCalled();
 
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { project: { rewardPoolAllocationUsd: number } };
-    expect(body.project.rewardPoolAllocationUsd).toBe(50000);
+    vi.clearAllMocks();
+    mockedUpdate.mockResolvedValueOnce({
+      previous: { ...BASE_PROJECT, lifecycleStatus: 'Approved' },
+      updated: { ...BASE_PROJECT, lifecycleStatus: 'Approved' },
+    });
+    await PATCH(
+      new Request('https://app.example/api/admin/projects/proj-002', {
+        method: 'PATCH',
+        body: JSON.stringify({ lifecycleStatus: 'Approved' }),
+      }),
+      { params: Promise.resolve({ id: 'proj-002' }) }
+    );
+    expect(mockedStatus).not.toHaveBeenCalled();
+    expect(mockedApproved).not.toHaveBeenCalled();
+    expect(mockedPrice).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@
  * store for a database layer without changing callers.
  */
 
+import { StrKey } from '@stellar/stellar-sdk';
 import type {
   ApplyForCreditLineInput,
   CreditLine,
@@ -90,6 +91,28 @@ export function applyForCreditLine(input: ApplyForCreditLineInput): CreditLine {
   }
 
   const now = new Date().toISOString();
+  if (
+    input.farmerWalletAddress !== undefined &&
+    !StrKey.isValidEd25519PublicKey(input.farmerWalletAddress.trim())
+  ) {
+    throw new FinancingError(
+      'farmerWalletAddress must be a valid Stellar address',
+      400,
+      'invalid_address'
+    );
+  }
+  if (input.kycVerified === false) {
+    throw new FinancingError(
+      'Farmer KYC verification is required before financing',
+      422,
+      'kyc_required'
+    );
+  }
+  const collateralizedCredits = input.collateralizedCredits ?? 0;
+  if (!Number.isFinite(collateralizedCredits) || collateralizedCredits < 0) {
+    throw new FinancingError('collateralizedCredits must be a non-negative number');
+  }
+
   const principal = round2(input.amountUsd);
   const line: CreditLine = {
     id: nextId('credit'),
@@ -104,6 +127,14 @@ export function applyForCreditLine(input: ApplyForCreditLineInput): CreditLine {
     repayments: [],
     createdAt: now,
     updatedAt: now,
+    farmerWalletAddress: input.farmerWalletAddress?.trim(),
+    kycApplicationId: input.kycApplicationId?.trim(),
+    collateralizedCredits,
+    escrow: {
+      state: 'pending_contract',
+      contractId: process.env.NEXT_PUBLIC_CONTRACT_FARMER_ESCROW ?? null,
+      initiatedAt: now,
+    },
   };
   store.set(line.id, line);
   return line;
@@ -127,6 +158,8 @@ function transition(id: string, from: CreditLine['status'], to: CreditLine['stat
     throw new FinancingError(`Credit line must be ${from} (is ${line.status})`, 409, 'conflict');
   }
   line.status = to;
+  if (to === 'disbursed') line.escrow.state = 'funded';
+  if (to === 'repaid') line.escrow.state = 'repaid';
   line.updatedAt = new Date().toISOString();
   return line;
 }

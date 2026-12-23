@@ -105,10 +105,7 @@ export function GET(request: Request): NextResponse {
         { status: 404, headers: headers() }
       );
     }
-    return NextResponse.json(
-      { success: true, riskScore: calculateProjectRiskScore(input) },
-      { headers: headers() }
-    );
+    return NextResponse.json(calculateProjectRiskScore(input), { headers: headers() });
   }
 
   if (rating && !RATINGS.includes(rating as RiskRating)) {
@@ -119,14 +116,14 @@ export function GET(request: Request): NextResponse {
   }
 
   const ranked = rankProjectsByRisk(SAMPLE_PROJECT_RISK_INPUTS);
-  const projects = rating ? ranked.filter((p) => p.rating === rating) : ranked;
-  const paginatedProjects = projects.slice(offset, offset + limit);
+  const filteredProjects = rating ? ranked.filter((p) => p.rating === rating) : ranked;
+  const paginatedProjects = filteredProjects.slice(offset, offset + limit);
 
   return NextResponse.json(
     {
       success: true,
-      data: paginatedProjects,
-      total: projects.length,
+      projects: paginatedProjects,
+      total: filteredProjects.length,
       limit,
       offset,
     },
@@ -157,13 +154,10 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const score = calculateProjectRiskScore(parsed.data as ProjectRiskInput);
-  return NextResponse.json(
-    { success: true, riskScore: score },
-    {
-      headers: {
-        'Cache-Control': 'no-store',
-        ...(apiVersionHeaders('v2') as Record<string, string>),
-      },
-    }
-  );
+  return NextResponse.json(score, {
+    headers: {
+      'Cache-Control': 'no-store',
+      ...(apiVersionHeaders('v2') as Record<string, string>),
+    },
+  });
 }

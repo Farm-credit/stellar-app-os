@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  BatchValidationError,
   buildBatchedCarbonCreditPurchase,
   listBatchExecutions,
   type BatchPurchaseItem,
@@ -20,10 +21,23 @@ export async function POST(request: Request) {
       );
     }
 
+    if (network !== 'testnet' && network !== 'mainnet') {
+      return NextResponse.json(
+        { error: 'network must be either "testnet" or "mainnet".' },
+        { status: 400 }
+      );
+    }
+
     // Validate purchase items
     for (let i = 0; i < purchases.length; i++) {
       const p = purchases[i];
-      if (!p.buyerPublicKey || !p.sellerPublicKey || !p.amount || !p.priceUsdc) {
+      if (
+        !p ||
+        !p.buyerPublicKey ||
+        !p.sellerPublicKey ||
+        p.amount == null ||
+        p.priceUsdc == null
+      ) {
         return NextResponse.json(
           {
             error: `Purchase at index ${i} is missing required fields (buyerPublicKey, sellerPublicKey, amount, priceUsdc).`,
@@ -36,7 +50,7 @@ export async function POST(request: Request) {
     const batchResult = await buildBatchedCarbonCreditPurchase(
       purchases as BatchPurchaseItem[],
       sponsorPublicKey,
-      network === 'mainnet' ? 'mainnet' : 'testnet'
+      network
     );
 
     logger.info('[api:v2:marketplace:batch-purchase] Processed purchase batch', {
@@ -54,6 +68,9 @@ export async function POST(request: Request) {
       { status: 201 }
     );
   } catch (error) {
+    if (error instanceof BatchValidationError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     logger.error('[api:v2:marketplace:batch-purchase] Batch creation failed', { error });
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Internal Server Error' },

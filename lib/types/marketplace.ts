@@ -9,6 +9,8 @@
  * Requirements: Issue #23 - Marketplace Listings
  */
 
+import type { SellerTrustScore } from '@/lib/marketplace/seller-trust-score';
+
 export type ProjectType =
   | 'Reforestation'
   | 'Renewable Energy'
@@ -60,6 +62,9 @@ export interface Auction {
 
   /** Seller's display name */
   sellerName: string;
+
+  /** Computed seller trust score & verification status (optional when loaded live) */
+  sellerTrustScore?: SellerTrustScore;
 
   /** Project name */
   projectName: string;
@@ -436,6 +441,80 @@ export interface RenewalDocumentSummary {
 }
 
 /**
+ * Lifecycle status of a marketplace listing in the create-and-publish flow
+ */
+export type ListingStatus = 'draft' | 'pending' | 'published' | 'failed';
+
+/**
+ * Type of carbon credit being listed
+ */
+export type CreditType =
+  | 'Avoidance'
+  | 'Removal'
+  | 'Reduction'
+  | 'Sequestration'
+  | 'Renewable Energy';
+
+/**
+ * Verification method used to certify the carbon credits
+ */
+export type VerificationMethod =
+  | 'Third-Party Audit'
+  | 'Satellite Monitoring'
+  | 'On-Site Inspection'
+  | 'Registry Verification'
+  | 'Self-Reported';
+
+/**
+ * Form values for creating a new carbon credit listing
+ */
+export interface CreateListingFormValues {
+  /** Type of carbon credit being listed */
+  creditType: CreditType;
+
+  /** Quantity of credits to list (in tons CO₂) */
+  quantity: number;
+
+  /** Price per ton in USD */
+  pricePerTon: number;
+
+  /** Verification method used to certify the credits */
+  verificationMethod: VerificationMethod;
+
+  /** Identifier of the verified project the credits originate from */
+  projectId: string;
+
+  /** Display name of the project */
+  projectName: string;
+
+  /** Vintage year of the credits */
+  vintageYear: number;
+
+  /** Project location */
+  location: string;
+}
+
+/**
+ * Payload sent to the API layer when creating and publishing a listing
+ */
+export type CreateListingPayload = CreateListingFormValues & {
+  /** Seller's public key or identifier */
+  sellerId: string;
+
+  /** Seller's display name */
+  sellerName: string;
+
+  /** Project type/category */
+  projectType: ProjectType;
+
+  /** Verification standard */
+  verificationStatus: VerificationStatus;
+
+  /** ISO 8601 date string when the listing closes */
+  closingAt: string;
+};
+
+/**
  * Core marketplace listing data structure
  */
 export interface MarketplaceListing {
@@ -447,6 +526,9 @@ export interface MarketplaceListing {
 
   /** Seller's display name */
   sellerName: string;
+
+  /** Computed seller trust score & verification status (optional when loaded live) */
+  sellerTrustScore?: SellerTrustScore;
 
   /** Project name */
   projectName: string;
@@ -498,6 +580,21 @@ export interface MarketplaceListing {
 
   /** Whether the reserve price has been met (auction listings only) */
   reserveMet?: boolean;
+
+  /** Lifecycle status of the listing in the create-and-publish flow */
+  listingStatus?: ListingStatus;
+
+  /** Type of carbon credit being listed */
+  creditType?: CreditType;
+
+  /** Verification method used to certify the credits */
+  verificationMethod?: VerificationMethod;
+
+  /** Identifier of the verified project the credits originate from */
+  projectId?: string;
+
+  /** Identifier of the listing on the Stellar network (once published) */
+  stellarListingId?: string;
 
   /** Auction details (auction listings only) */
   auction?: {
