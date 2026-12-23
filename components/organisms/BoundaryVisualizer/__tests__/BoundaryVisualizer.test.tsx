@@ -264,12 +264,12 @@ describe('BoundaryVisualizer', () => {
     );
 
     resolveVerify({
-      transactionHash: '0xstellar_tx_999',
+      transactionHash: 'a'.repeat(64),
       message: 'Verified on Soroban testnet',
     });
 
     expect(await screen.findByText(/verified on soroban testnet/i)).toBeInTheDocument();
-    expect(screen.getByText(/0xstellar_tx_999/i)).toBeInTheDocument();
+    expect(screen.getByText(/a{64}/i)).toBeInTheDocument();
 
     // Test failure state
     const failingVerifier = vi.fn().mockRejectedValue(new Error('Soroban RPC simulation failed'));
