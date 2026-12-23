@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { Keypair } from '@stellar/stellar-sdk';
 import { FlightLogParseError, parseFlightLog } from '@/lib/geo/flightLogParser';
 import { submitPerimeterProofToContract } from '@/lib/stellar/locationProof';
+import { verifyWalletMessage } from '@/lib/auth/verifyWalletMessage';
 import type { NetworkType } from '@/lib/types/wallet';
 
 export const runtime = 'nodejs';
@@ -78,13 +78,8 @@ export async function POST(request: Request) {
     }
 
     const payload = signedPayload(input, parsed.perimeterCommitmentHash);
-    let signature: Buffer;
     try {
-      signature = Buffer.from(input.signature, 'base64');
-      if (signature.length !== 64 || !Keypair.fromPublicKey(input.farmerId).verify(
-        Buffer.from(payload, 'utf8'),
-        signature
-      )) {
+      if (!verifyWalletMessage(input.farmerId, payload, input.signature, 'sep53')) {
         return NextResponse.json({ error: 'Invalid farmer authorization signature' }, { status: 401 });
       }
     } catch {
