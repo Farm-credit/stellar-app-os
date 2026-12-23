@@ -392,6 +392,9 @@ impl EndowmentStream {
 }
 
 #[cfg(test)]
+mod edge_case_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::{testutils::{Address as _, Ledger}, Address, Env};
