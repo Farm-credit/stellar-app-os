@@ -2226,6 +2226,9 @@ impl CarbonMarketplace {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod proptests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::{
