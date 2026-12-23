@@ -59,6 +59,8 @@ use soroban_sdk::{
 
 /// Minimum number of vertices required for a valid polygon.
 const MIN_VERTICES: u32 = 3;
+const MAX_ZONE_VERTICES: u32 = 128;
+const MAX_PERIMETER_VERTICES: u32 = 64;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -156,6 +158,14 @@ impl LocationProof {
         if vertices.len() < MIN_VERTICES {
             panic!("polygon too few vertices");
         }
+        if vertices.len() > MAX_ZONE_VERTICES {
+            panic!("polygon too many vertices");
+        }
+        Self::validate_zone_coordinates(&vertices);
+        if vertices.len() > MAX_ZONE_VERTICES {
+            panic!("polygon too many vertices");
+        }
+        Self::validate_zone_coordinates(&vertices);
 
         let zone = AfforestationZone {
             zone_id,
@@ -305,7 +315,7 @@ impl LocationProof {
     ) {
         Self::require_admin(&env);
 
-        if perimeter.len() < 8 || perimeter.len() > 130 || perimeter.len() % 2 != 0 {
+        if perimeter.len() < 8 || perimeter.len() > (MAX_PERIMETER_VERTICES + 1) * 2 || perimeter.len() % 2 != 0 {
             panic!("invalid perimeter ring");
         }
 
@@ -328,6 +338,9 @@ impl LocationProof {
         while i < point_count - 1 {
             let lat = perimeter.get(i * 2).unwrap();
             let lon = perimeter.get(i * 2 + 1).unwrap();
+            if lat < -90_000_000 || lat > 90_000_000 || lon < -180_000_000 || lon > 180_000_000 {
+                panic!("perimeter coordinate out of range");
+            }
             if !Self::point_in_polygon(&env, lat, lon, &zone.vertices) {
                 panic_with_error!(&env, HarvestaError::PointOutsidePolygon);
             }
@@ -371,8 +384,8 @@ impl LocationProof {
 
     /// Submit a ZK location proof using the original boolean `in_region` flag.
     ///
-    /// Preserved for backward compatibility.  New integrations should prefer
-    /// `submit_proof_in_zone` which performs on-chain polygon validation.
+    /// Preserved for backward compatibility. New perimeter integrations should
+    /// use `submit_perimeter_proof` to validate the complete ring on-chain.
     ///
     /// `commitment` — SHA-256(lat_i32_be || lon_i32_be || farmer_id_xdr || nonce_be)
     /// `in_region`  — true iff the prover verified the point is in Northern Nigeria
@@ -430,6 +443,19 @@ impl LocationProof {
             .get(&symbol_short!("ADMIN"))
             .unwrap_or_else(|| panic_with_error!(env, HarvestaError::NotInitialized));
         admin.require_auth();
+    }
+
+    fn validate_zone_coordinates(vertices: &Vec<Vertex>) {
+        let mut i = 0u32;
+        while i < vertices.len() {
+            let vertex = vertices.get(i).unwrap();
+            if vertex.lat < -90_000_000 || vertex.lat > 90_000_000
+                || vertex.lon < -180_000_000 || vertex.lon > 180_000_000
+            {
+                panic!("zone coordinate out of range");
+            }
+            i += 1;
+        }
     }
 
     /// Returns true only for a proper crossing (touching endpoints are allowed).
@@ -861,6 +887,38 @@ mod tests {
             10_500_000i32, 7_500_000i32,
             10_500_000i32, 8_500_000i32,
             9_500_000i32, 8_500_000i32,
+        ];
+        client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #76)")]
+    fn test_perimeter_edge_crossing_concave_zone_notch_is_rejected() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, LocationProof);
+        let client = LocationProofClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let l_shape = vec![
+            &env,
+            v(0, 0),
+            v(0, 2_000_000),
+            v(1_000_000, 2_000_000),
+            v(1_000_000, 1_000_000),
+            v(2_000_000, 1_000_000),
+            v(2_000_000, 0),
+        ];
+        client.register_zone(&1u32, &l_shape, &zone_name(&env, "L-shape"));
+        let farmer = Address::generate(&env);
+        let c = commitment(&env, 63);
+        // Every vertex is in the L, but the first edge cuts through its notch.
+        let ring = vec![
+            &env,
+            1_800_000i32, 500_000i32,
+            500_000i32, 1_800_000i32,
+            200_000i32, 200_000i32,
+            1_800_000i32, 500_000i32,
         ];
         client.submit_perimeter_proof(&farmer, &c, &ring, &1u64, &1u32);
     }
