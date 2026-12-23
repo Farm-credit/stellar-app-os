@@ -156,3 +156,100 @@ fn test_distribute_above_pool_cap_panics() {
     client.open_quarter(&period);
     client.distribute(&period, &farmer, &1_i128); // snapshot is 0
 }
+
+#[test]
+fn test_matching_pool_contribution_funds_quarter_snapshot() {
+    let (env, admin, token, farmer) = setup_env();
+    let contract_id = register(&env);
+    let client = BonusPoolClient::new(&env, &contract_id);
+    client.initialize(&admin, &token, &100_u32);
+
+    // Lead benefactor seeds the matching pool before the quarter opens.
+    let lead_benefactor = Address::generate(&env);
+    let co_sponsor = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&lead_benefactor, &50_000);
+    StellarAssetClient::new(&env, &token).mint(&co_sponsor, &25_000);
+
+    client.contribute(&lead_benefactor, &1_u64, &30_000);
+    client.contribute(&co_sponsor, &2_u64, &20_000);
+    assert_eq!(client.get_pool_balance(), 50_000);
+    assert_eq!(client.get_total_contributions(), 50_000);
+
+    let period = 20_263_u32;
+    client.record_performance(&farmer, &period, &1_200_i128, &1_000_i128);
+    client.open_quarter(&period);
+
+    let quarter = client.get_quarter(&period).unwrap();
+    assert_eq!(quarter.pool_at_open, 50_000);
+    assert!(!quarter.closed);
+}
+
+#[test]
+fn test_matching_pool_distribution_after_contribution() {
+    let (env, admin, token, farmer) = setup_env();
+    let contract_id = register(&env);
+    let client = BonusPoolClient::new(&env, &contract_id);
+    client.initialize(&admin, &token, &100_u32);
+
+    let benefactor = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&benefactor, &10_000);
+    client.contribute(&benefactor, &11_u64, &10_000);
+
+    let period = 20_264_u32;
+    client.record_performance(&farmer, &period, &2_000_i128, &1_000_i128);
+    client.open_quarter(&period);
+
+    // The quarter snapshot captures the matching pool funded above.
+    assert_eq!(client.get_quarter(&period).unwrap().pool_at_open, 10_000);
+
+    client.distribute(&period, &farmer, &1_000_i128);
+    assert!(client.has_claimed(&farmer, &period));
+    assert_eq!(client.get_pool_balance(), 9_000);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #11)")]
+fn test_matching_pool_distribution_rejects_overdraw() {
+    let (env, admin, token, farmer) = setup_env();
+    let contract_id = register(&env);
+    let client = BonusPoolClient::new(&env, &contract_id);
+    client.initialize(&admin, &token, &100_u32);
+
+    let benefactor = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&benefactor, &5_000);
+    client.contribute(&benefactor, &12_u64, &5_000);
+
+    let period = 20_265_u32;
+    client.record_performance(&farmer, &period, &2_000_i128, &1_000_i128);
+    client.open_quarter(&period);
+
+    // Requesting more than the funded matching pool must be rejected.
+    client.distribute(&period, &farmer, &6_000_i128);
+}
+
+#[test]
+fn test_matching_pool_contributions_accumulate_across_quarters() {
+    let (env, admin, token, farmer) = setup_env();
+    let contract_id = register(&env);
+    let client = BonusPoolClient::new(&env, &contract_id);
+    client.initialize(&admin, &token, &100_u32);
+
+    let benefactor = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&benefactor, &20_000);
+
+    let first_period = 20_261_u32;
+    client.contribute(&benefactor, &21_u64, &8_000);
+    client.record_performance(&farmer, &first_period, &1_500_i128, &1_000_i128);
+    client.open_quarter(&first_period);
+    assert_eq!(client.get_quarter(&first_period).unwrap().pool_at_open, 8_000);
+    client.close_quarter(&first_period);
+
+    // A later contribution tops up the pool for the next quarter.
+    client.contribute(&benefactor, &22_u64, &4_000);
+    assert_eq!(client.get_pool_balance(), 12_000);
+
+    let second_period = 20_262_u32;
+    client.record_performance(&farmer, &second_period, &1_800_i128, &1_000_i128);
+    client.open_quarter(&second_period);
+    assert_eq!(client.get_quarter(&second_period).unwrap().pool_at_open, 12_000);
+}

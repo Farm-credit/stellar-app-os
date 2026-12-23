@@ -31,7 +31,13 @@ export async function POST(request: Request) {
     // Validate purchase items
     for (let i = 0; i < purchases.length; i++) {
       const p = purchases[i];
-      if (!p || !p.buyerPublicKey || !p.sellerPublicKey || p.amount == null || p.priceUsdc == null) {
+      if (
+        !p ||
+        !p.buyerPublicKey ||
+        !p.sellerPublicKey ||
+        p.amount == null ||
+        p.priceUsdc == null
+      ) {
         return NextResponse.json(
           {
             error: `Purchase at index ${i} is missing required fields (buyerPublicKey, sellerPublicKey, amount, priceUsdc).`,

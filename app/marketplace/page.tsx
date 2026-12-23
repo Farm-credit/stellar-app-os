@@ -1,8 +1,9 @@
-'use client';
+﻿'use client';
 
-import { useCallback, useMemo, Suspense } from 'react';
+import { useCallback, useMemo, useState, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { MarketplaceGrid } from '@/components/organisms/MarketplaceGrid/MarketplaceGrid';
 import { MarketplaceNewsFeed } from '@/components/organisms/MarketplaceNewsFeed/MarketplaceNewsFeed';
 import { MarketplaceFilters } from '@/components/molecules/MarketplaceFilters';
@@ -11,13 +12,27 @@ import { Text } from '@/components/atoms/Text';
 import { Button } from '@/components/atoms/Button';
 import { Select } from '@/components/atoms/Select';
 import Link from 'next/link';
-import { getMockMarketplaceListings } from '@/lib/api/mock/marketplaceListings';
+import { useQuery } from '@tanstack/react-query';
 import { filterByVintageRange } from '@/lib/utils/vintageEligibility';
-import type { FundingStatus, ProjectType, SortOption } from '@/lib/types/marketplace';
+import type {
+  FundingStatus,
+  MarketplaceListing,
+  ProjectType,
+  SortOption,
+} from '@/lib/types/marketplace';
+import {
+  MARKETPLACE_FILTER_PARAM_KEYS,
+  parseMarketplaceFilters,
+  serializeMarketplaceFilters,
+  type MarketplaceFilterState,
+} from '@/lib/marketplace/filterParams';
 import { CertificationFilter } from '@/components/marketplace/CertificationFilter';
 import { credentialsForListing } from '@/lib/services/farmer-credentials';
 import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
+import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
+import { getPublishedListings } from '@/lib/services/carbonCreditListings';
+import { useWallet } from '@/hooks/useWallet';
 
 const MarketplaceChart = dynamic(
   () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
@@ -86,6 +101,52 @@ function normalizeVintageYear(value?: string | null): number | null {
   return Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100 ? parsed : null;
 }
 
+interface MarketplaceListingsResponse {
+  listings: MarketplaceListing[];
+  projectTypes: ProjectType[];
+  locations: string[];
+  fundingStatuses: FundingStatus[];
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalListings: number;
+  };
+}
+
+async function fetchMarketplaceListings(
+  filters: MarketplaceFilterState,
+  page: number,
+  sortBy: SortOption,
+  searchQuery: string
+): Promise<MarketplaceListingsResponse> {
+  const params = new URLSearchParams();
+  params.set('page', String(page));
+  params.set('sort', sortBy);
+  if (searchQuery) params.set('search', searchQuery);
+  if (filters.type) params.set('type', filters.type);
+  if (filters.fundingStatus) params.set('fundingStatus', filters.fundingStatus);
+  if (filters.kind) params.set('kind', filters.kind);
+  if (filters.provider) params.set('provider', filters.provider);
+  if (filters.certification) params.set('certification', filters.certification);
+  if (filters.vintageMin !== null) params.set('vintageMin', String(filters.vintageMin));
+  if (filters.vintageMax !== null) params.set('vintageMax', String(filters.vintageMax));
+  if (filters.priceMin !== null) params.set('priceMin', String(filters.priceMin));
+  if (filters.priceMax !== null) params.set('priceMax', String(filters.priceMax));
+  filters.regions.forEach((region) => params.append('region', region));
+  filters.species.forEach((species) => params.append('species', species));
+  filters.methodologies.forEach((methodology) => params.append('methodology', methodology));
+
+  const response = await fetch(`/api/marketplace/listings?${params.toString()}`, {
+    headers: { Accept: 'application/json' },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Failed to load marketplace listings (${response.status})`);
+  }
+
+  return (await response.json()) as MarketplaceListingsResponse;
+}
+
 function normalizeCertificationProvider(provider?: string | null): CertificationProvider | null {
   if (CERTIFICATION_PROVIDERS.includes(provider as CertificationProvider)) {
     return provider as CertificationProvider;
@@ -97,10 +158,16 @@ function normalizeCertificationProvider(provider?: string | null): Certification
 function MarketplacePageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  const { wallet } = useWallet();
+  const isConnected = !!wallet?.isConnected;
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [publishedListings, setPublishedListings] = useState<MarketplaceListing[]>(() =>
+    getPublishedListings()
+  );
 
   const currentPage = normalizePage(searchParams.get('page'));
   const selectedType = (searchParams.get('type') as ProjectType) || null;
-  const selectedLocation = searchParams.get('location') || null;
   const selectedFundingStatus = normalizeFundingStatus(searchParams.get('fundingStatus'));
   const selectedCertification =
     (searchParams.get('certification') as SustainabilityCertification) || null;
@@ -113,21 +180,49 @@ function MarketplacePageContent() {
   const selectedVintageMin = normalizeVintageYear(searchParams.get('vintageMin'));
   const selectedVintageMax = normalizeVintageYear(searchParams.get('vintageMax'));
 
-  const data = useMemo(
+  const filterState = useMemo<MarketplaceFilterState>(
     () =>
-      getMockMarketplaceListings({
-        page: currentPage,
-        projectType: selectedType,
-        sortBy,
-        searchQuery,
-        location: selectedLocation,
+      parseMarketplaceFilters(searchParams, {
+        type: selectedType,
         fundingStatus: selectedFundingStatus,
+        certification: selectedCertification,
+        kind: selectedListingKind,
+        provider: selectedCertificationProvider,
+        vintageMin: selectedVintageMin,
+        vintageMax: selectedVintageMax,
       }),
-    [currentPage, selectedType, sortBy, searchQuery, selectedLocation, selectedFundingStatus]
+    [
+      searchParams,
+      selectedType,
+      selectedFundingStatus,
+      selectedCertification,
+      selectedListingKind,
+      selectedCertificationProvider,
+      selectedVintageMin,
+      selectedVintageMax,
+    ]
   );
 
+  const listingsQuery = useQuery({
+    queryKey: ['marketplace-listings', currentPage, sortBy, searchQuery, filterState],
+    queryFn: () => fetchMarketplaceListings(filterState, currentPage, sortBy, searchQuery),
+    staleTime: 30_000,
+  });
+
+  const data = listingsQuery.data ?? {
+    listings: [],
+    projectTypes: [],
+    locations: [],
+    fundingStatuses: [],
+    pagination: { currentPage, totalPages: 1, totalListings: 0 },
+  };
+
   const certificationFilteredListings = useMemo(() => {
-    let listings = data.listings;
+    const publishedIds = new Set(publishedListings.map((listing) => listing.id));
+    let listings = [
+      ...publishedListings,
+      ...data.listings.filter((listing) => !publishedIds.has(listing.id)),
+    ];
 
     if (selectedCertification) {
       listings = listings.filter((listing) =>
@@ -159,6 +254,7 @@ function MarketplacePageContent() {
     return listings;
   }, [
     data.listings,
+    publishedListings,
     selectedCertification,
     selectedListingKind,
     selectedCertificationProvider,
@@ -169,18 +265,22 @@ function MarketplacePageContent() {
     () =>
       [
         selectedType,
-        selectedLocation,
+        filterState.regions.length > 0,
+        filterState.species.length > 0,
+        filterState.methodologies.length > 0,
         selectedFundingStatus,
         selectedCertification,
         selectedListingKind,
         selectedCertificationProvider,
         selectedVintageMin,
         selectedVintageMax,
+        filterState.priceMin,
+        filterState.priceMax,
         searchQuery,
       ].filter(Boolean).length,
     [
       selectedType,
-      selectedLocation,
+      filterState,
       selectedFundingStatus,
       selectedCertification,
       selectedListingKind,
@@ -195,7 +295,6 @@ function MarketplacePageContent() {
     (params: {
       page?: number;
       type?: ProjectType | null;
-      location?: string | null;
       fundingStatus?: FundingStatus | null;
       sort?: SortOption;
       search?: string;
@@ -204,12 +303,16 @@ function MarketplacePageContent() {
       provider?: CertificationProvider | null;
       vintageMin?: number | null;
       vintageMax?: number | null;
+      regions?: string[];
+      species?: string[];
+      methodologies?: string[];
+      priceMin?: number | null;
+      priceMax?: number | null;
     }) => {
       const newParams = new URLSearchParams();
 
       const page = params.page ?? currentPage;
       const type = params.type !== undefined ? params.type : selectedType;
-      const location = params.location !== undefined ? params.location : selectedLocation;
       const fundingStatus =
         params.fundingStatus !== undefined ? params.fundingStatus : selectedFundingStatus;
       const sort = params.sort ?? sortBy;
@@ -223,10 +326,15 @@ function MarketplacePageContent() {
         params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
       const vintageMax =
         params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
+      const regions = params.regions !== undefined ? params.regions : filterState.regions;
+      const species = params.species !== undefined ? params.species : filterState.species;
+      const methodologies =
+        params.methodologies !== undefined ? params.methodologies : filterState.methodologies;
+      const priceMin = params.priceMin !== undefined ? params.priceMin : filterState.priceMin;
+      const priceMax = params.priceMax !== undefined ? params.priceMax : filterState.priceMax;
 
       if (page > 1) newParams.set('page', page.toString());
       if (type) newParams.set('type', type);
-      if (location) newParams.set('location', location);
       if (fundingStatus) newParams.set('fundingStatus', fundingStatus);
       if (sort !== 'date-newest') newParams.set('sort', sort);
       if (search) newParams.set('search', search);
@@ -235,6 +343,19 @@ function MarketplacePageContent() {
       if (provider) newParams.set('provider', provider);
       if (vintageMin !== null) newParams.set('vintageMin', vintageMin.toString());
       if (vintageMax !== null) newParams.set('vintageMax', vintageMax.toString());
+      if (priceMin !== null) newParams.set('priceMin', priceMin.toString());
+      if (priceMax !== null) newParams.set('priceMax', priceMax.toString());
+
+      serializeMarketplaceFilters(
+        {
+          regions,
+          species,
+          methodologies,
+          priceMin,
+          priceMax,
+        },
+        newParams
+      );
 
       const queryString = newParams.toString();
       const newUrl = queryString ? `/marketplace?${queryString}` : '/marketplace';
@@ -243,7 +364,6 @@ function MarketplacePageContent() {
     [
       currentPage,
       selectedType,
-      selectedLocation,
       selectedFundingStatus,
       sortBy,
       searchQuery,
@@ -252,6 +372,7 @@ function MarketplacePageContent() {
       selectedCertificationProvider,
       selectedVintageMin,
       selectedVintageMax,
+      filterState,
       router,
     ]
   );
@@ -263,11 +384,89 @@ function MarketplacePageContent() {
     [updateUrlParams]
   );
 
-  const handleLocationChange = useCallback(
-    (location: string | null) => {
-      updateUrlParams({ location, page: 1 });
-    },
+  const handleRegionsChange = useCallback(
+    (regions: string[]) => updateUrlParams({ regions, page: 1 }),
     [updateUrlParams]
+  );
+
+  const handleSpeciesChange = useCallback(
+    (species: string[]) => updateUrlParams({ species, page: 1 }),
+    [updateUrlParams]
+  );
+
+  const handleMethodologiesChange = useCallback(
+    (methodologies: string[]) => updateUrlParams({ methodologies, page: 1 }),
+    [updateUrlParams]
+  );
+
+  const handlePriceMinChange = useCallback(
+    (priceMin: number | null) => updateUrlParams({ priceMin, page: 1 }),
+    [updateUrlParams]
+  );
+
+  const handlePriceMaxChange = useCallback(
+    (priceMax: number | null) => updateUrlParams({ priceMax, page: 1 }),
+    [updateUrlParams]
+  );
+
+  const handleRemoveFilter = useCallback(
+    (key: (typeof MARKETPLACE_FILTER_PARAM_KEYS)[number], value?: string) => {
+      switch (key) {
+        case 'region':
+          updateUrlParams({
+            regions: value ? filterState.regions.filter((item) => item !== value) : [],
+            page: 1,
+          });
+          break;
+        case 'species':
+          updateUrlParams({
+            species: value ? filterState.species.filter((item) => item !== value) : [],
+            page: 1,
+          });
+          break;
+        case 'methodology':
+          updateUrlParams({
+            methodologies: value
+              ? filterState.methodologies.filter((item) => item !== value)
+              : [],
+            page: 1,
+          });
+          break;
+        case 'priceMin':
+          updateUrlParams({ priceMin: null, page: 1 });
+          break;
+        case 'priceMax':
+          updateUrlParams({ priceMax: null, page: 1 });
+          break;
+        case 'vintageMin':
+          updateUrlParams({ vintageMin: null, page: 1 });
+          break;
+        case 'vintageMax':
+          updateUrlParams({ vintageMax: null, page: 1 });
+          break;
+        case 'type':
+          updateUrlParams({ type: null, page: 1 });
+          break;
+        case 'fundingStatus':
+          updateUrlParams({ fundingStatus: null, page: 1 });
+          break;
+        case 'certification':
+          updateUrlParams({ certification: null, page: 1 });
+          break;
+        case 'kind':
+          updateUrlParams({ kind: null, page: 1 });
+          break;
+        case 'provider':
+          updateUrlParams({ provider: null, page: 1 });
+          break;
+        case 'search':
+          updateUrlParams({ search: '', page: 1 });
+          break;
+        default:
+          break;
+      }
+    },
+    [filterState, updateUrlParams]
   );
 
   const handleFundingStatusChange = useCallback(
@@ -316,17 +515,30 @@ function MarketplacePageContent() {
     [updateUrlParams]
   );
 
+  const handleListingPublished = useCallback(
+    (listing: MarketplaceListing) => {
+      setPublishedListings((prev) => [listing, ...prev.filter((item) => item.id !== listing.id)]);
+      queryClient.invalidateQueries({ queryKey: ['marketplace-listings'] });
+      setIsCreateOpen(false);
+    },
+    [queryClient]
+  );
+
   const handleClearAllFilters = useCallback(() => {
     updateUrlParams({
       page: 1,
       type: null,
-      location: null,
       fundingStatus: null,
       certification: null,
       kind: null,
       provider: null,
       vintageMin: null,
       vintageMax: null,
+      regions: [],
+      species: [],
+      methodologies: [],
+      priceMin: null,
+      priceMax: null,
       search: '',
       sort: 'date-newest',
     });
@@ -345,19 +557,28 @@ function MarketplacePageContent() {
           </Text>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            className="text-xs cursor-pointer"
+            onClick={() => setIsCreateOpen(true)}
+            disabled={!isConnected}
+            title={isConnected ? undefined : 'Connect your wallet to list carbon credits'}
+          >
+            List carbon credits
+          </Button>
           <Link href="/marketplace/corporate">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🏢 Corporate Program
+              ðŸ¢ Corporate Program
             </Button>
           </Link>
           <Link href="/projects/map">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🗺 Offset Map
+              ðŸ—º Offset Map
             </Button>
           </Link>
-          <Link href="/marketplace/auctions/new">
+          <Link href="/marketplace/auctions">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
-              🔨 Create Auction
+              ðŸ”¨ Create Auction
             </Button>
           </Link>
           <Link href="/marketplace/bulk">
@@ -372,6 +593,38 @@ function MarketplacePageContent() {
           </Link>
         </div>
       </header>
+
+      {isCreateOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="List carbon credits"
+        >
+          <div className="my-8 w-full max-w-2xl rounded-3xl border border-border bg-background p-6 shadow-xl">
+            <div className="mb-4 flex items-center justify-between gap-4">
+              <Text variant="h3" as="h2">
+                List carbon credits
+              </Text>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-xs cursor-pointer"
+                onClick={() => setIsCreateOpen(false)}
+              >
+                Close
+              </Button>
+            </div>
+            {isConnected ? (
+              <CreateListingForm onPublished={handleListingPublished} />
+            ) : (
+              <Text variant="muted" as="p">
+                Connect your wallet to list carbon credits from verified projects.
+              </Text>
+            )}
+          </div>
+        </div>
+      )}
 
       <MarketplaceNewsFeed />
 
@@ -390,16 +643,25 @@ function MarketplacePageContent() {
             locations={data.locations}
             fundingStatuses={data.fundingStatuses}
             selectedType={selectedType}
-            selectedLocation={selectedLocation}
+            selectedRegions={filterState.regions}
+            selectedSpecies={filterState.species}
+            selectedMethodologies={filterState.methodologies}
             selectedFundingStatus={selectedFundingStatus}
+            selectedPriceMin={filterState.priceMin}
+            selectedPriceMax={filterState.priceMax}
             sortBy={sortBy}
             searchQuery={searchQuery}
             activeFilterCount={activeFilterCount}
             onTypeChange={handleTypeChange}
-            onLocationChange={handleLocationChange}
+            onRegionsChange={handleRegionsChange}
+            onSpeciesChange={handleSpeciesChange}
+            onMethodologiesChange={handleMethodologiesChange}
             onFundingStatusChange={handleFundingStatusChange}
+            onPriceMinChange={handlePriceMinChange}
+            onPriceMaxChange={handlePriceMaxChange}
             onSortChange={handleSortChange}
             onSearchChange={handleSearchChange}
+            onRemoveFilter={handleRemoveFilter}
             onClearAllFilters={handleClearAllFilters}
           />
           <div className="mt-4 rounded-3xl border border-border bg-background p-4 lg:p-6">
@@ -525,11 +787,23 @@ function MarketplacePageContent() {
 
         <section className="space-y-6">
           <div className="rounded-3xl border border-border bg-background p-6">
-            <Text variant="small" className="text-muted-foreground">
-              {data.pagination.totalListings === 0
-                ? 'No listings match your filters.'
-                : `Showing ${certificationFilteredListings.length} of ${data.pagination.totalListings} listings`}
-            </Text>
+            {listingsQuery.isLoading ? (
+              <Text variant="small" className="text-muted-foreground">
+                Loading listingsâ€¦
+              </Text>
+            ) : listingsQuery.isError ? (
+              <Text variant="small" className="text-destructive" role="alert">
+                Unable to load marketplace listings. Please try again.
+              </Text>
+            ) : (
+              <Text variant="small" className="text-muted-foreground">
+                {certificationFilteredListings.length === 0
+                  ? 'No listings match your filters.'
+                  : `Showing ${certificationFilteredListings.length} of ${
+                      data.pagination.totalListings + publishedListings.length
+                    } listings`}
+              </Text>
+            )}
           </div>
 
           <MarketplaceGrid listings={certificationFilteredListings} currentUserId={null} />
@@ -556,3 +830,6 @@ export default function MarketplacePage() {
     </Suspense>
   );
 }
+
+
+

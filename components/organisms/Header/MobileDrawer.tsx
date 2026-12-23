@@ -32,6 +32,7 @@ import {
   LayoutDashboard,
   History,
   Users,
+  Building2,
   MessageCircle,
   Banknote,
 } from 'lucide-react';
@@ -60,6 +61,7 @@ const NAV_LINKS = [
   { href: '/cooperatives', labelKey: 'nav.cooperatives', icon: Users },
   { href: '/community/forum', labelKey: 'nav.community', icon: MessageCircle },
   { href: '/transactions', labelKey: 'nav.transactions', icon: History },
+  { href: '/corporate-dashboard', labelKey: 'nav.corporateBuyers', icon: Building2 },
   { href: '/offramp', labelKey: 'nav.offramp', icon: Banknote },
   { href: '/dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard },
 ] as const;

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screenCertificationEligibility } from '@/lib/kyc/eligibility';
 import { KycService, type KycDb } from '@/lib/kyc/service';
+import { hashIdentifier } from '@/lib/kyc/validation';
 import type { KycApplicationRecord } from '@/lib/kyc/types';
 import {
   canTransitionKycStatus,
@@ -258,6 +259,43 @@ describe('Farmer KYC verification workflow', () => {
       expect(expired.ok).toBe(true);
       expect(expired.application?.status).toBe('expired');
       expect(service.onChainStatusFor(expired.application!)).toBe('expired');
+
+      // 8. Expired applications cannot be verified or decided again
+      const verifyExpired = await service.recordVerification(appId, {
+        identityVerified: true,
+        landVerified: false,
+      });
+      expect(verifyExpired.ok).toBe(false);
+      expect(verifyExpired.error).toContain('expired');
+
+      const decideExpired = await service.recordDecision(appId, {
+        decision: 'approve',
+        reviewer: 'verifier-1',
+        decidedAt: new Date().toISOString(),
+      });
+      expect(decideExpired.ok).toBe(false);
+      expect(decideExpired.error).toContain('expired');
+    });
+
+    it('hashes land.documentReference even when identity.documentReference is omitted', async () => {
+      const { db } = createInMemoryKycDb();
+      const service = new KycService(db);
+
+      const submitted = await service.submitApplication({
+        ...VALID_SUBMISSION,
+        identity: {
+          ...VALID_SUBMISSION.identity,
+          documentReference: undefined,
+        },
+        land: {
+          ...VALID_SUBMISSION.land,
+          ownershipType: 'title_deed',
+          documentReference: 'DEED-ONLY-9910',
+        },
+      });
+
+      expect(submitted.ok).toBe(true);
+      expect(submitted.application?.documentReferenceHash).toBe(hashIdentifier('DEED-ONLY-9910'));
     });
 
     it('rejects applications upfront when a hard eligibility gate fails', async () => {

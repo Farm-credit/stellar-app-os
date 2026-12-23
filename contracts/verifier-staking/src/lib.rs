@@ -18,7 +18,7 @@
 use harvesta_errors::HarvestaError;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    Address, Env, Vec,
+    Address, BytesN, Env, Vec,
 };
 
 pub const APPEAL_WINDOW_SECS: u64 = 259_200; // 72 hours
@@ -53,6 +53,11 @@ pub enum VerifierStakingError {
     LockupActive = 114,
     RewardOverflow = 115,
     LockupDurationTooLong = 116,
+    InsuranceBpsInvalid = 117,
+    InsuranceClaimNotFound = 118,
+    InsuranceClaimResolved = 119,
+    InsuranceClaimAmountInvalid = 120,
+    InsurancePoolInsufficient = 121,
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -123,6 +128,33 @@ pub struct StakeLockup {
     pub unlock_at: u64,
 }
 
+/// Lifecycle of a victim's insurance claim.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClaimStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+/// A claim filed by a victim of a false verification against the insurance pool.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct InsuranceClaim {
+    pub id: u64,
+    pub victim: Address,
+    /// Verifier whose false verification caused the loss.
+    pub verifier: Address,
+    /// Amount the victim asks to be compensated.
+    pub amount_requested: i128,
+    /// Amount actually paid out (0 until approved).
+    pub amount_paid: i128,
+    /// Hash of the off-chain evidence bundle.
+    pub evidence_hash: BytesN<32>,
+    pub filed_at: u64,
+    pub status: ClaimStatus,
+}
+
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -143,12 +175,21 @@ enum DataKey {
     Unbond(Address),
     Delegation(Address, Address),
     Lockup(Address),
+    /// Share of every slash (basis points) retained in the insurance pool.
+    InsuranceBps,
+    /// Token balance reserved in the insurance pool.
+    InsurancePool,
+    InsuranceClaim(u64),
+    InsuranceClaimCount,
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
 
 const UNBONDING_PERIOD_DAYS: u64 = 14;
 const UNBONDING_PERIOD_SECONDS: u64 = UNBONDING_PERIOD_DAYS * 24 * 60 * 60;
+const BPS_DENOMINATOR: i128 = 10_000;
+/// Ledgers (~5s each) a claim record is kept alive: ~30 days.
+const CLAIM_TTL_LEDGERS: u32 = 518_400;
 const ONE_YEAR_SECONDS: u64 = 365 * 24 * 60 * 60;
 const BASE_REWARD_MULTIPLIER_BPS: i128 = 10_000;
 const MAX_REWARD_MULTIPLIER_BPS: i128 = 25_000;
@@ -595,16 +636,10 @@ impl VerifierStaking {
 
         rec.amount -= actual_slash;
         rec.slashed += actual_slash;
-        rec.slashed_to_buffer_pool += actual_slash;
+        let to_buffer =
+            Self::route_slashed_funds(&env, &rec.token, &replanting_buffer_pool, actual_slash);
+        rec.slashed_to_buffer_pool += to_buffer;
         env.storage().persistent().set(&key, &rec);
-
-        if actual_slash > 0 {
-            token::Client::new(&env, &rec.token).transfer(
-                &env.current_contract_address(),
-                &replanting_buffer_pool,
-                &actual_slash,
-            );
-        }
 
         req.status = SlashStatus::Executed;
         env.storage()
@@ -661,20 +696,15 @@ impl VerifierStaking {
 
         rec.amount -= effective_slash;
         rec.slashed += effective_slash;
-        rec.slashed_to_buffer_pool += effective_slash;
+        let to_buffer =
+            Self::route_slashed_funds(&env, &rec.token, &replanting_buffer_pool, effective_slash);
+        rec.slashed_to_buffer_pool += to_buffer;
         env.storage().persistent().set(&key, &rec);
 
         // Record updated offense count
         env.storage()
             .persistent()
             .set(&DataKey::OffenseCount(verifier.clone()), &new_offense);
-
-        let token = token::Client::new(&env, &rec.token);
-        token.transfer(
-            &env.current_contract_address(),
-            &replanting_buffer_pool,
-            &effective_slash,
-        );
 
         env.events()
             .publish((symbol_short!("offense"), verifier.clone()), new_offense);
@@ -875,7 +905,231 @@ impl VerifierStaking {
         sla_penalty
     }
 
+    // ── insurance pool ────────────────────────────────────────────────────────
+
+    /// Admin sets the share of every executed slash (in basis points, 0..=10_000)
+    /// that is retained in the insurance pool instead of going to the replanting
+    /// buffer pool. Defaults to 0 (no retention).
+    ///
+    /// # Panics
+    /// `InsuranceBpsInvalid` if `bps` exceeds 10_000.
+    pub fn set_insurance_bps(env: Env, bps: u32) {
+        let (admin, _, _, _, _, _) = Self::config(&env);
+        admin.require_auth();
+        if bps as i128 > BPS_DENOMINATOR {
+            panic_with_error!(&env, VerifierStakingError::InsuranceBpsInvalid);
+        }
+        env.storage().instance().set(&DataKey::InsuranceBps, &bps);
+        env.events().publish((symbol_short!("ins_bps"),), bps);
+    }
+
+    /// Anyone may top up the insurance pool with the stake token.
+    ///
+    /// # Panics
+    /// `InsuranceClaimAmountInvalid` if `amount` is not positive.
+    pub fn fund_insurance_pool(env: Env, funder: Address, amount: i128) {
+        funder.require_auth();
+        if amount <= 0 {
+            panic_with_error!(&env, VerifierStakingError::InsuranceClaimAmountInvalid);
+        }
+        let (_, stake_token, _, _, _, _) = Self::config(&env);
+        token::Client::new(&env, &stake_token).transfer(
+            &funder,
+            &env.current_contract_address(),
+            &amount,
+        );
+        Self::add_to_pool(&env, amount);
+        env.events()
+            .publish((symbol_short!("ins_fund"), funder), amount);
+    }
+
+    /// A victim of a false verification files a compensation claim.
+    /// Returns the new claim id.
+    ///
+    /// # Panics
+    /// `InsuranceClaimAmountInvalid` if `amount` is not positive.
+    pub fn file_insurance_claim(
+        env: Env,
+        victim: Address,
+        verifier: Address,
+        amount: i128,
+        evidence_hash: BytesN<32>,
+    ) -> u64 {
+        victim.require_auth();
+        Self::config(&env);
+        if amount <= 0 {
+            panic_with_error!(&env, VerifierStakingError::InsuranceClaimAmountInvalid);
+        }
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::InsuranceClaimCount)
+            .unwrap_or(0);
+        let id = count + 1;
+        let claim = InsuranceClaim {
+            id,
+            victim: victim.clone(),
+            verifier,
+            amount_requested: amount,
+            amount_paid: 0,
+            evidence_hash,
+            filed_at: env.ledger().timestamp(),
+            status: ClaimStatus::Pending,
+        };
+        Self::save_claim(&env, &claim);
+        env.storage()
+            .instance()
+            .set(&DataKey::InsuranceClaimCount, &id);
+        env.events()
+            .publish((symbol_short!("ins_file"), victim), (id, amount));
+        id
+    }
+
+    /// Admin approves a pending claim and pays the victim from the pool.
+    /// `payout` may be lower than the requested amount (partial compensation)
+    /// but never higher, and never exceeds the pool reserve.
+    ///
+    /// # Panics
+    /// `InsuranceClaimNotFound`, `InsuranceClaimResolved`,
+    /// `InsuranceClaimAmountInvalid` (payout <= 0 or > requested) or
+    /// `InsurancePoolInsufficient` (payout > pool reserve).
+    pub fn approve_insurance_claim(env: Env, claim_id: u64, payout: i128) {
+        let (admin, stake_token, _, _, _, _) = Self::config(&env);
+        admin.require_auth();
+        let mut claim = Self::load_claim(&env, claim_id);
+        if claim.status != ClaimStatus::Pending {
+            panic_with_error!(&env, VerifierStakingError::InsuranceClaimResolved);
+        }
+        if payout <= 0 || payout > claim.amount_requested {
+            panic_with_error!(&env, VerifierStakingError::InsuranceClaimAmountInvalid);
+        }
+        let pool = Self::insurance_pool_balance(env.clone());
+        if payout > pool {
+            panic_with_error!(&env, VerifierStakingError::InsurancePoolInsufficient);
+        }
+
+        // Effects before interaction.
+        env.storage()
+            .instance()
+            .set(&DataKey::InsurancePool, &(pool - payout));
+        claim.status = ClaimStatus::Approved;
+        claim.amount_paid = payout;
+        Self::save_claim(&env, &claim);
+
+        token::Client::new(&env, &stake_token).transfer(
+            &env.current_contract_address(),
+            &claim.victim,
+            &payout,
+        );
+        env.events()
+            .publish((symbol_short!("ins_paid"), claim.victim), (claim_id, payout));
+    }
+
+    /// Admin rejects a pending claim.
+    ///
+    /// # Panics
+    /// `InsuranceClaimNotFound` or `InsuranceClaimResolved`.
+    pub fn reject_insurance_claim(env: Env, claim_id: u64) {
+        let (admin, _, _, _, _, _) = Self::config(&env);
+        admin.require_auth();
+        let mut claim = Self::load_claim(&env, claim_id);
+        if claim.status != ClaimStatus::Pending {
+            panic_with_error!(&env, VerifierStakingError::InsuranceClaimResolved);
+        }
+        claim.status = ClaimStatus::Rejected;
+        Self::save_claim(&env, &claim);
+        env.events()
+            .publish((symbol_short!("ins_rej"), claim.victim), claim_id);
+    }
+
+    /// Returns the token balance currently reserved in the insurance pool.
+    #[must_use]
+    pub fn insurance_pool_balance(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::InsurancePool)
+            .unwrap_or(0)
+    }
+
+    /// Returns the configured insurance share of slashes, in basis points.
+    #[must_use]
+    pub fn get_insurance_bps(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::InsuranceBps)
+            .unwrap_or(0)
+    }
+
+    /// Returns an insurance claim by id, or None.
+    pub fn get_insurance_claim(env: Env, claim_id: u64) -> Option<InsuranceClaim> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::InsuranceClaim(claim_id))
+    }
+
     // ── internal ──────────────────────────────────────────────────────────────
+
+    fn add_to_pool(env: &Env, amount: i128) {
+        let pool: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::InsurancePool)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::InsurancePool, &(pool + amount));
+    }
+
+    fn save_claim(env: &Env, claim: &InsuranceClaim) {
+        let key = DataKey::InsuranceClaim(claim.id);
+        env.storage().persistent().set(&key, claim);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, CLAIM_TTL_LEDGERS, CLAIM_TTL_LEDGERS * 2);
+    }
+
+    fn load_claim(env: &Env, claim_id: u64) -> InsuranceClaim {
+        env.storage()
+            .persistent()
+            .get(&DataKey::InsuranceClaim(claim_id))
+            .unwrap_or_else(|| {
+                panic_with_error!(env, VerifierStakingError::InsuranceClaimNotFound)
+            })
+    }
+
+    /// Splits slashed tokens between the insurance pool (retained in this
+    /// contract) and the replanting buffer pool (transferred out).
+    /// Returns the amount sent to the buffer pool.
+    fn route_slashed_funds(
+        env: &Env,
+        stake_token: &Address,
+        buffer_pool: &Address,
+        amount: i128,
+    ) -> i128 {
+        if amount <= 0 {
+            return 0;
+        }
+        let bps: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::InsuranceBps)
+            .unwrap_or(0);
+        let to_insurance = amount * (bps as i128) / BPS_DENOMINATOR;
+        let to_buffer = amount - to_insurance;
+        if to_insurance > 0 {
+            Self::add_to_pool(env, to_insurance);
+            env.events()
+                .publish((symbol_short!("ins_slsh"),), to_insurance);
+        }
+        if to_buffer > 0 {
+            token::Client::new(env, stake_token).transfer(
+                &env.current_contract_address(),
+                buffer_pool,
+                &to_buffer,
+            );
+        }
+        to_buffer
+    }
 
     fn config(env: &Env) -> (Address, Address, i128, Address, Address, i128) {
         env.storage()
@@ -962,17 +1216,10 @@ impl VerifierStaking {
 
         rec.amount -= actual_penalty;
         rec.slashed += actual_penalty;
-        rec.slashed_to_buffer_pool += actual_penalty;
+        let to_buffer =
+            Self::route_slashed_funds(&env, &rec.token, &replanting_buffer_pool, actual_penalty);
+        rec.slashed_to_buffer_pool += to_buffer;
         env.storage().persistent().set(&stake_key, &rec);
-
-        if actual_penalty > 0 {
-            let token = token::Client::new(&env, &rec.token);
-            token.transfer(
-                &env.current_contract_address(),
-                &replanting_buffer_pool,
-                &actual_penalty,
-            );
-        }
 
         env.storage().persistent().remove(&key);
 
@@ -1659,5 +1906,191 @@ mod tests {
         ctx.client
             .lock_stake(&ctx.verifier, &1_000i128, &ONE_YEAR_SECONDS);
         ctx.client.unstake(&ctx.verifier);
+    }
+
+    // ── insurance pool ─────────────────────────────────────────────────────────
+
+    fn evidence(env: &Env) -> BytesN<32> {
+        BytesN::from_array(env, &[7u8; 32])
+    }
+
+    fn fund_pool(ctx: &Ctx, amount: i128) {
+        let funder = Address::generate(&ctx.env);
+        token::StellarAssetClient::new(&ctx.env, &ctx.token).mint(&funder, &amount);
+        ctx.client.fund_insurance_pool(&funder, &amount);
+    }
+
+    fn file_claim(ctx: &Ctx, victim: &Address, amount: i128) -> u64 {
+        ctx.client
+            .file_insurance_claim(victim, &ctx.verifier, &amount, &evidence(&ctx.env))
+    }
+
+    #[test]
+    fn test_insurance_defaults_to_empty() {
+        let ctx = setup();
+        assert_eq!(ctx.client.insurance_pool_balance(), 0);
+        assert_eq!(ctx.client.get_insurance_bps(), 0);
+        assert!(ctx.client.get_insurance_claim(&1).is_none());
+    }
+
+    #[test]
+    fn test_fund_insurance_pool_increases_reserve() {
+        let ctx = setup();
+        fund_pool(&ctx, 5_000);
+        assert_eq!(ctx.client.insurance_pool_balance(), 5_000);
+        fund_pool(&ctx, 2_500);
+        assert_eq!(ctx.client.insurance_pool_balance(), 7_500);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #120)")]
+    fn test_fund_insurance_pool_zero_rejected() {
+        let ctx = setup();
+        ctx.client
+            .fund_insurance_pool(&Address::generate(&ctx.env), &0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #117)")]
+    fn test_set_insurance_bps_above_100_percent_rejected() {
+        let ctx = setup();
+        ctx.client.set_insurance_bps(&10_001);
+    }
+
+    #[test]
+    fn test_slash_splits_between_insurance_and_buffer_pool() {
+        let ctx = setup();
+        ctx.client.register(&ctx.verifier);
+        ctx.client.stake(&ctx.verifier, &10_000);
+        ctx.client.set_insurance_bps(&2_500); // 25%
+
+        let slash_id = ctx.client.slash(&ctx.verifier, &4_000);
+        jump_time(&ctx.env, APPEAL_WINDOW_SECS + 1);
+        ctx.client.execute_slash(&slash_id);
+
+        let buffer = ctx.client.get_replanting_buffer_pool();
+        assert_eq!(ctx.client.insurance_pool_balance(), 1_000);
+        assert_eq!(balance(&ctx.env, &ctx.token, &buffer), 3_000);
+        let rec = ctx.client.get_stake(&ctx.verifier).unwrap();
+        assert_eq!(rec.slashed, 4_000);
+        assert_eq!(rec.slashed_to_buffer_pool, 3_000);
+    }
+
+    #[test]
+    fn test_slash_escalated_feeds_insurance_pool() {
+        let ctx = setup();
+        ctx.client.register(&ctx.verifier);
+        ctx.client.stake(&ctx.verifier, &10_000);
+        ctx.client.set_insurance_bps(&10_000); // 100%
+        ctx.client.slash_escalated(&ctx.verifier, &1_000);
+        assert_eq!(ctx.client.insurance_pool_balance(), 1_000);
+        let buffer = ctx.client.get_replanting_buffer_pool();
+        assert_eq!(balance(&ctx.env, &ctx.token, &buffer), 0);
+    }
+
+    #[test]
+    fn test_file_and_approve_claim_pays_victim() {
+        let ctx = setup();
+        fund_pool(&ctx, 10_000);
+        let victim = Address::generate(&ctx.env);
+        let id = file_claim(&ctx, &victim, 3_000);
+        assert_eq!(id, 1);
+        let claim = ctx.client.get_insurance_claim(&id).unwrap();
+        assert_eq!(claim.status, ClaimStatus::Pending);
+        assert_eq!(claim.amount_requested, 3_000);
+
+        ctx.client.approve_insurance_claim(&id, &2_000); // partial
+        assert_eq!(balance(&ctx.env, &ctx.token, &victim), 2_000);
+        assert_eq!(ctx.client.insurance_pool_balance(), 8_000);
+        let claim = ctx.client.get_insurance_claim(&id).unwrap();
+        assert_eq!(claim.status, ClaimStatus::Approved);
+        assert_eq!(claim.amount_paid, 2_000);
+    }
+
+    #[test]
+    fn test_claim_ids_increment() {
+        let ctx = setup();
+        let victim = Address::generate(&ctx.env);
+        let a = file_claim(&ctx, &victim, 10);
+        let b = file_claim(&ctx, &victim, 20);
+        assert_eq!((a, b), (1, 2));
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #120)")]
+    fn test_file_claim_zero_amount_rejected() {
+        let ctx = setup();
+        file_claim(&ctx, &Address::generate(&ctx.env), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #121)")]
+    fn test_approve_claim_exceeding_pool_rejected() {
+        let ctx = setup();
+        fund_pool(&ctx, 500);
+        let id = file_claim(&ctx, &Address::generate(&ctx.env), 1_000);
+        ctx.client.approve_insurance_claim(&id, &1_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #120)")]
+    fn test_approve_claim_above_requested_rejected() {
+        let ctx = setup();
+        fund_pool(&ctx, 5_000);
+        let id = file_claim(&ctx, &Address::generate(&ctx.env), 1_000);
+        ctx.client.approve_insurance_claim(&id, &1_001);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #119)")]
+    fn test_approve_claim_twice_rejected() {
+        let ctx = setup();
+        fund_pool(&ctx, 5_000);
+        let id = file_claim(&ctx, &Address::generate(&ctx.env), 1_000);
+        ctx.client.approve_insurance_claim(&id, &1_000);
+        ctx.client.approve_insurance_claim(&id, &1_000);
+    }
+
+    #[test]
+    fn test_reject_claim_leaves_pool_untouched() {
+        let ctx = setup();
+        fund_pool(&ctx, 5_000);
+        let victim = Address::generate(&ctx.env);
+        let id = file_claim(&ctx, &victim, 1_000);
+        ctx.client.reject_insurance_claim(&id);
+        assert_eq!(
+            ctx.client.get_insurance_claim(&id).unwrap().status,
+            ClaimStatus::Rejected
+        );
+        assert_eq!(ctx.client.insurance_pool_balance(), 5_000);
+        assert_eq!(balance(&ctx.env, &ctx.token, &victim), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #119)")]
+    fn test_reject_after_approve_rejected() {
+        let ctx = setup();
+        fund_pool(&ctx, 5_000);
+        let id = file_claim(&ctx, &Address::generate(&ctx.env), 1_000);
+        ctx.client.approve_insurance_claim(&id, &1_000);
+        ctx.client.reject_insurance_claim(&id);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #118)")]
+    fn test_approve_unknown_claim_rejected() {
+        let ctx = setup();
+        ctx.client.approve_insurance_claim(&42, &1);
+    }
+
+    #[test]
+    fn test_insurance_payout_does_not_touch_verifier_stake() {
+        let ctx = setup();
+        ctx.client.register(&ctx.verifier);
+        fund_pool(&ctx, 5_000);
+        let id = file_claim(&ctx, &Address::generate(&ctx.env), 5_000);
+        ctx.client.approve_insurance_claim(&id, &5_000);
+        assert_eq!(ctx.client.get_stake(&ctx.verifier).unwrap().amount, 1_000);
+        assert_eq!(ctx.client.insurance_pool_balance(), 0);
     }
 }
