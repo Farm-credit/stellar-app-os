@@ -267,7 +267,7 @@ contract CarbonCreditNFT is
 
     function _hashSerial(
         bytes32 protocol,
-        string calldata serialNumber
+        string memory serialNumber
     ) internal pure returns (bytes32) {
         return keccak256(abi.encodePacked(protocol, serialNumber));
     }
