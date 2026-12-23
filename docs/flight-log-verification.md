@@ -62,7 +62,8 @@ const onVerifyPerimeter = createFlightLogVerificationHandler({
   farmerId: connectedWallet.publicKey,
   zoneId: registeredPlot.zoneId,
   getNextNonce: () => nonceStore.next(),
-  signMessage: (message) => connectedWallet.signMessage(message),
+  signMessage: (message) =>
+    signFlightLogMessageWithFreighter(connectedWallet.publicKey, message),
 });
 
 <BoundaryVisualizer
