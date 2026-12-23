@@ -162,10 +162,6 @@ impl LocationProof {
             panic!("polygon too many vertices");
         }
         Self::validate_zone_coordinates(&vertices);
-        if vertices.len() > MAX_ZONE_VERTICES {
-            panic!("polygon too many vertices");
-        }
-        Self::validate_zone_coordinates(&vertices);
 
         let zone = AfforestationZone {
             zone_id,
@@ -205,6 +201,10 @@ impl LocationProof {
         if vertices.len() < MIN_VERTICES {
             panic!("polygon too few vertices");
         }
+        if vertices.len() > MAX_ZONE_VERTICES {
+            panic!("polygon too many vertices");
+        }
+        Self::validate_zone_coordinates(&vertices);
 
         let zone = AfforestationZone {
             zone_id,
@@ -315,7 +315,10 @@ impl LocationProof {
     ) {
         Self::require_admin(&env);
 
-        if perimeter.len() < 8 || perimeter.len() > (MAX_PERIMETER_VERTICES + 1) * 2 || perimeter.len() % 2 != 0 {
+        if perimeter.len() < 8
+            || perimeter.len() > (MAX_PERIMETER_VERTICES + 1) * 2
+            || perimeter.len() % 2 != 0
+        {
             panic!("invalid perimeter ring");
         }
 
@@ -377,7 +380,11 @@ impl LocationProof {
         while i < point_count - 1 {
             let lat = perimeter.get(i * 2).unwrap();
             let lon = perimeter.get(i * 2 + 1).unwrap();
-            if lat < -90_000_000 || lat > 90_000_000 || lon < -180_000_000 || lon > 180_000_000 {
+            if lat < -90_000_000
+                || lat > 90_000_000
+                || lon < -180_000_000
+                || lon > 180_000_000
+            {
                 panic!("perimeter coordinate out of range");
             }
             if !Self::point_in_polygon(&env, lat, lon, &zone.vertices) {
