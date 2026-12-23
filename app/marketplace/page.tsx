@@ -21,7 +21,7 @@ import type {
   SortOption,
 } from '@/lib/types/marketplace';
 import {
-  MARKETPLACE_FILTER_PARAM_KEYS,
+  type MARKETPLACE_FILTER_PARAM_KEYS,
   parseMarketplaceFilters,
   serializeMarketplaceFilters,
   type MarketplaceFilterState,
@@ -44,7 +44,7 @@ const MarketplaceChart = dynamic(
         aria-label="Loading market price chart"
       />
     ),
-  },
+  }
 );
 
 type ListingKind = 'fixed' | 'auction';
@@ -322,10 +322,8 @@ function MarketplacePageContent() {
       const kind = params.kind !== undefined ? params.kind : selectedListingKind;
       const provider =
         params.provider !== undefined ? params.provider : selectedCertificationProvider;
-      const vintageMin =
-        params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
-      const vintageMax =
-        params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
+      const vintageMin = params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
+      const vintageMax = params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
       const regions = params.regions !== undefined ? params.regions : filterState.regions;
       const species = params.species !== undefined ? params.species : filterState.species;
       const methodologies =
@@ -426,9 +424,7 @@ function MarketplacePageContent() {
           break;
         case 'methodology':
           updateUrlParams({
-            methodologies: value
-              ? filterState.methodologies.filter((item) => item !== value)
-              : [],
+            methodologies: value ? filterState.methodologies.filter((item) => item !== value) : [],
             page: 1,
           });
           break;
@@ -584,6 +580,11 @@ function MarketplacePageContent() {
           <Link href="/marketplace/bulk">
             <Button size="sm" className="text-xs cursor-pointer">
               Bulk Purchasing &rarr;
+            </Button>
+          </Link>
+          <Link href="/marketplace/orders">
+            <Button variant="outline" size="sm" className="text-xs cursor-pointer">
+              Limit Orders
             </Button>
           </Link>
           <Link href="#verified-field-credits">
@@ -830,6 +831,3 @@ export default function MarketplacePage() {
     </Suspense>
   );
 }
-
-
-

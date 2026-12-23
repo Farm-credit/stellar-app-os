@@ -18,11 +18,15 @@
 //! signers on every guarded entry point.
 
 pub mod auth;
+pub mod multisig;
 pub mod storage;
 
 pub use auth::{
     require_admin_invocation_auth, require_invocation_auth, require_matching_invocation_auth,
     AuthError,
+};
+pub use multisig::{
+    record_approval, require_policy_signer, validate_policy, AdminAuthorization, MultisigError,
 };
 
 use soroban_sdk::{symbol_short, Address, Env};
@@ -75,4 +79,3 @@ pub mod ttl {
         extend_instance_ttl(env, DEFAULT_TTL_THRESHOLD, DEFAULT_TTL_EXTEND_TO);
     }
 }
-
