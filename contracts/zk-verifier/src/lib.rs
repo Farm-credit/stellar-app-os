@@ -30,14 +30,13 @@ pub mod range_proof;
 
 // Re-export range proof types for downstream consumers
 pub use range_proof::{
-    GrowthRecord, RangeProof, RangeProofError, RangeProofInputs, TreeHeightConfig,
-    ZkRangeVerifier,
+    GrowthRecord, RangeProof, RangeProofError, RangeProofInputs, TreeHeightConfig, ZkRangeVerifier,
 };
 
 use groth16::{groth16_verify, vk_hash};
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error,
-    symbol_short, Address, BytesN, Env, Vec,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
+    BytesN, Env, Vec,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -78,24 +77,6 @@ pub enum ZkError {
     NullifierSpent = 6,
 }
 
-impl From<ZkError> for soroban_sdk::Error {
-    fn from(err: ZkError) -> Self {
-        soroban_sdk::Error::from_contract_error(err as u32)
-    }
-}
-
-impl From<&ZkError> for soroban_sdk::Error {
-    fn from(err: &ZkError) -> Self {
-        soroban_sdk::Error::from_contract_error(*err as u32)
-    }
-}
-
-impl From<soroban_sdk::Error> for ZkError {
-    fn from(_: soroban_sdk::Error) -> Self {
-        ZkError::VerificationFailed
-    }
-}
-
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 /// Key under which the admin `Address` is stored in instance storage.
@@ -127,8 +108,8 @@ pub struct ZkProof {
 #[contracttype]
 #[derive(Clone, Debug)]
 pub struct ProofInputs {
-    pub commitment:      BytesN<32>,
-    pub nullifier_hash:  BytesN<32>,
+    pub commitment: BytesN<32>,
+    pub nullifier_hash: BytesN<32>,
     pub proof_timestamp: u64,
 }
 
@@ -155,7 +136,7 @@ pub struct CompressedProofInputs {
 #[derive(Clone, Debug)]
 pub struct NullifierEntry {
     pub nullifier_hash: BytesN<32>,
-    pub spent_at:       u64,
+    pub spent_at: u64,
     pub proof_timestamp: u64,
 }
 
@@ -179,7 +160,9 @@ impl ZkVerifier {
         if env.storage().instance().has(&symbol_short!("ADMIN")) {
             panic!("already initialized");
         }
-        env.storage().instance().set(&symbol_short!("ADMIN"), &admin);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("ADMIN"), &admin);
         Self::bump_instance_ttl(&env);
     }
 
@@ -216,8 +199,7 @@ impl ZkVerifier {
     ) {
         submitter.require_auth();
         Self::bump_instance_ttl(&env);
-        Self::verify_single(&env, &proof, &inputs)
-            .unwrap_or_else(|e| panic_with_error!(&env, e));
+        Self::verify_single(&env, &proof, &inputs).unwrap_or_else(|e| panic_with_error!(&env, e));
     }
 
     /// Batch variant of [`Self::verify_location_proof`].
@@ -260,16 +242,10 @@ impl ZkVerifier {
     /// Equivalent to [`Self::verify_location_proof`] except it does not
     /// require a submitter auth and panics with a string instead of a
     /// `#[contracterror]` for backwards compatibility.
-    pub fn verify_proof(
-        env: Env,
-        submitter: Address,
-        proof: ZkProof,
-        inputs: ProofInputs,
-    ) {
+    pub fn verify_proof(env: Env, submitter: Address, proof: ZkProof, inputs: ProofInputs) {
         submitter.require_auth();
         Self::bump_instance_ttl(&env);
-        Self::verify_single(&env, &proof, &inputs)
-            .unwrap_or_else(|e| panic_with_error!(&env, e));
+        Self::verify_single(&env, &proof, &inputs).unwrap_or_else(|e| panic_with_error!(&env, e));
     }
 
     /// Batch verifies multiple Groth16 proofs atomically in a single
@@ -303,11 +279,7 @@ impl ZkVerifier {
     /// Helper: Verify a single proof and perform nullifier + freshness check.
     ///
     /// Returns `Ok(true)` if valid; appropriate `ZkError` otherwise.
-    fn verify_single(
-        env: &Env,
-        proof: &ZkProof,
-        inputs: &ProofInputs,
-    ) -> Result<bool, ZkError> {
+    fn verify_single(env: &Env, proof: &ZkProof, inputs: &ProofInputs) -> Result<bool, ZkError> {
         // 1. Location-proof freshness check (24-hour window)
         let ledger_ts = env.ledger().timestamp();
         if inputs.proof_timestamp > ledger_ts {
@@ -323,14 +295,14 @@ impl ZkVerifier {
         let proof_b = Self::bytes128_to_array(&proof.b);
         let proof_c = Self::bytes64_to_array(&proof.c);
 
-        // 3. Build public inputs array: [commitment, nullifier_hash, proof_timestamp_le]
-        let commitment_arr   = Self::bytes32_to_array(&inputs.commitment);
-        let nullifier_arr    = Self::bytes32_to_array(&inputs.nullifier_hash);
-        let timestamp_arr    = Self::u64_to_bytes32(inputs.proof_timestamp);
+        // 3. Build public inputs array: [commitment, nullifier_hash, proof_timestamp_be]
+        let commitment_arr = Self::bytes32_to_array(&inputs.commitment);
+        let nullifier_arr = Self::bytes32_to_array(&inputs.nullifier_hash);
+        let timestamp_arr = Self::u64_to_bytes32(inputs.proof_timestamp);
         let public_inputs: [[u8; 32]; 3] = [commitment_arr, nullifier_arr, timestamp_arr];
 
         // 4. Groth16 verification
-        if !groth16_verify(&proof_a, &proof_b, &proof_c, &public_inputs) {
+        if !groth16_verify(env, &proof_a, &proof_b, &proof_c, &public_inputs) {
             return Err(ZkError::VerificationFailed);
         }
 
@@ -342,8 +314,8 @@ impl ZkVerifier {
 
         // 6. Record nullifier atomically with TTL bump
         let entry = NullifierEntry {
-            nullifier_hash:  inputs.nullifier_hash.clone(),
-            spent_at:        ledger_ts,
+            nullifier_hash: inputs.nullifier_hash.clone(),
+            spent_at: ledger_ts,
             proof_timestamp: inputs.proof_timestamp,
         };
         env.storage().persistent().set(&nullifier_key, &entry);
@@ -394,9 +366,9 @@ impl ZkVerifier {
         compressed: CompressedProofInputs,
     ) {
         submitter.require_auth();
+        Self::bump_instance_ttl(&env);
         let inputs = Self::decompress_inputs(&env, &compressed);
-        Self::verify_single(&env, &proof, &inputs)
-            .expect("Proof verification failed");
+        Self::verify_single(&env, &proof, &inputs).unwrap_or_else(|e| panic_with_error!(&env, e));
     }
 
     /// Batch-verify multiple proofs using compressed public inputs.
@@ -410,6 +382,7 @@ impl ZkVerifier {
         compressed_inputs: Vec<CompressedProofInputs>,
     ) -> Result<Vec<bool>, ZkError> {
         submitter.require_auth();
+        Self::bump_instance_ttl(&env);
         if proofs.is_empty() {
             return Err(ZkError::EmptyBatch);
         }
@@ -459,9 +432,11 @@ impl ZkVerifier {
     }
 
     fn bump_nullifier_ttl(env: &Env, nullifier_key: &BytesN<32>) {
-        env.storage()
-            .persistent()
-            .extend_ttl(nullifier_key, PERSISTENT_BUMP_THRESHOLD, PERSISTENT_BUMP_AMOUNT);
+        env.storage().persistent().extend_ttl(
+            nullifier_key,
+            PERSISTENT_BUMP_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
     }
 
     // ── byte / encoding helpers ────────────────────────────────────────────
@@ -521,10 +496,16 @@ impl ZkVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::groth16::{
+        groth16_verify,
+        test_fixtures::{ProofFixture, LIB_A, LIB_B},
+    };
     use soroban_sdk::{
         testutils::{Address as _, Ledger as _},
         Address, BytesN, Env,
     };
+
+    const FIXTURE_TIMESTAMP: u64 = 1_699_999_000;
 
     fn setup() -> (Env, Address, Address, ZkVerifierClient<'static>) {
         let env = Env::default();
@@ -538,31 +519,55 @@ mod tests {
         (env, admin, submitter, client)
     }
 
-    /// Build a proof with valid field-element values (< BN254_P).
-    fn valid_proof(env: &Env) -> ZkProof {
-        let mut a_bytes = [0x10u8; 64];
-        a_bytes[0] = 0x10;
-        let mut b_bytes = [0x10u8; 128];
-        b_bytes[0] = 0x10;
-        let mut c_bytes = [0x10u8; 64];
-        c_bytes[0] = 0x10;
+    fn filled32(fill: u8, last: u8) -> [u8; 32] {
+        let mut bytes = [fill; 32];
+        bytes[31] = last;
+        bytes
+    }
+
+    fn proof_from_fixture(env: &Env, fixture: &ProofFixture) -> ZkProof {
         ZkProof {
-            a: BytesN::from_array(env, &a_bytes),
-            b: BytesN::from_array(env, &b_bytes),
-            c: BytesN::from_array(env, &c_bytes),
+            a: BytesN::from_array(env, &fixture.a),
+            b: BytesN::from_array(env, &fixture.b),
+            c: BytesN::from_array(env, &fixture.c),
         }
     }
 
-    fn valid_inputs(env: &Env, seed: u8, proof_timestamp: u64) -> ProofInputs {
-        let mut commitment = [0x10u8; 32];
-        commitment[31] = seed;
-        let mut nullifier = [0x11u8; 32];
-        nullifier[31] = seed;
+    fn lib_a_inputs(env: &Env) -> ProofInputs {
         ProofInputs {
-            commitment:      BytesN::from_array(env, &commitment),
-            nullifier_hash:  BytesN::from_array(env, &nullifier),
+            commitment: BytesN::from_array(env, &filled32(0x10, 1)),
+            nullifier_hash: BytesN::from_array(env, &filled32(0x11, 1)),
+            proof_timestamp: FIXTURE_TIMESTAMP,
+        }
+    }
+
+    fn lib_b_inputs(env: &Env) -> ProofInputs {
+        ProofInputs {
+            commitment: BytesN::from_array(env, &filled32(0x10, 2)),
+            nullifier_hash: BytesN::from_array(env, &filled32(0x11, 2)),
+            proof_timestamp: FIXTURE_TIMESTAMP,
+        }
+    }
+
+    /// Returns the real snarkjs Groth16 proof for [`lib_a_inputs`].
+    fn valid_proof(env: &Env) -> ZkProof {
+        proof_from_fixture(env, &LIB_A)
+    }
+
+    fn valid_inputs(env: &Env, seed: u8, proof_timestamp: u64) -> ProofInputs {
+        ProofInputs {
+            commitment: BytesN::from_array(env, &filled32(0x10, seed)),
+            nullifier_hash: BytesN::from_array(env, &filled32(0x11, seed)),
             proof_timestamp,
         }
+    }
+
+    fn input_arrays(inputs: &ProofInputs) -> [[u8; 32]; 3] {
+        [
+            inputs.commitment.to_array(),
+            inputs.nullifier_hash.to_array(),
+            ZkVerifier::u64_to_bytes32(inputs.proof_timestamp),
+        ]
     }
 
     // ── 24-hour freshness tests (primary requirement) ───────────────────────
@@ -570,9 +575,8 @@ mod tests {
     #[test]
     fn test_location_proof_fresh_within_24h_accepted() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let inputs = valid_inputs(&env, 1, ledger_ts - 3_600); // 1 hour old
+        let inputs = lib_a_inputs(&env); // 1 000 seconds old
 
         client.verify_location_proof(&submitter, &proof, &inputs);
         assert!(client.is_nullifier_spent(&inputs.nullifier_hash));
@@ -581,10 +585,11 @@ mod tests {
     #[test]
     fn test_location_proof_exactly_at_24h_boundary_accepted() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
         // Exactly 24h old — `age > MAX_AGE` is the rejection condition, so
         // `age == MAX_AGE` passes.
-        let inputs = valid_inputs(&env, 2, ledger_ts - PROOF_MAX_AGE_SECONDS);
+        env.ledger()
+            .set_timestamp(FIXTURE_TIMESTAMP + PROOF_MAX_AGE_SECONDS);
+        let inputs = lib_a_inputs(&env);
         let proof = valid_proof(&env);
 
         client.verify_location_proof(&submitter, &proof, &inputs);
@@ -629,9 +634,9 @@ mod tests {
     #[test]
     fn test_location_proof_timestamp_equal_to_ledger_accepted() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
+        env.ledger().set_timestamp(FIXTURE_TIMESTAMP);
         // Exact same timestamp — accepted (not strictly greater)
-        let inputs = valid_inputs(&env, 6, ledger_ts);
+        let inputs = lib_a_inputs(&env);
         let proof = valid_proof(&env);
 
         client.verify_location_proof(&submitter, &proof, &inputs);
@@ -652,7 +657,7 @@ mod tests {
         env.ledger().set_timestamp(1_700_000_000);
         let submitter = Address::generate(&env);
         let proof = valid_proof(&env);
-        let inputs = valid_inputs(&env, 7, env.ledger().timestamp());
+        let inputs = lib_a_inputs(&env);
 
         // Must panic — env.mock_all_auths() was NOT called
         client.verify_location_proof(&submitter, &proof, &inputs);
@@ -670,7 +675,7 @@ mod tests {
         env.ledger().set_timestamp(1_700_000_000);
         let submitter = Address::generate(&env);
         let proof = valid_proof(&env);
-        let inputs = valid_inputs(&env, 8, env.ledger().timestamp());
+        let inputs = lib_a_inputs(&env);
 
         // Must panic — env.mock_all_auths() was NOT called
         client.verify_proof(&submitter, &proof, &inputs);
@@ -682,9 +687,8 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #6)")]
     fn test_nullifier_replay_rejected_with_code_6() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let inputs = valid_inputs(&env, 20, ts - 100);
+        let inputs = lib_a_inputs(&env);
 
         client.verify_location_proof(&submitter, &proof, &inputs);
         // Same nullifier again → NullifierSpent (code 6)
@@ -707,21 +711,105 @@ mod tests {
         client.verify_location_proof(&submitter, &bad_proof, &inputs);
     }
 
+    #[test]
+    fn test_tampered_proof_rejected_with_code_3() {
+        let (env, _, submitter, client) = setup();
+        let mut proof = valid_proof(&env);
+        // Replacing C with A breaks the pairing equation.
+        proof.c = proof.a.clone();
+        let inputs = lib_a_inputs(&env);
+
+        let result = client.try_verify_location_proof(&submitter, &proof, &inputs);
+        assert_eq!(result, Err(Ok(ZkError::VerificationFailed.into())));
+        assert!(!client.is_nullifier_spent(&inputs.nullifier_hash));
+    }
+
+    #[test]
+    fn test_mismatched_public_inputs_rejected_with_code_3() {
+        let (env, _, submitter, client) = setup();
+        let proof = valid_proof(&env); // generated for lib_a inputs
+        let mismatched = lib_b_inputs(&env);
+
+        let result = client.try_verify_location_proof(&submitter, &proof, &mismatched);
+        assert_eq!(result, Err(Ok(ZkError::VerificationFailed.into())));
+        assert!(!client.is_nullifier_spent(&mismatched.nullifier_hash));
+    }
+
+    #[test]
+    fn test_malformed_g1_coordinate_rejected_with_code_3() {
+        let (env, _, submitter, client) = setup();
+        let mut proof = valid_proof(&env);
+        // Coordinate 0xFF..FF is >= BN254_P and must be rejected before the host.
+        proof.a = BytesN::from_array(&env, &[0xFFu8; 64]);
+        let inputs = lib_a_inputs(&env);
+
+        let result = client.try_verify_location_proof(&submitter, &proof, &inputs);
+        assert_eq!(result, Err(Ok(ZkError::VerificationFailed.into())));
+    }
+
+    #[test]
+    fn test_off_curve_g1_rejected_with_code_3() {
+        let (env, _, submitter, client) = setup();
+        let mut proof = valid_proof(&env);
+        // (1, 1) is a valid field element pair but not on y^2 = x^3 + 3.
+        let mut off_curve = [0u8; 64];
+        off_curve[31] = 1;
+        off_curve[63] = 1;
+        proof.a = BytesN::from_array(&env, &off_curve);
+        let inputs = lib_a_inputs(&env);
+
+        let result = client.try_verify_location_proof(&submitter, &proof, &inputs);
+        assert_eq!(result, Err(Ok(ZkError::VerificationFailed.into())));
+    }
+
+    #[test]
+    fn test_malformed_g2_coordinate_rejected_with_code_3() {
+        let (env, _, submitter, client) = setup();
+        let mut proof = valid_proof(&env);
+        proof.b = BytesN::from_array(&env, &[0xFFu8; 128]);
+        let inputs = lib_a_inputs(&env);
+
+        let result = client.try_verify_location_proof(&submitter, &proof, &inputs);
+        assert_eq!(result, Err(Ok(ZkError::VerificationFailed.into())));
+    }
+
+    #[test]
+    fn test_public_input_count_mismatch_returns_false() {
+        let env = Env::default();
+        let too_few = [[0u8; 32]; 2];
+        assert!(!groth16_verify(
+            &env, &LIB_A.a, &LIB_A.b, &LIB_A.c, &too_few
+        ));
+    }
+
+    #[test]
+    fn test_real_snarkjs_fixture_verifies_directly() {
+        let env = Env::default();
+        let inputs = lib_a_inputs(&env);
+        assert!(groth16_verify(
+            &env,
+            &LIB_A.a,
+            &LIB_A.b,
+            &LIB_A.c,
+            &input_arrays(&inputs)
+        ));
+    }
+
     // ── Different submitters / nullifiers ──────────────────────────────────
 
     #[test]
     fn test_different_submitters_different_nullifiers_both_accepted() {
         let (env, _, _, client) = setup();
-        let ts = env.ledger().timestamp();
-        let proof = valid_proof(&env);
         let sub_a = Address::generate(&env);
         let sub_b = Address::generate(&env);
+        let inputs_a = lib_a_inputs(&env);
+        let inputs_b = lib_b_inputs(&env);
 
-        client.verify_location_proof(&sub_a, &proof, &valid_inputs(&env, 40, ts));
-        client.verify_location_proof(&sub_b, &proof, &valid_inputs(&env, 41, ts));
+        client.verify_location_proof(&sub_a, &proof_from_fixture(&env, &LIB_A), &inputs_a);
+        client.verify_location_proof(&sub_b, &proof_from_fixture(&env, &LIB_B), &inputs_b);
 
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, 40, ts).nullifier_hash));
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, 41, ts).nullifier_hash));
+        assert!(client.is_nullifier_spent(&inputs_a.nullifier_hash));
+        assert!(client.is_nullifier_spent(&inputs_b.nullifier_hash));
     }
 
     // ── VK hash ────────────────────────────────────────────────────────────
@@ -739,18 +827,18 @@ mod tests {
     #[test]
     fn test_batch_location_two_valid_proofs_within_24h() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
-        let proof = valid_proof(&env);
-        let in1 = valid_inputs(&env, 101, ts - 1_000);
-        let in2 = valid_inputs(&env, 102, ts - 80_000);
+        let proof_a = proof_from_fixture(&env, &LIB_A);
+        let proof_b = proof_from_fixture(&env, &LIB_B);
+        let in1 = lib_a_inputs(&env);
+        let in2 = lib_b_inputs(&env);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof.clone()];
+        let proofs = soroban_sdk::vec![&env, proof_a, proof_b];
         let inputs = soroban_sdk::vec![&env, in1.clone(), in2.clone()];
 
         let results = client.batch_verify_location_proofs(&submitter, &proofs, &inputs);
         assert_eq!(results.len(), 2);
-        assert_eq!(results.get(0).unwrap(), true);
-        assert_eq!(results.get(1).unwrap(), true);
+        assert!(results.get(0).unwrap());
+        assert!(results.get(1).unwrap());
         assert!(client.is_nullifier_spent(&in1.nullifier_hash));
         assert!(client.is_nullifier_spent(&in2.nullifier_hash));
     }
@@ -762,18 +850,12 @@ mod tests {
         let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
         let stale = valid_inputs(&env, 111, ts - PROOF_MAX_AGE_SECONDS - 1);
-        let fresh = valid_inputs(&env, 112, ts - 10);
-        let stale_nullifier = stale.nullifier_hash.clone();
-        let fresh_nullifier = fresh.nullifier_hash.clone();
+        let fresh = lib_a_inputs(&env);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof.clone()];
+        let proofs = soroban_sdk::vec![&env, proof.clone(), proof];
         let inputs = soroban_sdk::vec![&env, stale, fresh];
 
-        // Must panic with StaleProof (code 4) and not persist any nullifiers.
-        // The atomicity checks below are unreachable when the test passes
-        // (panic occurs before), but guard against future regressions.
-        let _ = stale_nullifier;
-        let _ = fresh_nullifier;
+        // Must panic with StaleProof (code 4)
         client.batch_verify_location_proofs(&submitter, &proofs, &inputs);
     }
 
@@ -783,10 +865,10 @@ mod tests {
         let (env, _, submitter, client) = setup();
         let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let fresh = valid_inputs(&env, 121, ts - 100);
+        let fresh = lib_a_inputs(&env);
         let future = valid_inputs(&env, 122, ts + 5_000);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof.clone()];
+        let proofs = soroban_sdk::vec![&env, proof.clone(), proof];
         let inputs = soroban_sdk::vec![&env, fresh, future];
 
         // Must panic with FutureTimestamp (code 5)
@@ -797,11 +879,10 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #6)")]
     fn test_batch_location_nullifier_replay_rejects_batch() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let same = valid_inputs(&env, 130, ts - 500);
+        let same = lib_a_inputs(&env);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof.clone()];
+        let proofs = soroban_sdk::vec![&env, proof.clone(), proof];
         let inputs = soroban_sdk::vec![&env, same.clone(), same];
 
         // Must panic with NullifierSpent (code 6)
@@ -823,9 +904,8 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #2)")]
     fn test_batch_location_length_mismatch() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let one = valid_inputs(&env, 140, ts - 100);
+        let one = lib_a_inputs(&env);
 
         let proofs = soroban_sdk::vec![&env, proof.clone(), proof];
         let inputs = soroban_sdk::vec![&env, one];
@@ -843,8 +923,7 @@ mod tests {
         let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
 
-        // Submit proof that is exactly at boundary
-        let inputs = valid_inputs(&env, 200, ts - PROOF_MAX_AGE_SECONDS);
+        let inputs = lib_a_inputs(&env);
         client.verify_location_proof(&submitter, &proof, &inputs);
 
         // Now advance ledger 1 year into the future — the original proof was
@@ -852,8 +931,8 @@ mod tests {
         env.ledger().set_timestamp(ts + 365 * 24 * 60 * 60);
         assert!(client.is_nullifier_spent(&inputs.nullifier_hash));
 
-        // A fresh proof attempt with old timestamp now panics with StaleProof.
-        let stale_inputs = valid_inputs(&env, 201, ts); // ts is 1 yr behind now
+        // A fresh proof attempt with an old timestamp now panics with StaleProof.
+        let stale_inputs = valid_inputs(&env, 201, ts);
         client.verify_location_proof(&submitter, &proof, &stale_inputs);
     }
 
@@ -861,21 +940,28 @@ mod tests {
 
     #[test]
     fn test_nullifier_entry_stores_proof_timestamp_and_spent_at() {
-        let (env, _, submitter, client) = setup();
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(1_700_000_000);
+        let contract_id = env.register_contract(None, ZkVerifier);
+        let client = ZkVerifierClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        let submitter = Address::generate(&env);
+        client.initialize(&admin);
+
         let ts = env.ledger().timestamp();
-        let proof_ts = ts - 3_600;
-        let inputs = valid_inputs(&env, 210, proof_ts);
+        let inputs = lib_a_inputs(&env);
         let proof = valid_proof(&env);
 
         client.verify_location_proof(&submitter, &proof, &inputs);
 
-        // Direct read from storage bypassing is_nullifier_spent to inspect
-        // the actual NullifierEntry bytes.
         let key = inputs.nullifier_hash.clone();
-        let entry: NullifierEntry = env.storage().persistent().get(&key).unwrap();
-        assert_eq!(entry.nullifier_hash, inputs.nullifier_hash);
-        assert_eq!(entry.spent_at, ts);
-        assert_eq!(entry.proof_timestamp, proof_ts);
+        env.as_contract(&contract_id, || {
+            let entry: NullifierEntry = env.storage().persistent().get(&key).unwrap();
+            assert_eq!(entry.nullifier_hash, inputs.nullifier_hash);
+            assert_eq!(entry.spent_at, ts);
+            assert_eq!(entry.proof_timestamp, FIXTURE_TIMESTAMP);
+        });
     }
 
     // ── Legacy interface parity tests ──────────────────────────────────────
@@ -883,9 +969,8 @@ mod tests {
     #[test]
     fn test_legacy_verify_proof_accepts_fresh_proof() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let inputs = valid_inputs(&env, 220, ts - 60);
+        let inputs = lib_a_inputs(&env);
         client.verify_proof(&submitter, &proof, &inputs);
         assert!(client.is_nullifier_spent(&inputs.nullifier_hash));
     }
@@ -893,12 +978,12 @@ mod tests {
     #[test]
     fn test_legacy_batch_verify_accepts_fresh_batch() {
         let (env, _, submitter, client) = setup();
-        let ts = env.ledger().timestamp();
-        let proof = valid_proof(&env);
-        let in1 = valid_inputs(&env, 230, ts - 100);
-        let in2 = valid_inputs(&env, 231, ts - 200);
+        let proof_a = proof_from_fixture(&env, &LIB_A);
+        let proof_b = proof_from_fixture(&env, &LIB_B);
+        let in1 = lib_a_inputs(&env);
+        let in2 = lib_b_inputs(&env);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof];
+        let proofs = soroban_sdk::vec![&env, proof_a, proof_b];
         let inputs = soroban_sdk::vec![&env, in1.clone(), in2.clone()];
 
         let results = client.batch_verify(&submitter, &proofs, &inputs);
@@ -930,29 +1015,32 @@ mod tests {
 
     // ── Compressed inputs tests (Issue #787) ─────────────────────────────────
 
-    fn valid_compressed(env: &Env, seed: u8, proof_timestamp: u64) -> CompressedProofInputs {
-        let inputs = valid_inputs(env, seed, proof_timestamp);
-        // Pack commitment + nullifier into 64 bytes
+    fn compress_inputs_on(env: &Env, inputs: &ProofInputs) -> CompressedProofInputs {
         let mut packed = [0u8; 64];
-        let commit = inputs.commitment.to_array();
-        let null = inputs.nullifier_hash.to_array();
-        for i in 0..32 {
-            packed[i] = commit[i];
-            packed[32 + i] = null[i];
-        }
+        packed[..32].copy_from_slice(&inputs.commitment.to_array());
+        packed[32..].copy_from_slice(&inputs.nullifier_hash.to_array());
         CompressedProofInputs {
             packed: BytesN::from_array(env, &packed),
-            proof_timestamp,
+            proof_timestamp: inputs.proof_timestamp,
         }
+    }
+
+    fn valid_compressed(env: &Env, which: u8) -> CompressedProofInputs {
+        let inputs = if which == 1 {
+            lib_a_inputs(env)
+        } else {
+            lib_b_inputs(env)
+        };
+        compress_inputs_on(env, &inputs)
     }
 
     #[test]
     fn test_compress_inputs_helper_roundtrip() {
-        let (env, _, submitter, client) = setup();
+        let (env, _, _, client) = setup();
         let ledger_ts = env.ledger().timestamp();
         let inputs = valid_inputs(&env, 210, ledger_ts);
-        let compressed = client.compress_inputs(&inputs.commitment, &inputs.nullifier_hash, &ledger_ts);
-        // Verify the packed bytes encode commitment then nullifier
+        let compressed =
+            client.compress_inputs(&inputs.commitment, &inputs.nullifier_hash, &ledger_ts);
         let packed = compressed.packed.to_array();
         assert_eq!(&packed[0..32], &inputs.commitment.to_array()[..]);
         assert_eq!(&packed[32..64], &inputs.nullifier_hash.to_array()[..]);
@@ -962,50 +1050,45 @@ mod tests {
     #[test]
     fn test_verify_proof_compressed_happy_path() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let compressed = valid_compressed(&env, 211, ledger_ts);
+        let compressed = valid_compressed(&env, 1);
 
-        // Should not panic — valid proof with valid compressed inputs
         client.verify_proof_compressed(&submitter, &proof, &compressed);
 
-        // Nullifier extracted from compressed inputs must be marked spent
-        let inputs = valid_inputs(&env, 211, ledger_ts);
+        let inputs = lib_a_inputs(&env);
         assert!(client.is_nullifier_spent(&inputs.nullifier_hash));
     }
 
     #[test]
-    #[should_panic(expected = "NULLIFIER_ALREADY_SPENT")]
+    #[should_panic(expected = "Error(Contract, #6)")]
     fn test_verify_proof_compressed_replay_rejected() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
         let proof = valid_proof(&env);
-        let compressed = valid_compressed(&env, 212, ledger_ts);
+        let compressed = valid_compressed(&env, 1);
 
         client.verify_proof_compressed(&submitter, &proof, &compressed);
-        // Second call with same nullifier must panic
+        // Second call with same nullifier must panic with NullifierSpent (code 6)
         client.verify_proof_compressed(&submitter, &proof, &compressed);
     }
 
     #[test]
     fn test_batch_verify_compressed_two_valid_proofs() {
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
-        let proof = valid_proof(&env);
-        let c1 = valid_compressed(&env, 220, ledger_ts);
-        let c2 = valid_compressed(&env, 221, ledger_ts);
+        let proof_a = proof_from_fixture(&env, &LIB_A);
+        let proof_b = proof_from_fixture(&env, &LIB_B);
+        let c1 = valid_compressed(&env, 1);
+        let c2 = valid_compressed(&env, 2);
 
-        let proofs = soroban_sdk::vec![&env, proof.clone(), proof.clone()];
+        let proofs = soroban_sdk::vec![&env, proof_a, proof_b];
         let compressed_inputs = soroban_sdk::vec![&env, c1, c2];
 
         let results = client.batch_verify_compressed(&submitter, &proofs, &compressed_inputs);
         assert_eq!(results.len(), 2);
-        assert_eq!(results.get(0).unwrap(), true);
-        assert_eq!(results.get(1).unwrap(), true);
+        assert!(results.get(0).unwrap());
+        assert!(results.get(1).unwrap());
 
-        // Both nullifiers marked spent
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, 220, ledger_ts).nullifier_hash));
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, 221, ledger_ts).nullifier_hash));
+        assert!(client.is_nullifier_spent(&lib_a_inputs(&env).nullifier_hash));
+        assert!(client.is_nullifier_spent(&lib_b_inputs(&env).nullifier_hash));
     }
 
     #[test]
@@ -1019,19 +1102,16 @@ mod tests {
 
     #[test]
     fn test_compressed_same_result_as_uncompressed() {
-        // Verify compressed path produces the same nullifier spend as the
-        // regular uncompressed path (they share the same verify_single logic).
         let (env, _, submitter, client) = setup();
-        let ledger_ts = env.ledger().timestamp();
-        let proof = valid_proof(&env);
-        let seed = 230u8;
-        let inputs_regular = valid_inputs(&env, seed, ledger_ts);
-        let compressed = valid_compressed(&env, seed + 1, ledger_ts); // different seed to avoid replay
+        let proof_a = proof_from_fixture(&env, &LIB_A);
+        let proof_b = proof_from_fixture(&env, &LIB_B);
+        let inputs_regular = lib_a_inputs(&env);
+        let compressed = valid_compressed(&env, 2);
 
-        client.verify_proof(&submitter, &proof, &inputs_regular);
-        client.verify_proof_compressed(&submitter, &proof, &compressed);
+        client.verify_proof(&submitter, &proof_a, &inputs_regular);
+        client.verify_proof_compressed(&submitter, &proof_b, &compressed);
 
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, seed, ledger_ts).nullifier_hash));
-        assert!(client.is_nullifier_spent(&valid_inputs(&env, seed + 1, ledger_ts).nullifier_hash));
+        assert!(client.is_nullifier_spent(&inputs_regular.nullifier_hash));
+        assert!(client.is_nullifier_spent(&lib_b_inputs(&env).nullifier_hash));
     }
 }
