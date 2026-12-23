@@ -48,7 +48,9 @@
     "email:annual-impact:send": "tsx lib/workers/annual-impact-summary.ts --once",
     "email:seasonal-updates:send": "tsx lib/workers/seasonal-updates.ts --once",
     "email:forest-newsletter:send": "tsx lib/workers/forest-health-newsletter.ts --once",
-    "test:load": "k6 run infra/load-tests/sponsor-load-test.js"
+    "test:load": "k6 run infra/load-tests/sponsor-load-test.js",
+    "solidity:test": "forge test --root contracts/solidity",
+    "solidity:abi": "node scripts/export-solidity-abis.mjs"
   },
   "dependencies": {
     "@apollo/server": "^5.0.0",
