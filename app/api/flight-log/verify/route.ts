@@ -2,9 +2,16 @@ import { NextResponse } from 'next/server';
 import { FlightLogParseError, parseFlightLog } from '@/lib/geo/flightLogParser';
 import { submitPerimeterProofToContract } from '@/lib/stellar/locationProof';
 import { verifyWalletMessage } from '@/lib/auth/verifyWalletMessage';
+import { checkRateLimit } from '@/lib/rateLimit';
 import type { NetworkType } from '@/lib/types/wallet';
 
 export const runtime = 'nodejs';
+
+function getClientIp(request: Request): string {
+  return request.headers.get('x-forwarded-for')?.split(',')[0].trim()
+    ?? request.headers.get('x-real-ip')
+    ?? '127.0.0.1';
+}
 
 interface VerifyFlightLogRequest {
   content: string;
@@ -31,6 +38,13 @@ function signedPayload(input: VerifyFlightLogRequest, commitment: string): strin
 
 export async function POST(request: Request) {
   try {
+    const rateLimit = await checkRateLimit(getClientIp(request), 10);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Too many flight-log verification requests. Please try again later.' },
+        { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfter ?? 60) } }
+      );
+    }
     const input = (await request.json()) as VerifyFlightLogRequest;
     if (
       !input || typeof input.content !== 'string' ||
