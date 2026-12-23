@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   typescript:
@@ -32,17 +32,6 @@ jobs:
           lib/stellar/flightLogVerificationClient.ts
           lib/stellar/flightLogVerificationClient.test.ts
           app/api/flight-log/verify/route.ts
-      - name: Commit formatting fixes
-        if: success()
-        run: |
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add lib/geo/flightLogParser.ts components/organisms/BoundaryVisualizer/BoundaryVisualizer.tsx components/organisms/BoundaryVisualizer/__tests__/BoundaryVisualizer.test.tsx lib/stellar/locationProof.ts lib/stellar/flightLogVerificationClient.ts lib/stellar/flightLogVerificationClient.test.ts app/api/flight-log/verify/route.ts
-            git commit -m "style: format flight log verification changes"
-            git push
-          fi
-      - run: pnpm typecheck
       - run: >-
           pnpm exec vitest run
           lib/geo/flightLogParser.test.ts
