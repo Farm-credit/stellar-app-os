@@ -86,7 +86,7 @@ export interface ParsedFlightLog {
   bbox: BoundingBox;
   regionGeohash: string;
   metrics: FlightLogMetrics;
-  /** Deterministic 32-byte SHA-256 hex digest (Soroban BytesN<32> compatible). */
+  /** Deterministic 32-byte SHA-256 digest of the flight-log geometry. */
   perimeterCommitmentHash: string;
   warnings: FlightLogValidationIssue[];
 }
