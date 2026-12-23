@@ -76,6 +76,8 @@ export interface PerimeterVerificationPayload {
   perimeterMeters: number;
   inExpectedBoundary: boolean | null;
   parsedLog: ParsedFlightLog;
+  /** Original upload text, sent to the server for independent reparsing. */
+  sourceContent: string;
 }
 
 export interface PerimeterVerificationReceipt {
@@ -379,6 +381,7 @@ function BoundaryVisualizerInner({
   const [isParsing, setIsParsing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [parsedLog, setParsedLog] = useState<ParsedFlightLog | null>(null);
+  const [sourceContent, setSourceContent] = useState<string | null>(null);
   const [parseError, setParseError] = useState<{ code?: string; message: string } | null>(null);
 
   const [zoom, setZoom] = useState(1);
@@ -400,6 +403,7 @@ function BoundaryVisualizerInner({
 
   const processRawContent = useCallback(
     (content: string, fileName?: string) => {
+      setSourceContent(content);
       setIsParsing(true);
       setParseError(null);
       setSelectedPoint(null);
@@ -512,6 +516,7 @@ function BoundaryVisualizerInner({
 
   const handleReset = (): void => {
     setParsedLog(null);
+    setSourceContent(null);
     setParseError(null);
     setSelectedPoint(null);
     setZoom(1);
@@ -562,6 +567,7 @@ function BoundaryVisualizerInner({
       perimeterMeters: parsedLog.metrics.totalPerimeterMeters,
       inExpectedBoundary: comparison ? comparison.status !== 'disjoint' : null,
       parsedLog,
+      sourceContent: sourceContent ?? '',
     };
 
     try {
