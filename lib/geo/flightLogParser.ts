@@ -131,6 +131,50 @@ export interface ParseFlightLogOptions {
 
 export const DEFAULT_MAX_FLIGHT_LOG_BYTES = 10 * 1024 * 1024; // 10 MB
 
+/**
+ * Find the smallest longitude interval containing every point. The interval may
+ * cross the antimeridian, in which case east is less than west.
+ */
+function computeLongitudeBounds(longitudes: number[]): {
+  west: number;
+  east: number;
+  center: number;
+} {
+  const sorted = longitudes
+    .map((lng) => {
+      const normalized = normalizeLng(lng);
+      return normalized < 0 ? normalized + 360 : normalized;
+    })
+    .sort((a, b) => a - b);
+
+  if (sorted.length === 0) {
+    return { west: 0, east: 0, center: 0 };
+  }
+
+  let largestGap = -1;
+  let gapIndex = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const next = i === sorted.length - 1 ? sorted[0] + 360 : sorted[i + 1];
+    const gap = next - sorted[i];
+    if (gap > largestGap) {
+      largestGap = gap;
+      gapIndex = i;
+    }
+  }
+
+  const westUnwrapped = sorted[(gapIndex + 1) % sorted.length];
+  const eastUnwrapped = sorted[gapIndex];
+  const span = Math.max(0, 360 - largestGap);
+  const toLongitude = (value: number): number =>
+    normalizeLng(value > 180 ? value - 360 : value);
+
+  return {
+    west: toLongitude(westUnwrapped),
+    east: toLongitude(eastUnwrapped),
+    center: toLongitude(westUnwrapped + span / 2),
+  };
+}
+
 // ── Coordinate & Geometry Helpers ────────────────────────────────────────────
 
 function validateCoordinate(
@@ -1212,12 +1256,12 @@ export function parseFlightLog(
   }
 
   const lats = allCoords.map((c) => c.lat);
-  const lngs = allCoords.map((c) => c.lng);
+  const longitudeBounds = computeLongitudeBounds(allCoords.map((c) => c.lng));
   const bbox: BoundingBox = {
     north: Math.max(...lats),
     south: Math.min(...lats),
-    east: Math.max(...lngs),
-    west: Math.min(...lngs),
+    east: longitudeBounds.east,
+    west: longitudeBounds.west,
   };
 
   const primaryBoundary = boundaries[0] ?? derivedBoundary;
@@ -1225,7 +1269,7 @@ export function parseFlightLog(
     ? primaryBoundary.centroid
     : {
         lat: (bbox.north + bbox.south) / 2,
-        lng: (bbox.east + bbox.west) / 2,
+        lng: longitudeBounds.center,
       };
   const regionGeohash = encodeGeohash(center.lat, center.lng, 5);
 
