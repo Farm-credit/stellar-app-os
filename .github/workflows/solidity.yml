@@ -29,8 +29,8 @@ jobs:
       - name: Install Solidity dependencies
         working-directory: contracts/solidity
         run: |
-          forge install OpenZeppelin/openzeppelin-contracts@v5.0.2 --no-commit
-          forge install foundry-rs/forge-std@v1.9.7 --no-commit
+          forge install OpenZeppelin/openzeppelin-contracts@v5.0.2
+          forge install foundry-rs/forge-std@v1.9.7
       - name: Run Solidity tests
         run: forge test --root contracts/solidity -vvv
       - name: Compile and export ABI
