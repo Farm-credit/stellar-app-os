@@ -81,7 +81,7 @@ export interface PerimeterVerificationPayload {
 }
 
 export interface PerimeterVerificationReceipt {
-  transactionHash?: string;
+  transactionHash: string;
   verifiedAt?: string;
   message?: string;
 }
@@ -573,8 +573,11 @@ function BoundaryVisualizerInner({
     try {
       if (onVerifyPerimeter) {
         const receipt = await onVerifyPerimeter(payload);
+        if (!receipt.transactionHash || !/^[0-9a-f]{64}$/i.test(receipt.transactionHash)) {
+          throw new Error('Verifier did not return a confirmed Stellar transaction hash.');
+        }
         setVerifyStatus('verified');
-        setVerifyTxHash(receipt.transactionHash ?? null);
+        setVerifyTxHash(receipt.transactionHash);
         setVerifyMessage(
           receipt.message ?? 'Plot perimeter commitment verified against Stellar/Soroban.'
         );
