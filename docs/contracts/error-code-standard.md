@@ -44,13 +44,18 @@ and is re-exported as `harvesta_errors::standard`. It is `no_std` and uses only
 ## Normative rules
 
 1. **Never renumber an existing variant.** On-chain history and frontend
-   message maps depend on the integer value.
+   message maps depend on the integer value. For the same reason `CRATE_NAMES`
+   is append-only: a name's position is its namespace, so new crates are added
+   at the end instead of being sorted into the alphabet.
 2. **New shared errors** are appended to `HarvestaError` using the next free
    code and `standard::SHARED_REGISTRY_LAST` is bumped. The new value must stay
    below `standard::NAMESPACE_SPAN`.
 3. **New contract-specific errors** use the owning crate's block:
    `harvesta_errors::standard::global_code(CRATE_INDEX, local)`. Local codes
-   start at `1` inside the block and must be unique within the crate.
+   start at `1` inside the block and must be unique within the crate. While a
+   legacy enum is migrated, its pre-existing local code is kept as the block
+   offset, so gaps inside a migrated block are expected; new codes continue from
+   the highest local already allocated in that block.
 4. **One error enum per crate.** A second `#[contracterror]` with overlapping
    values in the same crate is a bug. Legacy duplicates must be consolidated
    into the crate's single enum during migration.
@@ -148,6 +153,7 @@ inclusive and disjoint.
 | 55 | zk-verifier | 0x38 | 0x380000-0x38FFFF (3670016-3735551) |
 | 56 | impact-certificate-fractionalization | 0x39 | 0x390000-0x39FFFF (3735552-3801087) |
 | 57 | planter-reputation | 0x3A | 0x3A0000-0x3AFFFF (3801088-3866623) |
+| 58 | endowment-stream | 0x3B | 0x3B0000-0x3BFFFF (3866624-3932159) |
 
 The same table is available at runtime/compile time as
 `standard::CRATE_ERROR_RANGES`; `standard::crate_range_by_name("escrow")` and
@@ -188,9 +194,9 @@ each other. They are listed so the migration can be tracked crate by crate;
 each one should be replaced by values from its assigned block above:
 
 - `additionality-verifier::AdditionalityError`, `bonus-pool::BonusPoolError`,
-  `auth-contract::Error`, `atomic-swap::Error`, `carbon-credits::CarbonCreditsError`,
-  `carbon-dex::Error`, `carbon-fractionalization::FractionError`,
-  `carbon-futures::FuturesError`, `carbon-insurance::CarbonInsuranceError`,
+  `auth-contract::Error`,
+  `carbon-credits::CarbonCreditsError`,
+  `carbon-fractionalization::FractionError`,
   `community-offset-pool::PoolError`, `cross-chain-settlement::SwapError`,
   `escrow::EscrowError`, `farmer-bonus-pool::BonusPoolError`,
   `farmer-escrow::FarmerEscrowError`, `farmer-registry::Error`,
@@ -198,7 +204,7 @@ each one should be replaced by values from its assigned block above:
   `leaderboard::Error`, `leakage-prevention::LeakageError`,
   `planter-registry::Error`, `planting-bond::Error`, `sponsor-receipt::Error`,
   `transparent-proxy::ProxyError`, `tree_registry::Error`,
-  `upgrade-timelock::UpgradeTimelockError`, `xlm-bridge::XlmBridgeError`,
+  `upgrade-timelock::UpgradeTimelockError`,
   `zk-verifier::ZkError`, `zk-verifier::RangeProofError`.
 
 Legacy enums that already chose a high range (`nft-certificate::NftCertError`
@@ -208,16 +214,26 @@ Legacy enums that already chose a high range (`nft-certificate::NftCertError`
 `platform-governance::GovernanceError` 200-203, `marketplace::MarketplaceError`
 100-117) must be moved into their crate's block as part of the same effort.
 
+## Migrated enums
+
+`atomic-swap::Error`, `carbon-dex::Error`, `carbon-futures::FuturesError`,
+`carbon-insurance::CarbonInsuranceError`, `endowment-stream::EndowmentError`
+and `xlm-bridge::XlmBridgeError` no longer collide: common failures reuse the
+shared registry codes and every contract-specific failure sits in the crate's
+own block. Each crate asserts this at compile time and pins the full variant
+list in `ALL_ERRORS`, so a client can build an exhaustive error map.
+
 ## Verification
 
-The standard is enforced by 13 unit tests in `harvesta-errors` covering:
+The standard is enforced by 15 unit tests in `harvesta-errors` covering:
 
 - shared code uniqueness (all 88 registered variants);
 - internal uniqueness of the three auxiliary enums;
 - every shared code inside `1..=118`;
 - pinned regression values for widely used codes;
-- disjointness and validity of all 58 allocations (also a compile-time `const`
+- disjointness and validity of all 59 allocations (also a compile-time `const`
   assertion);
+- an allocation for every crate listed in the workspace manifest;
 - encode/decode round-trips and origin resolution for every crate.
 
 Run locally with:

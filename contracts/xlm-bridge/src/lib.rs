@@ -39,6 +39,7 @@
 //! = the cross-chain user's chosen Stellar recipient), which creates the
 //! on-chain escrow record and mints the sponsorship receipts.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
     Address, Env, IntoVal, String, Symbol, Vec,
@@ -60,36 +61,86 @@ const MAX_CHAIN_LEN: u32 = 32;
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 53;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum XlmBridgeError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     /// The contract has already been initialized.
     AlreadyInitialized = 1,
     /// The contract has not been initialized yet.
     NotInitialized = 2,
     /// Amount must be strictly positive.
-    AmountMustBePositive = 3,
+    AmountMustBePositive = 9,
     /// Tree count must be strictly positive.
-    TreeCountMustBePositive = 4,
-    /// Planting area must be strictly positive.
-    AreaMustBePositive = 5,
-    /// The referenced lock does not exist.
-    LockNotFound = 6,
-    /// The lock is not in the `Locked` state for this operation.
-    LockNotActive = 7,
+    TreeCountMustBePositive = 10,
     /// Only the admin (bridge operator) can call this.
-    Unauthorized = 8,
+    Unauthorized = 3,
+
+    // Contract-specific codes live in this crate's block (namespace 54,
+    // base 0x360000); local codes keep their pre-standardisation values.
+    /// Planting area must be strictly positive.
+    AreaMustBePositive = 3_538_949,
+    /// The referenced lock does not exist.
+    LockNotFound = 3_538_950,
+    /// The lock is not in the `Locked` state for this operation.
+    LockNotActive = 3_538_951,
     /// A cross-chain address string exceeds the length limit.
-    AddressTooLong = 9,
+    AddressTooLong = 3_538_953,
     /// The source-chain identifier exceeds the length limit.
-    ChainIdTooLong = 10,
+    ChainIdTooLong = 3_538_954,
     /// A configured fee exceeds the allowed ceiling.
-    FeeExceedsCeiling = 11,
+    FeeExceedsCeiling = 3_538_955,
     /// The tree-escrow cross-contract purchase call failed.
-    EscrowCallFailed = 13,
+    EscrowCallFailed = 3_538_957,
     /// The contract is currently paused.
-    Paused = 14,
+    Paused = 3_538_958,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(XlmBridgeError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(XlmBridgeError::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(
+        XlmBridgeError::AmountMustBePositive as u32 == HarvestaError::AmountMustBePositive as u32
+    );
+    assert!(
+        XlmBridgeError::TreeCountMustBePositive as u32
+            == HarvestaError::TreeCountMustBePositive as u32
+    );
+    assert!(XlmBridgeError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+
+    assert!(XlmBridgeError::AreaMustBePositive as u32 == standard::global_code(CRATE_INDEX, 5));
+    assert!(XlmBridgeError::LockNotFound as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(XlmBridgeError::LockNotActive as u32 == standard::global_code(CRATE_INDEX, 7));
+    assert!(XlmBridgeError::AddressTooLong as u32 == standard::global_code(CRATE_INDEX, 9));
+    assert!(XlmBridgeError::ChainIdTooLong as u32 == standard::global_code(CRATE_INDEX, 10));
+    assert!(XlmBridgeError::FeeExceedsCeiling as u32 == standard::global_code(CRATE_INDEX, 11));
+    assert!(XlmBridgeError::EscrowCallFailed as u32 == standard::global_code(CRATE_INDEX, 13));
+    assert!(XlmBridgeError::Paused as u32 == standard::global_code(CRATE_INDEX, 14));
+};
+
+/// Every variant of [`XlmBridgeError`], in declaration order.
+pub const ALL_ERRORS: &[XlmBridgeError] = &[
+    XlmBridgeError::AlreadyInitialized,
+    XlmBridgeError::NotInitialized,
+    XlmBridgeError::AmountMustBePositive,
+    XlmBridgeError::TreeCountMustBePositive,
+    XlmBridgeError::Unauthorized,
+    XlmBridgeError::AreaMustBePositive,
+    XlmBridgeError::LockNotFound,
+    XlmBridgeError::LockNotActive,
+    XlmBridgeError::AddressTooLong,
+    XlmBridgeError::ChainIdTooLong,
+    XlmBridgeError::FeeExceedsCeiling,
+    XlmBridgeError::EscrowCallFailed,
+    XlmBridgeError::Paused,
+];
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -809,5 +860,23 @@ mod tests {
         let (_, _admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
         assert_eq!(client.quote_fee(&1_010_000), 5_050);
         assert_eq!(client.quote_fee(&0), 0);
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }

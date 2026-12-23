@@ -8,24 +8,60 @@
 //! stream is token-address based, so USDC, CARBON, or the native-asset SAC can
 //! use the same interface.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
     Address, Env, Vec,
 };
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 58;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum EndowmentError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     AlreadyInitialized = 1,
-    Unauthorized = 2,
-    InvalidAmount = 3,
-    InvalidSchedule = 4,
-    StreamNotFound = 5,
-    StreamClosed = 6,
-    UnsupportedToken = 7,
-    NothingToClaim = 8,
+    Unauthorized = 3,
+
+    // Contract-specific codes live in this crate's block (namespace 59,
+    // base 0x3b0000); local codes keep their pre-standardisation values.
+    InvalidAmount = 3_866_627,
+    InvalidSchedule = 3_866_628,
+    StreamNotFound = 3_866_629,
+    StreamClosed = 3_866_630,
+    UnsupportedToken = 3_866_631,
+    NothingToClaim = 3_866_632,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(EndowmentError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(EndowmentError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+
+    assert!(EndowmentError::InvalidAmount as u32 == standard::global_code(CRATE_INDEX, 3));
+    assert!(EndowmentError::InvalidSchedule as u32 == standard::global_code(CRATE_INDEX, 4));
+    assert!(EndowmentError::StreamNotFound as u32 == standard::global_code(CRATE_INDEX, 5));
+    assert!(EndowmentError::StreamClosed as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(EndowmentError::UnsupportedToken as u32 == standard::global_code(CRATE_INDEX, 7));
+    assert!(EndowmentError::NothingToClaim as u32 == standard::global_code(CRATE_INDEX, 8));
+};
+
+/// Every variant of [`EndowmentError`], in declaration order.
+pub const ALL_ERRORS: &[EndowmentError] = &[
+    EndowmentError::AlreadyInitialized,
+    EndowmentError::Unauthorized,
+    EndowmentError::InvalidAmount,
+    EndowmentError::InvalidSchedule,
+    EndowmentError::StreamNotFound,
+    EndowmentError::StreamClosed,
+    EndowmentError::UnsupportedToken,
+    EndowmentError::NothingToClaim,
+];
 
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
@@ -259,5 +295,23 @@ mod tests {
         assert_eq!(client.cancel(&funder, &stream_id), 600);
         assert_eq!(client.claim(&recipient, &stream_id), 400);
         assert!(client.get_stream(&stream_id).unwrap().cancelled);
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }

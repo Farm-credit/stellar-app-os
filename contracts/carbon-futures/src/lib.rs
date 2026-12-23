@@ -10,6 +10,7 @@
 //! forward contracts and exposes a transparent price quote derived from the spot
 //! price plus an annual carry rate.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
     Env, Symbol, Vec,
@@ -19,24 +20,71 @@ const DEFAULT_ANNUAL_CARRY_BPS: u32 = 500; // 5.00%
 const MAX_QUANTITY_TONNES: i128 = 1_000_000;
 const BPS_DENOMINATOR: i128 = 10_000;
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 8;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum FuturesError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     AlreadyInitialized = 1,
     NotInitialized = 2,
     Unauthorized = 3,
-    ProjectRequired = 4,
-    QuantityMustBePositive = 5,
-    QuantityTooLarge = 6,
-    PriceMustBePositive = 7,
-    DeliveryMustBeFuture = 8,
-    ContractNotFound = 9,
-    ContractNotOpen = 10,
-    InvalidSettlement = 11,
-    InvalidCarryRate = 12,
-    SellerCannotMatchOwnContract = 13,
+
+    // Contract-specific codes live in this crate's block (namespace 9,
+    // base 0x90000); local codes keep their pre-standardisation values.
+    ProjectRequired = 589_828,
+    QuantityMustBePositive = 589_829,
+    QuantityTooLarge = 589_830,
+    PriceMustBePositive = 589_831,
+    DeliveryMustBeFuture = 589_832,
+    ContractNotFound = 589_833,
+    ContractNotOpen = 589_834,
+    InvalidSettlement = 589_835,
+    InvalidCarryRate = 589_836,
+    SellerCannotMatchOwnContract = 589_837,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(FuturesError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(FuturesError::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(FuturesError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+
+    assert!(FuturesError::ProjectRequired as u32 == standard::global_code(CRATE_INDEX, 4));
+    assert!(FuturesError::QuantityMustBePositive as u32 == standard::global_code(CRATE_INDEX, 5));
+    assert!(FuturesError::QuantityTooLarge as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(FuturesError::PriceMustBePositive as u32 == standard::global_code(CRATE_INDEX, 7));
+    assert!(FuturesError::DeliveryMustBeFuture as u32 == standard::global_code(CRATE_INDEX, 8));
+    assert!(FuturesError::ContractNotFound as u32 == standard::global_code(CRATE_INDEX, 9));
+    assert!(FuturesError::ContractNotOpen as u32 == standard::global_code(CRATE_INDEX, 10));
+    assert!(FuturesError::InvalidSettlement as u32 == standard::global_code(CRATE_INDEX, 11));
+    assert!(FuturesError::InvalidCarryRate as u32 == standard::global_code(CRATE_INDEX, 12));
+    assert!(
+        FuturesError::SellerCannotMatchOwnContract as u32 == standard::global_code(CRATE_INDEX, 13)
+    );
+};
+
+/// Every variant of [`FuturesError`], in declaration order.
+pub const ALL_ERRORS: &[FuturesError] = &[
+    FuturesError::AlreadyInitialized,
+    FuturesError::NotInitialized,
+    FuturesError::Unauthorized,
+    FuturesError::ProjectRequired,
+    FuturesError::QuantityMustBePositive,
+    FuturesError::QuantityTooLarge,
+    FuturesError::PriceMustBePositive,
+    FuturesError::DeliveryMustBeFuture,
+    FuturesError::ContractNotFound,
+    FuturesError::ContractNotOpen,
+    FuturesError::InvalidSettlement,
+    FuturesError::InvalidCarryRate,
+    FuturesError::SellerCannotMatchOwnContract,
+];
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -832,5 +880,23 @@ mod tests {
         assert_eq!(contract.status, ContractStatus::Settled);
         assert_eq!(contract.buyer, Some(buyer));
         assert_eq!(contract.strike_price_per_ton, 50_05);
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }
