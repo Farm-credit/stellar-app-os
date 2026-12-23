@@ -18,6 +18,12 @@ use soroban_sdk::{
 const DEFAULT_ANNUAL_CARRY_BPS: u32 = 500; // 5.00%
 const MAX_QUANTITY_TONNES: i128 = 1_000_000;
 const BPS_DENOMINATOR: i128 = 10_000;
+/// Minimum collateral health ratio (in bps) before a position is liquidatable.
+const MIN_HEALTH_RATIO_BPS: u32 = 12_000; // 120%
+/// Health ratio (in bps) below which a position emits a risk warning.
+const WARNING_HEALTH_RATIO_BPS: u32 = 15_000; // 150%
+const MAX_LEVERAGE_BPS: u32 = 10_000; // 1x minimum collateral (100% of notional)
+=======
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -36,6 +42,13 @@ pub enum FuturesError {
     InvalidSettlement = 11,
     InvalidCarryRate = 12,
     SellerCannotMatchOwnContract = 13,
+    PositionNotFound = 14,
+    PositionNotOpen = 15,
+    InsufficientCollateral = 16,
+    PositionNotExpired = 17,
+    PositionLiquidatable = 18,
+    PositionHealthy = 19,
+    InvalidCollateral = 20,
 }
 
 #[contracttype]
@@ -81,11 +94,57 @@ pub struct ForwardContract {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PositionSide {
+    Long,
+    Short,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PositionStatus {
+    Open,
+    Liquidated,
+    Settled,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Position {
+    pub id: u64,
+    pub owner: Address,
+    pub project_id: Symbol,
+    pub side: PositionSide,
+    pub quantity_tonnes: i128,
+    pub entry_price_per_ton: i128,
+    pub collateral: i128,
+    pub delivery_year: u32,
+    pub status: PositionStatus,
+    pub created_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PositionHealth {
+    pub position_id: u64,
+    pub notional_value: i128,
+    pub collateral: i128,
+    pub unrealized_pnl: i128,
+    pub equity: i128,
+    pub health_ratio_bps: u32,
+    pub liquidatable: bool,
+    pub warning: bool,
+}
+
+#[contracttype]
 enum DataKey {
     Config,
     NextContractId,
     Contract(u64),
     OpenContracts,
+    NextPositionId,
+    Position(u64),
+    OpenPositions,
 }
 
 #[contract]
@@ -334,6 +393,286 @@ impl CarbonFutures {
             .instance()
             .get(&DataKey::OpenContracts)
             .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Opens a long or short forward position backed by collateral.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::InsufficientCollateral`] when the collateral
+    /// does not cover the required margin, or with quote validation errors.
+    pub fn open_position(
+        env: Env,
+        owner: Address,
+        project_id: Symbol,
+        side: PositionSide,
+        quantity_tonnes: i128,
+        entry_price_per_ton: i128,
+        collateral: i128,
+        delivery_year: u32,
+        current_year: u32,
+    ) -> u64 {
+        owner.require_auth();
+        let quote = Self::quote(
+            env.clone(),
+            project_id,
+            quantity_tonnes,
+            entry_price_per_ton,
+            delivery_year,
+            current_year,
+            None,
+        );
+
+        if collateral <= 0 {
+            panic_with_error!(&env, FuturesError::InvalidCollateral);
+        }
+        let required = quote
+            .notional_value
+            .checked_mul(i128::from(MAX_LEVERAGE_BPS))
+            .and_then(|value| value.checked_div(BPS_DENOMINATOR))
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::QuantityTooLarge));
+        if collateral < required {
+            panic_with_error!(&env, FuturesError::InsufficientCollateral);
+        }
+
+        let next_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextPositionId)
+            .unwrap_or(0);
+        let position = Position {
+            id: next_id,
+            owner: owner.clone(),
+            project_id: quote.project_id.clone(),
+            side: side.clone(),
+            quantity_tonnes: quote.quantity_tonnes,
+            entry_price_per_ton: quote.locked_price_per_ton,
+            collateral,
+            delivery_year: quote.delivery_year,
+            status: PositionStatus::Open,
+            created_at: env.ledger().timestamp(),
+        };
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Position(next_id), &position);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextPositionId, &(next_id + 1));
+        Self::add_open_position_id(&env, next_id);
+
+        env.events().publish(
+            (symbol_short!("pos_open"),),
+            (
+                next_id,
+                owner,
+                quote.project_id,
+                side,
+                quote.quantity_tonnes,
+                quote.locked_price_per_ton,
+                collateral,
+            ),
+        );
+
+        next_id
+    }
+
+    /// Computes the live collateral health ratio for an open position.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::PositionNotFound`] when the position does
+    /// not exist.
+    pub fn position_health(env: Env, position_id: u64, mark_price_per_ton: i128) -> PositionHealth {
+        let position: Position = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Position(position_id))
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::PositionNotFound));
+        Self::compute_health(&env, &position, mark_price_per_ton)
+    }
+
+    /// Liquidates an open position whose health ratio has fallen below the
+    /// maintenance threshold.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::PositionHealthy`] when the position is not
+    /// liquidatable, or [`FuturesError::PositionNotOpen`] when already closed.
+    pub fn liquidate_position(env: Env, caller: Address, position_id: u64, mark_price_per_ton: i128) {
+        caller.require_auth();
+        let mut position: Position = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Position(position_id))
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::PositionNotFound));
+
+        if position.status != PositionStatus::Open {
+            panic_with_error!(&env, FuturesError::PositionNotOpen);
+        }
+        let health = Self::compute_health(&env, &position, mark_price_per_ton);
+        if !health.liquidatable {
+            panic_with_error!(&env, FuturesError::PositionHealthy);
+        }
+
+        position.status = PositionStatus::Liquidated;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Position(position_id), &position);
+        Self::remove_open_position_id(&env, position_id);
+
+        env.events().publish(
+            (symbol_short!("liquidated"),),
+            (position_id, caller, health.health_ratio_bps),
+        );
+    }
+
+    /// Settles an open position once its delivery year has been reached,
+    /// executing the on-chain settlement at the given settlement price.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::PositionNotExpired`] when the delivery year
+    /// has not yet been reached, or [`FuturesError::PositionNotOpen`] when the
+    /// position is already closed.
+    pub fn settle_position(
+        env: Env,
+        caller: Address,
+        position_id: u64,
+        settlement_price_per_ton: i128,
+        current_year: u32,
+    ) -> PositionHealth {
+        caller.require_auth();
+        let mut position: Position = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Position(position_id))
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::PositionNotFound));
+
+        if position.owner != caller {
+            panic_with_error!(&env, FuturesError::Unauthorized);
+        }
+        if position.status != PositionStatus::Open {
+            panic_with_error!(&env, FuturesError::PositionNotOpen);
+        }
+        if current_year < position.delivery_year {
+            panic_with_error!(&env, FuturesError::PositionNotExpired);
+        }
+        if settlement_price_per_ton <= 0 {
+            panic_with_error!(&env, FuturesError::PriceMustBePositive);
+        }
+
+        let health = Self::compute_health(&env, &position, settlement_price_per_ton);
+        position.status = PositionStatus::Settled;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Position(position_id), &position);
+        Self::remove_open_position_id(&env, position_id);
+
+        env.events().publish(
+            (symbol_short!("pos_settle"),),
+            (
+                position_id,
+                caller,
+                settlement_price_per_ton,
+                health.unrealized_pnl,
+            ),
+        );
+
+        health
+    }
+
+    pub fn get_position(env: Env, position_id: u64) -> Position {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Position(position_id))
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::PositionNotFound))
+    }
+
+    pub fn get_open_positions(env: Env) -> Vec<u64> {
+        env.storage()
+            .instance()
+            .get(&DataKey::OpenPositions)
+            .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    fn compute_health(env: &Env, position: &Position, mark_price_per_ton: i128) -> PositionHealth {
+        let notional_value = position
+            .entry_price_per_ton
+            .checked_mul(position.quantity_tonnes)
+            .unwrap_or_else(|| panic_with_error!(env, FuturesError::QuantityTooLarge));
+        let price_delta = mark_price_per_ton
+            .checked_sub(position.entry_price_per_ton)
+            .unwrap_or_else(|| panic_with_error!(env, FuturesError::PriceMustBePositive));
+        let raw_pnl = price_delta
+            .checked_mul(position.quantity_tonnes)
+            .unwrap_or_else(|| panic_with_error!(env, FuturesError::QuantityTooLarge));
+        let unrealized_pnl = match position.side {
+            PositionSide::Long => raw_pnl,
+            PositionSide::Short => -raw_pnl,
+        };
+        let equity = position
+            .collateral
+            .checked_add(unrealized_pnl)
+            .unwrap_or_else(|| panic_with_error!(env, FuturesError::QuantityTooLarge));
+
+        let health_ratio_bps = if equity <= 0 {
+            0
+        } else {
+            let ratio = equity
+                .checked_mul(BPS_DENOMINATOR)
+                .and_then(|value| value.checked_div(notional_value))
+                .unwrap_or(0);
+            u32::try_from(ratio).unwrap_or(u32::MAX)
+        };
+
+        let liquidatable = health_ratio_bps < MIN_HEALTH_RATIO_BPS;
+        let warning = !liquidatable && health_ratio_bps < WARNING_HEALTH_RATIO_BPS;
+
+        if warning {
+            env.events().publish(
+                (symbol_short!("risk_warn"),),
+                (position.id, health_ratio_bps),
+            );
+        }
+
+        PositionHealth {
+            position_id: position.id,
+            notional_value,
+            collateral: position.collateral,
+            unrealized_pnl,
+            equity,
+            health_ratio_bps,
+            liquidatable,
+            warning,
+        }
+    }
+
+    fn add_open_position_id(env: &Env, id: u64) {
+        let mut ids: Vec<u64> = env
+            .storage()
+            .instance()
+            .get(&DataKey::OpenPositions)
+            .unwrap_or_else(|| Vec::new(env));
+        ids.push_back(id);
+        env.storage().instance().set(&DataKey::OpenPositions, &ids);
+    }
+
+    fn remove_open_position_id(env: &Env, id: u64) {
+        let ids: Vec<u64> = env
+            .storage()
+            .instance()
+            .get(&DataKey::OpenPositions)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut remaining: Vec<u64> = Vec::new(env);
+        for existing in &ids {
+            if existing != id {
+                remaining.push_back(existing);
+            }
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::OpenPositions, &remaining);
     }
 
     fn add_open_contract_id(env: &Env, id: u64) {
@@ -832,5 +1171,231 @@ mod tests {
         assert_eq!(contract.status, ContractStatus::Settled);
         assert_eq!(contract.buyer, Some(buyer));
         assert_eq!(contract.strike_price_per_ton, 50_05);
+    }
+
+    // ---------- forward positions: collateral, health, liquidation ----------
+
+    #[test]
+    fn open_long_and_short_positions() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+
+        let long_id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+        let short_id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_002"),
+            &PositionSide::Short,
+            &50,
+            &40_00,
+            &300_000,
+            &2028,
+            &2026,
+        );
+
+        let long = client.get_position(&long_id);
+        assert_eq!(long.side, PositionSide::Long);
+        assert_eq!(long.status, PositionStatus::Open);
+        assert_eq!(long.entry_price_per_ton, 50_05);
+
+        let short = client.get_position(&short_id);
+        assert_eq!(short.side, PositionSide::Short);
+        assert_eq!(client.get_open_positions().len(), 2);
+        assert!(has_event(&env, "pos_open"));
+    }
+
+    #[test]
+    fn open_position_requires_sufficient_collateral() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+
+        let error: soroban_sdk::Error = client
+            .try_open_position(
+                &trader,
+                &Symbol::new(&env, "proj_001"),
+                &PositionSide::Long,
+                &100,
+                &45_50,
+                &100,
+                &2028,
+                &2026,
+            )
+            .expect_err("under-collateralized position must be rejected")
+            .unwrap();
+        assert_eq!(error, FuturesError::InsufficientCollateral.into());
+    }
+
+    #[test]
+    fn health_ratio_reflects_unrealized_pnl() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+
+        let id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+
+        // Entry price is 50_05; mark at 55_00 -> +495 pnl.
+        let health = client.position_health(&id, &55_00);
+        assert_eq!(health.notional_value, 500_500);
+        assert_eq!(health.unrealized_pnl, 49_500);
+        assert_eq!(health.equity, 649_500);
+        assert_eq!(health.health_ratio_bps, 12_977);
+        assert!(!health.liquidatable);
+        assert!(!health.warning);
+
+        // Short position profits when price falls.
+        let short_id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_002"),
+            &PositionSide::Short,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+        let short_health = client.position_health(&short_id, &45_00);
+        assert!(short_health.unrealized_pnl > 0);
+    }
+
+    #[test]
+    fn approaching_liquidation_emits_risk_warning() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+
+        let id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+
+        // Mark at 49_00 -> -10_500 pnl, equity 589_500 -> 11_778 bps (< 120%).
+        let health = client.position_health(&id, &49_00);
+        assert!(health.liquidatable);
+        assert!(!health.warning);
+
+        // Mark at 49_50 -> -5_500 pnl, equity 594_500 -> 11_878 bps.
+        // Use a milder drop to land in the warning band: 49_80 -> -2_500 pnl,
+        // equity 597_500 -> 11_938 bps still liquidatable; instead raise
+        // collateral so the warning band is reachable.
+        let warn_id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_002"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &750_000,
+            &2028,
+            &2026,
+        );
+        // equity 750_000 - 25_000 = 725_000 -> 14_485 bps (warning band).
+        let warn_health = client.position_health(&warn_id, &47_55);
+        assert!(warn_health.warning);
+        assert!(!warn_health.liquidatable);
+        assert!(has_event(&env, "risk_warn"));
+    }
+
+    #[test]
+    fn liquidate_position_below_threshold() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+        let liquidator = Address::generate(&env);
+
+        let id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+
+        let error: soroban_sdk::Error = client
+            .try_liquidate_position(&liquidator, &id, &55_00)
+            .expect_err("healthy position must not be liquidated")
+            .unwrap();
+        assert_eq!(error, FuturesError::PositionHealthy.into());
+
+        client.liquidate_position(&liquidator, &id, &40_00);
+        let position = client.get_position(&id);
+        assert_eq!(position.status, PositionStatus::Liquidated);
+        assert_eq!(client.get_open_positions().len(), 0);
+        assert!(has_event(&env, "liquidated"));
+    }
+
+    #[test]
+    fn settle_position_requires_expiry() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+
+        let id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+
+        let error: soroban_sdk::Error = client
+            .try_settle_position(&trader, &id, &52_00, &2027)
+            .expect_err("position must not settle before expiry")
+            .unwrap();
+        assert_eq!(error, FuturesError::PositionNotExpired.into());
+
+        let health = client.settle_position(&trader, &id, &52_00, &2028);
+        assert_eq!(health.unrealized_pnl, 19_500);
+        let position = client.get_position(&id);
+        assert_eq!(position.status, PositionStatus::Settled);
+        assert_eq!(client.get_open_positions().len(), 0);
+        assert!(has_event(&env, "pos_settle"));
+    }
+
+    #[test]
+    fn stranger_cannot_settle_position() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+        let stranger = Address::generate(&env);
+
+        let id = client.open_position(
+            &trader,
+            &Symbol::new(&env, "proj_001"),
+            &PositionSide::Long,
+            &100,
+            &45_50,
+            &600_000,
+            &2028,
+            &2026,
+        );
+
+        let error: soroban_sdk::Error = client
+            .try_settle_position(&stranger, &id, &52_00, &2028)
+            .expect_err("only the position owner may settle")
+            .unwrap();
+        assert_eq!(error, FuturesError::Unauthorized.into());
     }
 }

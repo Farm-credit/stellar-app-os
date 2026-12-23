@@ -95,6 +95,16 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
   const isAuction = listing.listingKind === 'auction';
   const auction = isAuction ? listing.auction : undefined;
 
+  const listingStatus = listing.listingStatus;
+  const listingStatusVariant =
+    listingStatus === 'Published'
+      ? 'success'
+      : listingStatus === 'Pending'
+        ? 'warning'
+        : listingStatus === 'Failed'
+          ? 'danger'
+          : 'outline';
+
   const [now, setNow] = useState(() => Date.now());
   const [isBidModalOpen, setIsBidModalOpen] = useState(false);
 
@@ -133,6 +143,12 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline">{projectType}</Badge>
+            {listing.creditType && <Badge variant="outline">{listing.creditType}</Badge>}
+            {listingStatus && (
+              <Badge variant={listingStatusVariant} className="shrink-0">
+                {listingStatus}
+              </Badge>
+            )}
             {isAuction && (
               <Badge variant="warning" className="shrink-0">
                 Auction
@@ -264,6 +280,12 @@ export function ListingCard({ listing, isOwnListing = false }: ListingCardProps)
           <VintageBadge vintageYear={vintageYear} />
           <div className="flex flex-wrap items-center gap-2">
             <span>{verificationStatus}</span>
+            {listing.verificationMethod && (
+              <>
+                <span>•</span>
+                <span>{listing.verificationMethod}</span>
+              </>
+            )}
             <span>•</span>
             <span>{fundingStatus}</span>
             <span>•</span>
