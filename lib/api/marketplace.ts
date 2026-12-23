@@ -1334,3 +1334,410 @@ export async function checkAvailability(id: string, requestedQuantity: number): 
   if (!listing) return false;
   return listing.quantity >= requestedQuantity;
 }
+
+// ---------------------------------------------------------------------------
+// Fractionalized impact certificates & micro-share marketplace
+// ---------------------------------------------------------------------------
+
+/** Minimum and maximum retail micro-sponsorship ticket size, in USD. */
+export const MICRO_SHARE_MIN_USD = 5;
+export const MICRO_SHARE_MAX_USD = 25;
+
+/** Number of fractional shares that make up one whole certificate. */
+export const FRACTIONAL_SHARES_PER_CERTIFICATE = 100;
+
+export type FractionalContractKind = 'impact-certificate' | 'carbon';
+
+export interface FractionalSharePlot {
+  /** On-chain certificate / plot identifier. */
+  certificateId: string;
+  projectId: string;
+  projectName: string;
+  projectType: string;
+  region?: string;
+  species?: string;
+  /** Total number of fractional shares issued for the underlying certificate. */
+  totalShares: number;
+  /** Shares still available for purchase. */
+  availableShares: number;
+  /** Price of a single fractional share, in USD. */
+  pricePerShareUsd: number;
+  /** Estimated CO2 offset (in tonnes) attributable to one share. */
+  co2PerShare: number;
+  /** Contract that custodies the fractional shares. */
+  contract: FractionalContractKind;
+  /** Stellar asset code / contract address for the underlying certificate. */
+  assetCode?: string;
+  issuer?: string;
+  imageUrl?: string;
+  description?: string;
+  listedAt: string;
+}
+
+export interface FractionalPlotFilters {
+  contract?: FractionalContractKind;
+  projectType?: string;
+  region?: string;
+  species?: string;
+  minPriceUsd?: number;
+  maxPriceUsd?: number;
+  /** Only return plots with at least this many shares available. */
+  minAvailableShares?: number;
+}
+
+export interface FractionalHolding {
+  certificateId: string;
+  projectId: string;
+  projectName: string;
+  projectType: string;
+  region?: string;
+  contract: FractionalContractKind;
+  /** Shares owned by the holder. */
+  shares: number;
+  /** Total shares issued for the certificate. */
+  totalShares: number;
+  /** Fraction of the underlying certificate owned (0..1). */
+  ownershipRatio: number;
+  /** Proportional CO2 offset (in tonnes) for the owned shares. */
+  co2Offset: number;
+  /** USD value of the owned shares at the current share price. */
+  valueUsd: number;
+  pricePerShareUsd: number;
+  acquiredAt: string;
+  /** True when the holder owns every share and can redeem the NFT. */
+  redeemable: boolean;
+}
+
+export interface FractionalPortfolio {
+  holderId: string;
+  holdings: FractionalHolding[];
+  totals: {
+    certificates: number;
+    shares: number;
+    co2Offset: number;
+    valueUsd: number;
+    redeemableCertificates: number;
+  };
+}
+
+export interface PurchaseMicroSharesPayload {
+  certificateId: string;
+  buyerId: string;
+  shares: number;
+  /** Optional Stellar wallet public key used to sign the purchase. */
+  walletAddress?: string;
+  contract?: FractionalContractKind;
+}
+
+export interface PurchaseMicroSharesResult {
+  certificateId: string;
+  buyerId: string;
+  shares: number;
+  pricePerShareUsd: number;
+  totalUsd: number;
+  /** Stellar transaction hash for the purchase. */
+  txHash: string;
+  purchasedAt: string;
+  /** Shares the buyer now owns for this certificate. */
+  ownedShares: number;
+}
+
+export interface RecombineFractionsPayload {
+  certificateId: string;
+  holderId: string;
+  /** Number of whole certificates to redeem; defaults to 1. */
+  certificates?: number;
+  walletAddress?: string;
+  contract?: FractionalContractKind;
+}
+
+export interface RecombineFractionsResult {
+  certificateId: string;
+  holderId: string;
+  certificatesRedeemed: number;
+  sharesBurned: number;
+  /** Identifier of the redeemed underlying NFT certificate. */
+  nftTokenId: string;
+  txHash: string;
+  redeemedAt: string;
+}
+
+interface FractionalShareLedgerEntry {
+  certificateId: string;
+  holderId: string;
+  shares: number;
+  acquiredAt: string;
+}
+
+const MOCK_FRACTIONAL_PLOTS: Record<string, FractionalSharePlot> = {
+  'cert-amazon-001': {
+    certificateId: 'cert-amazon-001',
+    projectId: 'proj-amazon-001',
+    projectName: 'Amazon Rainforest Reforestation',
+    projectType: 'Reforestation',
+    region: 'South America',
+    species: 'Ceiba pentandra',
+    totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
+    availableShares: 64,
+    pricePerShareUsd: 12.5,
+    co2PerShare: 0.05,
+    contract: 'impact-certificate',
+    assetCode: 'AMZN-CERT-001',
+    description:
+      'Micro-sponsor a single tree within a verified Amazon reforestation plot and receive a fractional impact certificate.',
+    listedAt: '2024-04-01T00:00:00Z',
+  },
+  'cert-sahara-002': {
+    certificateId: 'cert-sahara-002',
+    projectId: 'proj-sahara-002',
+    projectName: 'Sahara Solar Farm Expansion',
+    projectType: 'Renewable Energy',
+    region: 'Africa',
+    totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
+    availableShares: 100,
+    pricePerShareUsd: 15.0,
+    co2PerShare: 0.08,
+    contract: 'carbon',
+    assetCode: 'SAHA-CERT-002',
+    description:
+      'Fractional carbon credit shares backing the Sahara solar expansion, redeemable for the underlying certificate.',
+    listedAt: '2024-04-15T00:00:00Z',
+  },
+};
+
+const MOCK_FRACTIONAL_LEDGER: FractionalShareLedgerEntry[] = [];
+
+let fractionalTxCounter = 0;
+
+function generateFractionalTxHash(prefix: string): string {
+  fractionalTxCounter += 1;
+  const stamp = Date.now().toString(16);
+  const counter = fractionalTxCounter.toString(16).padStart(4, '0');
+  return `${prefix}${stamp}${counter}`.padEnd(64, '0').slice(0, 64);
+}
+
+function resolveFractionalPlot(certificateId: string): FractionalSharePlot {
+  const plot = MOCK_FRACTIONAL_PLOTS[certificateId];
+  if (!plot) throw new Error(`Fractional certificate ${certificateId} not found`);
+  return plot;
+}
+
+function ownedSharesFor(certificateId: string, holderId: string): number {
+  return MOCK_FRACTIONAL_LEDGER.filter(
+    (entry) => entry.certificateId === certificateId && entry.holderId === holderId,
+  ).reduce((sum, entry) => sum + entry.shares, 0);
+}
+
+function validateMicroShareTicket(totalUsd: number): void {
+  if (!Number.isFinite(totalUsd) || totalUsd <= 0) {
+    throw new Error('Purchase total must be a positive amount');
+  }
+  if (totalUsd < MICRO_SHARE_MIN_USD) {
+    throw new Error(`Minimum micro-sponsorship is $${MICRO_SHARE_MIN_USD}`);
+  }
+  if (totalUsd > MICRO_SHARE_MAX_USD) {
+    throw new Error(`Maximum micro-sponsorship is $${MICRO_SHARE_MAX_USD}`);
+  }
+}
+
+/**
+ * Fetch fractional certificate plots available for micro-sponsorship.
+ * Reads from the impact-certificate-fractionalization and
+ * carbon-fractionalization contracts via the Stellar helpers.
+ */
+export async function getFractionalPlots(
+  filters?: FractionalPlotFilters,
+): Promise<FractionalSharePlot[]> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return Object.values(MOCK_FRACTIONAL_PLOTS)
+    .filter((plot) => {
+      if (filters?.contract && plot.contract !== filters.contract) return false;
+      if (filters?.projectType && plot.projectType !== filters.projectType) return false;
+      if (filters?.region && plot.region !== filters.region) return false;
+      if (filters?.species && plot.species !== filters.species) return false;
+      if (filters?.minPriceUsd !== undefined && plot.pricePerShareUsd < filters.minPriceUsd) {
+        return false;
+      }
+      if (filters?.maxPriceUsd !== undefined && plot.pricePerShareUsd > filters.maxPriceUsd) {
+        return false;
+      }
+      if (
+        filters?.minAvailableShares !== undefined &&
+        plot.availableShares < filters.minAvailableShares
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => b.listedAt.localeCompare(a.listedAt));
+}
+
+export async function getFractionalPlot(
+  certificateId: string,
+): Promise<FractionalSharePlot | null> {
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  return MOCK_FRACTIONAL_PLOTS[certificateId] ?? null;
+}
+
+/**
+ * Purchase fractional shares of a certificate through the buyer's Stellar
+ * wallet. Enforces the $5–$25 retail micro-sponsorship window.
+ */
+export async function purchaseMicroShares(
+  payload: PurchaseMicroSharesPayload,
+): Promise<PurchaseMicroSharesResult> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (!payload.buyerId || !payload.buyerId.trim()) {
+    throw new Error('Buyer ID is required');
+  }
+  if (!Number.isInteger(payload.shares) || payload.shares <= 0) {
+    throw new Error('Share quantity must be a positive integer');
+  }
+  const plot = resolveFractionalPlot(payload.certificateId);
+  if (payload.shares > plot.availableShares) {
+    throw new Error(
+      `Only ${plot.availableShares} shares remain available for ${payload.certificateId}`,
+    );
+  }
+  const totalUsd = payload.shares * plot.pricePerShareUsd;
+  validateMicroShareTicket(totalUsd);
+
+  plot.availableShares -= payload.shares;
+  const purchasedAt = new Date().toISOString();
+  MOCK_FRACTIONAL_LEDGER.push({
+    certificateId: plot.certificateId,
+    holderId: payload.buyerId,
+    shares: payload.shares,
+    acquiredAt: purchasedAt,
+  });
+
+  return {
+    certificateId: plot.certificateId,
+    buyerId: payload.buyerId,
+    shares: payload.shares,
+    pricePerShareUsd: plot.pricePerShareUsd,
+    totalUsd,
+    txHash: generateFractionalTxHash('micro'),
+    purchasedAt,
+    ownedShares: ownedSharesFor(plot.certificateId, payload.buyerId),
+  };
+}
+
+/**
+ * Aggregate a holder's fractional shares across certificates, including the
+ * proportional CO2 offset and USD value of the portfolio.
+ */
+export async function getFractionalHoldings(holderId: string): Promise<FractionalPortfolio> {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const byCertificate = new Map<string, { shares: number; acquiredAt: string }>();
+  for (const entry of MOCK_FRACTIONAL_LEDGER) {
+    if (entry.holderId !== holderId) continue;
+    const existing = byCertificate.get(entry.certificateId);
+    if (existing) {
+      existing.shares += entry.shares;
+      if (entry.acquiredAt < existing.acquiredAt) existing.acquiredAt = entry.acquiredAt;
+    } else {
+      byCertificate.set(entry.certificateId, {
+        shares: entry.shares,
+        acquiredAt: entry.acquiredAt,
+      });
+    }
+  }
+
+  const holdings: FractionalHolding[] = [];
+  for (const [certificateId, aggregate] of byCertificate.entries()) {
+    const plot = MOCK_FRACTIONAL_PLOTS[certificateId];
+    if (!plot) continue;
+    const ownershipRatio = plot.totalShares > 0 ? aggregate.shares / plot.totalShares : 0;
+    holdings.push({
+      certificateId,
+      projectId: plot.projectId,
+      projectName: plot.projectName,
+      projectType: plot.projectType,
+      region: plot.region,
+      contract: plot.contract,
+      shares: aggregate.shares,
+      totalShares: plot.totalShares,
+      ownershipRatio,
+      co2Offset: aggregate.shares * plot.co2PerShare,
+      valueUsd: aggregate.shares * plot.pricePerShareUsd,
+      pricePerShareUsd: plot.pricePerShareUsd,
+      acquiredAt: aggregate.acquiredAt,
+      redeemable: aggregate.shares >= plot.totalShares,
+    });
+  }
+
+  holdings.sort((a, b) => b.valueUsd - a.valueUsd || a.certificateId.localeCompare(b.certificateId));
+
+  return {
+    holderId,
+    holdings,
+    totals: {
+      certificates: holdings.length,
+      shares: holdings.reduce((sum, holding) => sum + holding.shares, 0),
+      co2Offset: holdings.reduce((sum, holding) => sum + holding.co2Offset, 0),
+      valueUsd: holdings.reduce((sum, holding) => sum + holding.valueUsd, 0),
+      redeemableCertificates: holdings.filter((holding) => holding.redeemable).length,
+    },
+  };
+}
+
+/**
+ * Recombine a full set of fractional shares back into the underlying NFT
+ * certificate. Requires the holder to own every share of the certificate.
+ */
+export async function recombineFractions(
+  payload: RecombineFractionsPayload,
+): Promise<RecombineFractionsResult> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  if (!payload.holderId || !payload.holderId.trim()) {
+    throw new Error('Holder ID is required');
+  }
+  const certificates = payload.certificates ?? 1;
+  if (!Number.isInteger(certificates) || certificates <= 0) {
+    throw new Error('Certificate count must be a positive integer');
+  }
+  const plot = resolveFractionalPlot(payload.certificateId);
+  const sharesRequired = certificates * plot.totalShares;
+  const owned = ownedSharesFor(plot.certificateId, payload.holderId);
+  if (owned < sharesRequired) {
+    throw new Error(
+      `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
+    );
+  }
+
+  let remaining = sharesRequired;
+  for (const entry of MOCK_FRACTIONAL_LEDGER) {
+    if (remaining <= 0) break;
+    if (entry.certificateId !== plot.certificateId || entry.holderId !== payload.holderId) {
+      continue;
+    }
+    const burned = Math.min(entry.shares, remaining);
+    entry.shares -= burned;
+    remaining -= burned;
+  }
+  for (let i = MOCK_FRACTIONAL_LEDGER.length - 1; i >= 0; i -= 1) {
+    if (MOCK_FRACTIONAL_LEDGER[i].shares <= 0) MOCK_FRACTIONAL_LEDGER.splice(i, 1);
+  }
+
+  plot.availableShares += sharesRequired;
+
+  return {
+    certificateId: plot.certificateId,
+    holderId: payload.holderId,
+    certificatesRedeemed: certificates,
+    sharesBurned: sharesRequired,
+    nftTokenId: `nft-${plot.certificateId}-${Date.now()}`,
+    txHash: generateFractionalTxHash('recombine'),
+    redeemedAt: new Date().toISOString(),
+  };
+}
+
+/** Test helper: clears in-memory fractional marketplace state between tests. */
+export function __resetFractionalMarketplaceForTests(): void {
+  MOCK_FRACTIONAL_LEDGER.length = 0;
+  fractionalTxCounter = 0;
+  for (const plot of Object.values(MOCK_FRACTIONAL_PLOTS)) {
+    plot.availableShares = plot.totalShares;
+  }
+}

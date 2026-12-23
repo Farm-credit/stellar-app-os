@@ -80,6 +80,24 @@ export interface ProjectBufferZone {
   forestBaseline?: BufferForestBaseline;
 }
 
+export interface AdminProjectMilestone {
+  id: string;
+  projectId: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'revision_requested';
+  targetDate: string | null;
+  completedAt: string | null;
+  rewardAllocationUsd: number;
+  indexerTxHash: string | null;
+}
+
+export interface AdminProjectIndexerSummary {
+  indexedTreesCount: number;
+  verifiedTreesCount: number;
+  latestProgressUpdateAt: string | null;
+  latestContractEventLedger: number | null;
+}
+
 export interface AdminProjectDetail {
   id: string;
   slug: string;
@@ -127,6 +145,16 @@ export interface AdminProjectDetail {
    * Used by the forest regeneration simulation (issue #1710).
    */
   climateZone?: 'Tropical' | 'Subtropical' | 'Temperate' | 'Boreal' | 'Arid';
+  /** Live milestone records from PostgreSQL and indexer state. */
+  milestones?: AdminProjectMilestone[];
+  /** Reward pool allocation in USD persisted via PATCH /api/admin/projects/[id]. */
+  rewardPoolAllocationUsd?: number;
+  /** Reward pool asset code (e.g. USDC, XLM). */
+  rewardPoolAsset?: string;
+  /** Revision request notes from admin review. */
+  revisionNotes?: string | null;
+  /** Live indexer summary merged from trees/progress_updates/contract_events. */
+  indexerSummary?: AdminProjectIndexerSummary;
 }
 
 export interface AdminProjectFormValues {

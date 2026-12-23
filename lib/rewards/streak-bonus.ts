@@ -1,5 +1,10 @@
 import crypto from 'crypto';
-import { readBonusPoolBalance, submitBonusPoolClaim } from '@/lib/stellar/bonus-pool-client';
+import {
+  readBonusPoolBalance,
+  readFarmerBonusPoolSnapshot,
+  submitBonusPoolClaim,
+  type FarmerBonusPoolSnapshot,
+} from '@/lib/stellar/bonus-pool-client';
 
 export const STELLAR_ADDRESS_PATTERN = /^G[A-Z2-7]{55}$/;
 
@@ -61,6 +66,9 @@ export interface StreakBonusClaimable {
   amountCarbon: number;
   poolBalanceXlm: number;
   poolBalanceCarbon: number;
+  farmerPoolBalanceXlm?: number | null;
+  farmerQuarter?: number | null;
+  farmerPayoutXlm?: number;
   alreadyClaimed: boolean;
   claimedAt: string | null;
   claimTxHash: string | null;
@@ -79,6 +87,7 @@ export interface StreakBonusSummary {
   claimable: StreakBonusClaimable;
   recentClaims: StreakBonusClaim[];
   canClaim: boolean;
+  farmerBonusPool?: FarmerBonusPoolSnapshot | null;
 }
 
 export class StreakBonusError extends Error {
@@ -400,10 +409,15 @@ export async function getStreakBonusSummary(
   address: string,
   now: Date = new Date()
 ): Promise<StreakBonusSummary> {
-  const [verifiedMonths, claims, onChainBalance] = await Promise.all([
+  const farmerSnapshotPromise =
+    typeof readFarmerBonusPoolSnapshot === 'function'
+      ? readFarmerBonusPoolSnapshot(address)
+      : Promise.resolve(null);
+  const [verifiedMonths, claims, onChainBalance, farmerBonusPool] = await Promise.all([
     getVerifiedCheckInMonths(address),
     listStreakBonusClaims(address, 20),
     readBonusPoolBalance(),
+    farmerSnapshotPromise,
   ]);
 
   const { activeStreak, longestStreak, normalizedMonths } = computeCheckInStreak(
@@ -418,7 +432,8 @@ export async function getStreakBonusSummary(
   const allClaimsXlm = claims.reduce((sum, c) => sum + c.rewardXlm, 0);
   const allClaimsCarbon = claims.reduce((sum, c) => sum + c.rewardCarbon, 0);
   const fallbackPool = localPoolBalance(allClaimsXlm, allClaimsCarbon);
-  const poolBalanceXlm = onChainBalance ?? fallbackPool.xlm;
+  const poolBalanceXlm =
+    onChainBalance ?? farmerBonusPool?.quarterPoolXlm ?? fallbackPool.xlm;
   const poolBalanceCarbon = fallbackPool.carbon;
 
   let reasonCode: StreakBonusReasonCode = 'ELIGIBLE';
@@ -460,6 +475,9 @@ export async function getStreakBonusSummary(
       amountCarbon: claimableCarbon,
       poolBalanceXlm,
       poolBalanceCarbon,
+      farmerPoolBalanceXlm: farmerBonusPool?.quarterPoolXlm ?? null,
+      farmerQuarter: farmerBonusPool?.currentQuarter ?? null,
+      farmerPayoutXlm: farmerBonusPool?.farmerPayoutXlm ?? 0,
       alreadyClaimed: Boolean(existingClaim),
       claimedAt: existingClaim?.claimedAt ?? null,
       claimTxHash: existingClaim?.txHash ?? null,
@@ -469,6 +487,7 @@ export async function getStreakBonusSummary(
     },
     recentClaims: claims,
     canClaim: eligible,
+    farmerBonusPool,
   };
 }
 

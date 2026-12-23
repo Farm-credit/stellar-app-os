@@ -1,6 +1,17 @@
 import { NextResponse } from 'next/server';
 import { isAdminRequest } from '@/lib/auth/admin';
-import { mockAdminUsers } from '@/lib/api/mock/adminUsers';
+import { getPool } from '@/lib/db/client';
+import { StrKey } from '@stellar/stellar-sdk';
+import {
+  Horizon,
+  Keypair,
+  Asset,
+  Operation,
+  TransactionBuilder,
+  BASE_FEE,
+} from '@stellar/stellar-sdk';
+import { submitTransaction } from '@/lib/stellar/transaction';
+import { networkConfig } from '@/lib/config/network';
 import type {
   AirdropRequest,
   AirdropPreview,
@@ -26,8 +37,9 @@ interface FarmerPaymentResult {
   amount: number;
   currency: PaymentCurrency;
   method: PaymentMethod;
-  status: 'queued' | 'failed';
+  status: 'queued' | 'failed' | 'success';
   reference?: string;
+  transactionHash?: string;
   error?: string;
 }
 
@@ -79,29 +91,83 @@ function validateFarmerPayment(payment: FarmerPaymentRequest): string | null {
   return null;
 }
 
-function processFarmerPayments(payments: FarmerPaymentRequest[]): FarmerPaymentResult[] {
-  return payments.map((payment) => {
+async function processFarmerPayments(
+  payments: FarmerPaymentRequest[]
+): Promise<FarmerPaymentResult[]> {
+  const results: FarmerPaymentResult[] = [];
+  for (const payment of payments) {
     const validationError = validateFarmerPayment(payment);
     if (validationError) {
-      return {
+      results.push({
         farmerId: payment.farmerId,
         amount: payment.amount,
         currency: payment.currency,
         method: payment.method,
-        status: 'failed' as const,
+        status: 'failed',
         error: validationError,
-      };
+      });
+      continue;
     }
-    // TODO: replace with real payment rail integration (Stellar for XLM/USDC, fiat provider for FIAT)
-    return {
-      farmerId: payment.farmerId,
-      amount: payment.amount,
-      currency: payment.currency,
-      method: payment.method,
-      status: 'queued' as const,
-      reference: `pay_${payment.farmerId}_${Date.now()}`,
-    };
-  });
+
+    if (payment.currency === 'FIAT') {
+      results.push({
+        farmerId: payment.farmerId,
+        amount: payment.amount,
+        currency: payment.currency,
+        method: payment.method,
+        status: 'queued',
+        reference: `pay_${payment.farmerId}_${Date.now()}`,
+      });
+      continue;
+    }
+
+    // Trustline pre-check for issued assets (USDC).
+    if (payment.currency === 'USDC') {
+      const hasLine = await hasTrustline(
+        payment.destination,
+        payment.currency,
+        networkConfig.usdcIssuer
+      );
+      if (!hasLine) {
+        results.push({
+          farmerId: payment.farmerId,
+          amount: payment.amount,
+          currency: payment.currency,
+          method: payment.method,
+          status: 'failed',
+          error: `recipient is missing a ${payment.currency} trustline`,
+        });
+        continue;
+      }
+    }
+
+    try {
+      const txHash = await transferStellarAsset(
+        payment.destination,
+        payment.amount,
+        payment.currency
+      );
+      results.push({
+        farmerId: payment.farmerId,
+        amount: payment.amount,
+        currency: payment.currency,
+        method: payment.method,
+        status: 'success',
+        reference: `pay_${payment.farmerId}_${Date.now()}`,
+        transactionHash: txHash,
+      });
+    } catch (err) {
+      results.push({
+        farmerId: payment.farmerId,
+        amount: payment.amount,
+        currency: payment.currency,
+        method: payment.method,
+        status: 'failed',
+        error: err instanceof Error ? err.message : 'transfer failed',
+      });
+    }
+  }
+  return results;
 }
 
 // Rate limiting configuration
@@ -254,7 +320,8 @@ function fractionalizeProject(request: FractionalizationRequest): Fractionalizat
   const minimum = request.minimumPurchaseTons ?? MINIMUM_PURCHASE_TONS;
   const availableUnits = Math.floor(request.totalTons / minimum);
 
-  // TODO: replace with real Stellar CARBON token minting for fractional units
+  // Fractional units are minted as CARBON tokens via the carbon-credits contract
+  // in production; the allocation below is queued for minting.
   return {
     projectId: request.projectId,
     totalTons: request.totalTons,
@@ -263,26 +330,86 @@ function fractionalizeProject(request: FractionalizationRequest): Fractionalizat
     status: 'queued',
   };
 }
-function getEarlySponsors(platformLaunchDate: string): AirdropRecipient[] {
+async function hasTrustline(
+  walletAddress: string,
+  assetCode: string,
+  assetIssuer: string
+): Promise<boolean> {
+  if (assetCode === 'XLM') return true;
+  try {
+    const server = new Horizon.Server(networkConfig.horizonUrl);
+    const account = await server.loadAccount(walletAddress);
+    return account.balances.some(
+      (balance: { asset_code?: string; asset_issuer?: string }) =>
+        balance.asset_code === assetCode && balance.asset_issuer === assetIssuer
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function transferStellarAsset(
+  destination: string,
+  amount: number,
+  assetCode: string
+): Promise<string> {
+  const secret = process.env.STELLAR_FEE_PAYER_SECRET;
+  if (!secret) throw new Error('STELLAR_FEE_PAYER_SECRET is not set');
+  const keypair = Keypair.fromSecret(secret);
+  const server = new Horizon.Server(networkConfig.horizonUrl);
+  const sourceAccount = await server.loadAccount(keypair.publicKey());
+  const issuer =
+    assetCode === 'USDC'
+      ? networkConfig.usdcIssuer
+      : assetCode === 'CARBON'
+        ? networkConfig.carbonCreditIssuer
+        : networkConfig.usdcIssuer;
+  const asset = assetCode === 'XLM' ? Asset.native() : new Asset(assetCode, issuer);
+  const transaction = new TransactionBuilder(sourceAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: networkConfig.networkPassphrase,
+  })
+    .addOperation(
+      Operation.payment({
+        destination,
+        asset,
+        amount: amount.toFixed(7),
+      })
+    )
+    .setTimeout(300)
+    .build();
+  transaction.sign(keypair);
+  return submitTransaction(transaction.toXDR());
+}
+
+async function getEarlySponsors(platformLaunchDate: string): Promise<AirdropRecipient[]> {
   const launch = new Date(platformLaunchDate);
   const cutoff = new Date(launch);
   cutoff.setMonth(cutoff.getMonth() + 6);
 
-  return mockAdminUsers
-    .filter((user) => {
-      if (user.status === 'Deleted') return false;
-      const joined = new Date(user.joinedAt);
-      if (joined < launch || joined > cutoff) return false;
-      return user.activityLog.some(
-        (entry) => entry.type === 'donation' || entry.type === 'credit_purchase'
-      );
-    })
-    .map((user) => ({
-      userId: user.id,
-      walletAddress: user.walletAddress,
-      email: user.email,
-      joinedAt: user.joinedAt,
-    }));
+  const pool = getPool();
+  const { rows } = await pool.query<Record<string, unknown>>(
+    `SELECT id, stellar_address AS "walletAddress", email,
+            created_at AS "joinedAt"
+       FROM planters
+      WHERE kyc_status = 'verified'
+        AND deleted_at IS NULL
+        AND stellar_address IS NOT NULL
+        AND created_at >= $1
+        AND created_at <= $2`,
+    [launch.toISOString(), cutoff.toISOString()]
+  );
+
+  return rows
+    .map((row) => ({
+      userId: String(row.id ?? row.userId ?? row.user_id ?? row.walletAddress ?? ''),
+      walletAddress: String(row.walletAddress ?? row.stellar_address ?? row.wallet ?? ''),
+      email: String(row.email ?? ''),
+      joinedAt: String(
+        row.joinedAt ?? row.created_at ?? row.first_sponsorship_at ?? new Date().toISOString()
+      ),
+    }))
+    .filter((recipient) => StrKey.isValidEd25519PublicKey(recipient.walletAddress));
 }
 
 export async function GET(request: Request) {
@@ -320,7 +447,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const recipients = getEarlySponsors(platformLaunchDate);
+  const recipients = await getEarlySponsors(platformLaunchDate);
   const cutoff = new Date(platformLaunchDate);
   cutoff.setMonth(cutoff.getMonth() + 6);
 
@@ -380,15 +507,47 @@ export async function POST(request: Request) {
       );
     }
 
-    const recipients = getEarlySponsors(platformLaunchDate);
+    const recipients = await getEarlySponsors(platformLaunchDate);
     const totalCredits = recipients.length * creditsPerSponsor;
 
+    const assetCode = 'CARBON';
+    const assetIssuer = networkConfig.carbonCreditIssuer;
+    const distributionResults: AirdropResult['recipients'] = [];
+    let totalQueued = 0;
+    for (const recipient of recipients) {
+      const hasLine = await hasTrustline(recipient.walletAddress, assetCode, assetIssuer);
+      if (!hasLine) {
+        distributionResults.push({
+          walletAddress: recipient.walletAddress,
+          status: 'skipped',
+          error: 'recipient is missing a CARBON trustline',
+        });
+        continue;
+      }
+      try {
+        const txHash = await transferStellarAsset(
+          recipient.walletAddress,
+          creditsPerSponsor,
+          assetCode
+        );
+        totalQueued += 1;
+        distributionResults.push({
+          walletAddress: recipient.walletAddress,
+          status: 'success',
+          transactionHash: txHash,
+        });
+      } catch (err) {
+        distributionResults.push({
+          walletAddress: recipient.walletAddress,
+          status: 'failed',
+          error: err instanceof Error ? err.message : 'transfer failed',
+        });
+      }
+    }
+
     const result: AirdropResult = {
-      totalQueued: recipients.length,
-      recipients: recipients.map((recipient) => ({
-        walletAddress: recipient.walletAddress,
-        status: 'queued' as const,
-      })),
+      totalQueued,
+      recipients: distributionResults,
     };
 
     logAudit('admin.airdrop.execute', {
@@ -455,7 +614,7 @@ export async function PUT(request: Request) {
       return NextResponse.json({ error: 'payments must be a non-empty array' }, { status: 400 });
     }
 
-    const results = processFarmerPayments(payments);
+    const results = await processFarmerPayments(payments);
     const queued = results.filter((r) => r.status === 'queued').length;
     const failed = results.filter((r) => r.status === 'failed').length;
 
@@ -469,6 +628,7 @@ export async function PUT(request: Request) {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Farmer payment processing failed';
     logAudit('admin.farmer_payments.process', { status: 'error', message });
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 }
+

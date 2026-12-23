@@ -1,377 +1,401 @@
+import { z } from 'zod';
+
 /**
- * Farmer income prediction (v2) — Issue #1421
+ * Farmer income prediction domain logic (v1).
  *
- * Projects what a farmer could earn from a carbon project given their land
- * size, location (region), farming practice and historical carbon prices.
- *
- * The model is deliberately simple and fully deterministic so the numbers can
- * be explained to a farmer line by line:
- *
- *   gross tCO₂e/yr = hectares × practice rate × regional factor × ramp-up
- *   net credits    = gross × (1 − buffer pool share)
- *   farmer income  = net credits × price per tonne × farmer revenue share
- *
- * Prices come from the same catalog as `/api/v2/historical-carbon-data`, so a
- * prediction always agrees with the price history the rest of the app shows.
- * Low/expected/high scenarios use the lowest monthly average, the trailing
- * 12-month average and the highest monthly average over the last two years.
- * Prices are held flat across the projection — no speculative growth.
+ * Predicts potential farmer income from a carbon project based on:
+ *  - land size (hectares)
+ *  - location (region / country)
+ *  - practice type (e.g. agroforestry, cover cropping)
+ *  - historical carbon prices
  */
 
-import { CARBON_REGIONS, type CarbonProjectType, type CarbonRegion } from '@/lib/api/carbon-prices';
-import {
-  getHistoricalCarbonData,
-  type HistoricalMarketPoint,
-} from '@/lib/api/historical-carbon-data';
+// ---------------------------------------------------------------------------
+// Zod schemas
+// ---------------------------------------------------------------------------
 
-// ── Model constants ───────────────────────────────────────────────────────────
+export const landSizeHectaresSchema = z
+  .number()
+  .finite()
+  .min(0, 'Land size must be zero or greater')
+  .max(1_000_000, 'Land size is unrealistically large');
 
-export const FARMING_PRACTICES = [
-  'agroforestry',
-  'reforestation',
-  'mangrove-restoration',
-  'cover-cropping',
-  'no-till',
-  'rotational-grazing',
-] as const;
+export const locationSchema = z
+  .string()
+  .trim()
+  .min(2, 'Location must be at least 2 characters')
+  .max(120, 'Location must be at most 120 characters');
 
-export type FarmingPractice = (typeof FARMING_PRACTICES)[number];
+export const practiceTypeSchema = z
+  .string()
+  .trim()
+  .min(2, 'Practice type must be at least 2 characters')
+  .max(80, 'Practice type must be at most 80 characters');
 
-interface PracticeProfile {
+export const durationYearsSchema = z
+  .number()
+  .finite()
+  .int('Duration must be a whole number of years')
+  .min(1, 'Duration must be at least 1 year')
+  .max(100, 'Duration must be at most 100 years');
+
+export const farmerIncomePredictionRequestSchema = z.object({
+  landSizeHectares: landSizeHectaresSchema,
+  location: locationSchema,
+  practiceType: practiceTypeSchema,
+  durationYears: durationYearsSchema.optional(),
+});
+
+export type FarmerIncomePredictionRequest = z.infer<
+  typeof farmerIncomePredictionRequestSchema
+>;
+
+// ---------------------------------------------------------------------------
+// Practice-type yield assumptions
+// ---------------------------------------------------------------------------
+
+export interface PracticeTypeAssumption {
+  /** Canonical key for the practice type. */
+  key: string;
+  /** Human-readable label. */
   label: string;
-  /** Conservative mid-range sequestration once fully established. */
-  tco2ePerHectareYear: number;
-  /** Years until the practice reaches its full rate (linear ramp). */
-  rampUpYears: number;
-  /** Price series used to value the credits. */
-  projectType: CarbonProjectType;
+  /** Carbon sequestration yield in tonnes CO2e per hectare per year (expected). */
+  tonnesCo2ePerHectarePerYear: number;
+  /** Multiplier applied to the expected yield for the low projection. */
+  lowMultiplier: number;
+  /** Multiplier applied to the expected yield for the high projection. */
+  highMultiplier: number;
+  /** Relative confidence in the yield assumption (0-1). */
+  confidence: number;
 }
 
-export const PRACTICE_PROFILES: Record<FarmingPractice, PracticeProfile> = {
+export const PRACTICE_TYPE_ASSUMPTIONS: Record<string, PracticeTypeAssumption> = {
   agroforestry: {
+    key: 'agroforestry',
     label: 'Agroforestry',
-    tco2ePerHectareYear: 5,
-    rampUpYears: 3,
-    projectType: 'Reforestation',
-  },
-  reforestation: {
-    label: 'Reforestation',
-    tco2ePerHectareYear: 8,
-    rampUpYears: 4,
-    projectType: 'Reforestation',
-  },
-  'mangrove-restoration': {
-    label: 'Mangrove restoration',
-    tco2ePerHectareYear: 10,
-    rampUpYears: 3,
-    projectType: 'Mangrove Restoration',
+    tonnesCo2ePerHectarePerYear: 4.5,
+    lowMultiplier: 0.6,
+    highMultiplier: 1.4,
+    confidence: 0.8,
   },
   'cover-cropping': {
-    label: 'Cover cropping',
-    tco2ePerHectareYear: 1,
-    rampUpYears: 1,
-    projectType: 'Sustainable Agriculture',
+    key: 'cover-cropping',
+    label: 'Cover Cropping',
+    tonnesCo2ePerHectarePerYear: 1.2,
+    lowMultiplier: 0.5,
+    highMultiplier: 1.5,
+    confidence: 0.7,
   },
   'no-till': {
-    label: 'No-till',
-    tco2ePerHectareYear: 0.5,
-    rampUpYears: 1,
-    projectType: 'Sustainable Agriculture',
+    key: 'no-till',
+    label: 'No-Till Farming',
+    tonnesCo2ePerHectarePerYear: 1.5,
+    lowMultiplier: 0.55,
+    highMultiplier: 1.45,
+    confidence: 0.75,
   },
-  'rotational-grazing': {
-    label: 'Rotational grazing',
-    tco2ePerHectareYear: 1.2,
-    rampUpYears: 2,
-    projectType: 'Sustainable Agriculture',
+  reforestation: {
+    key: 'reforestation',
+    label: 'Reforestation',
+    tonnesCo2ePerHectarePerYear: 8.0,
+    lowMultiplier: 0.55,
+    highMultiplier: 1.5,
+    confidence: 0.85,
+  },
+  'silvopasture': {
+    key: 'silvopasture',
+    label: 'Silvopasture',
+    tonnesCo2ePerHectarePerYear: 3.5,
+    lowMultiplier: 0.6,
+    highMultiplier: 1.4,
+    confidence: 0.75,
+  },
+  'biochar': {
+    key: 'biochar',
+    label: 'Biochar Application',
+    tonnesCo2ePerHectarePerYear: 2.5,
+    lowMultiplier: 0.5,
+    highMultiplier: 1.5,
+    confidence: 0.65,
   },
 };
 
-/** Growing-conditions multiplier applied to the practice rate. */
-export const REGION_FACTORS: Record<CarbonRegion, number> = {
-  africa: 1.1,
-  'latin-america': 1.1,
-  'southeast-asia': 1.15,
-  oceania: 0.9,
-  'north-america': 0.85,
-  global: 1,
+/** Fallback assumption used when the practice type is unknown. */
+export const DEFAULT_PRACTICE_ASSUMPTION: PracticeTypeAssumption = {
+  key: 'unknown',
+  label: 'Unknown Practice',
+  tonnesCo2ePerHectarePerYear: 1.0,
+  lowMultiplier: 0.4,
+  highMultiplier: 1.6,
+  confidence: 0.3,
 };
 
-/** Share of issued credits held back in the non-permanence buffer pool. */
-export const BUFFER_POOL_SHARE = 0.2;
-/** Share of sale proceeds paid to the farmer after verification and fees. */
-export const FARMER_REVENUE_SHARE = 0.8;
+// ---------------------------------------------------------------------------
+// Location adjustments
+// ---------------------------------------------------------------------------
 
-export const MAX_LAND_SIZE_HECTARES = 100_000;
-export const DEFAULT_PROJECT_YEARS = 10;
-export const MAX_PROJECT_YEARS = 30;
-/** Months of price history the scenarios are drawn from. */
-export const PRICE_HISTORY_MONTHS = 24;
-
-// ── Types ─────────────────────────────────────────────────────────────────────
-
-export interface IncomePredictionInput {
-  landSizeHectares: number;
-  region: CarbonRegion;
-  practiceType: FarmingPractice;
-  projectYears: number;
+export interface LocationAdjustment {
+  /** Multiplier applied to carbon yield based on regional factors. */
+  yieldMultiplier: number;
+  /** Multiplier applied to price based on regional market maturity. */
+  priceMultiplier: number;
 }
 
-export type IncomePredictionParseResult =
-  { ok: true; data: IncomePredictionInput } | { ok: false; errors: string[] };
+const LOCATION_ADJUSTMENTS: Record<string, LocationAdjustment> = {
+  'north-america': { yieldMultiplier: 1.0, priceMultiplier: 1.1 },
+  'south-america': { yieldMultiplier: 1.15, priceMultiplier: 0.9 },
+  'europe': { yieldMultiplier: 0.95, priceMultiplier: 1.2 },
+  'africa': { yieldMultiplier: 1.1, priceMultiplier: 0.85 },
+  'asia': { yieldMultiplier: 1.05, priceMultiplier: 0.95 },
+  'oceania': { yieldMultiplier: 0.9, priceMultiplier: 1.05 },
+};
 
-export interface IncomeScenarios {
+const DEFAULT_LOCATION_ADJUSTMENT: LocationAdjustment = {
+  yieldMultiplier: 1.0,
+  priceMultiplier: 1.0,
+};
+
+function normalizeKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-');
+}
+
+function getLocationAdjustment(location: string): LocationAdjustment {
+  const key = normalizeKey(location);
+  if (LOCATION_ADJUSTMENTS[key]) {
+    return LOCATION_ADJUSTMENTS[key];
+  }
+  // Try partial match against known regions.
+  for (const [region, adjustment] of Object.entries(LOCATION_ADJUSTMENTS)) {
+    if (key.includes(region) || region.includes(key)) {
+      return adjustment;
+    }
+  }
+  return DEFAULT_LOCATION_ADJUSTMENT;
+}
+
+function getPracticeAssumption(practiceType: string): PracticeTypeAssumption {
+  const key = normalizeKey(practiceType);
+  if (PRACTICE_TYPE_ASSUMPTIONS[key]) {
+    return PRACTICE_TYPE_ASSUMPTIONS[key];
+  }
+  for (const [practiceKey, assumption] of Object.entries(
+    PRACTICE_TYPE_ASSUMPTIONS,
+  )) {
+    if (key.includes(practiceKey) || practiceKey.includes(key)) {
+      return assumption;
+    }
+  }
+  return DEFAULT_PRACTICE_ASSUMPTION;
+}
+
+// ---------------------------------------------------------------------------
+// Historical price statistics
+// ---------------------------------------------------------------------------
+
+export interface HistoricalPriceStats {
+  /** Number of price observations used. */
+  sampleSize: number;
+  /** Mean price per tonne CO2e. */
+  mean: number;
+  /** Minimum observed price. */
+  min: number;
+  /** Maximum observed price. */
+  max: number;
+  /** Standard deviation of observed prices. */
+  standardDeviation: number;
+}
+
+/**
+ * Computes summary statistics from a list of historical carbon prices
+ * (currency per tonne CO2e). Returns null when no valid prices are provided.
+ */
+export function computeHistoricalPriceStats(
+  prices: number[],
+): HistoricalPriceStats | null {
+  const valid = prices.filter((p) => Number.isFinite(p) && p >= 0);
+  if (valid.length === 0) {
+    return null;
+  }
+  const mean = valid.reduce((sum, p) => sum + p, 0) / valid.length;
+  const variance =
+    valid.reduce((sum, p) => sum + (p - mean) ** 2, 0) / valid.length;
+  return {
+    sampleSize: valid.length,
+    mean,
+    min: Math.min(...valid),
+    max: Math.max(...valid),
+    standardDeviation: Math.sqrt(variance),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Response types
+// ---------------------------------------------------------------------------
+
+export interface IncomeProjection {
+  /** Low-end income estimate (currency units). */
   low: number;
+  /** Expected income estimate (currency units). */
   expected: number;
+  /** High-end income estimate (currency units). */
   high: number;
 }
 
-export interface YearlyIncomeProjection {
-  year: number;
-  /** Net credits after the buffer pool, in tCO₂e. */
-  creditsTonnes: number;
-  income: IncomeScenarios;
+export interface ConfidenceInterval {
+  /** Lower bound of the confidence interval. */
+  lower: number;
+  /** Upper bound of the confidence interval. */
+  upper: number;
+  /** Confidence level expressed as a fraction (e.g. 0.9 for 90%). */
+  level: number;
 }
 
-/** Which slice of the price catalog the scenarios were drawn from. */
-export type PriceBasis = 'region-and-practice' | 'practice' | 'region' | 'market';
-
-export interface IncomePrediction {
-  generatedAt: string;
-  input: IncomePredictionInput;
-  practice: { label: string; projectType: CarbonProjectType };
-  sequestration: {
-    tco2ePerHectareYear: number;
-    regionFactor: number;
-    /** Net credits per year once the practice is fully established. */
-    annualCreditsAtMaturity: number;
-    rampUpYears: number;
-  };
-  prices: IncomeScenarios & {
-    currency: 'USD';
-    basis: PriceBasis;
-    months: number;
-  };
-  yearly: YearlyIncomeProjection[];
-  totals: {
-    creditsTonnes: number;
-    income: IncomeScenarios;
-    incomePerHectarePerYear: IncomeScenarios;
-  };
-  assumptions: {
-    bufferPoolShare: number;
-    farmerRevenueShare: number;
-    priceGrowth: 'flat';
-  };
-  disclaimer: string;
+export interface PredictionAssumptions {
+  practiceType: string;
+  practiceLabel: string;
+  location: string;
+  landSizeHectares: number;
+  durationYears: number;
+  tonnesCo2ePerHectarePerYear: number;
+  pricePerTonne: number;
+  locationYieldMultiplier: number;
+  locationPriceMultiplier: number;
+  priceSampleSize: number;
+  confidence: number;
 }
 
-// ── Parsing ───────────────────────────────────────────────────────────────────
-
-function canonical<T extends string>(value: string, allowed: readonly T[]): T | undefined {
-  const normalized = value.toLowerCase().replace(/[^a-z0-9]/g, '');
-  return allowed.find((item) => item.toLowerCase().replace(/[^a-z0-9]/g, '') === normalized);
+export interface FarmerIncomePredictionResponse {
+  /** Annual income projection (currency units per year). */
+  annualIncome: IncomeProjection;
+  /** Total income projection over the duration (currency units). */
+  totalIncome: IncomeProjection;
+  /** Confidence interval around the expected total income. */
+  confidenceInterval: ConfidenceInterval;
+  /** Assumptions used to produce the prediction. */
+  assumptions: PredictionAssumptions;
+  /** Whether the practice type was recognized. */
+  knownPracticeType: boolean;
+  /** Whether the location was recognized. */
+  knownLocation: boolean;
 }
 
-function readNumber(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : Number.NaN;
+// ---------------------------------------------------------------------------
+// Core prediction function
+// ---------------------------------------------------------------------------
+
+export interface PredictFarmerIncomeInput {
+  landSizeHectares: number;
+  location: string;
+  practiceType: string;
+  historicalPrices: number[];
+  durationYears?: number;
 }
 
-/** Validate a prediction request from JSON or query-string values. */
-export function parseIncomePredictionInput(raw: unknown): IncomePredictionParseResult {
-  if (!raw || typeof raw !== 'object') {
-    return { ok: false, errors: ['Request body must be a JSON object'] };
-  }
-  const body = raw as Record<string, unknown>;
-  const errors: string[] = [];
+const DEFAULT_DURATION_YEARS = 10;
 
-  const landSizeHectares = readNumber(body.landSizeHectares);
-  if (landSizeHectares === undefined) {
-    errors.push('landSizeHectares is required');
-  } else if (
-    Number.isNaN(landSizeHectares) ||
-    landSizeHectares <= 0 ||
-    landSizeHectares > MAX_LAND_SIZE_HECTARES
-  ) {
-    errors.push(`landSizeHectares must be a number between 0 and ${MAX_LAND_SIZE_HECTARES}`);
-  }
-
-  const region =
-    typeof body.region === 'string' ? canonical(body.region, CARBON_REGIONS) : undefined;
-  if (!body.region) {
-    errors.push('region is required');
-  } else if (!region) {
-    errors.push(`region must be one of: ${CARBON_REGIONS.join(', ')}`);
-  }
-
-  const practiceType =
-    typeof body.practiceType === 'string'
-      ? canonical(body.practiceType, FARMING_PRACTICES)
-      : undefined;
-  if (!body.practiceType) {
-    errors.push('practiceType is required');
-  } else if (!practiceType) {
-    errors.push(`practiceType must be one of: ${FARMING_PRACTICES.join(', ')}`);
-  }
-
-  const years = readNumber(body.projectYears);
-  if (years !== undefined && (!Number.isInteger(years) || years < 1 || years > MAX_PROJECT_YEARS)) {
-    errors.push(`projectYears must be a whole number between 1 and ${MAX_PROJECT_YEARS}`);
-  }
-
-  if (errors.length) return { ok: false, errors };
-
-  return {
-    ok: true,
-    data: {
-      landSizeHectares: landSizeHectares as number,
-      region: region as CarbonRegion,
-      practiceType: practiceType as FarmingPractice,
-      projectYears: years ?? DEFAULT_PROJECT_YEARS,
-    },
-  };
-}
-
-/** Same as {@link parseIncomePredictionInput}, for `GET` query strings. */
-export function parseIncomePredictionQuery(params: URLSearchParams): IncomePredictionParseResult {
-  return parseIncomePredictionInput(Object.fromEntries(params.entries()));
-}
-
-// ── Prediction ────────────────────────────────────────────────────────────────
-
-function round(value: number, decimals = 2): number {
-  const factor = 10 ** decimals;
-  return Math.round(value * factor) / factor;
-}
-
-function scale(scenarios: IncomeScenarios, factor: number): IncomeScenarios {
-  return {
-    low: round(scenarios.low * factor),
-    expected: round(scenarios.expected * factor),
-    high: round(scenarios.high * factor),
-  };
-}
-
-function monthlyHistory(
-  now: Date,
-  filters: { regions?: CarbonRegion[]; projectTypes?: CarbonProjectType[] }
-): HistoricalMarketPoint[] {
-  const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const from = new Date(to.getTime() - (PRICE_HISTORY_MONTHS * 30 - 1) * 86_400_000);
-  return getHistoricalCarbonData(
-    {
-      from: from.toISOString().slice(0, 10),
-      to: to.toISOString().slice(0, 10),
-      interval: 'month',
-      ...filters,
-    },
-    now
-  ).priceHistory.filter((point) => point.averagePricePerTon > 0);
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 /**
- * Price scenarios for a practice in a region, widening the catalog slice when
- * there is no series for the exact combination.
+ * Pure function that predicts potential farmer income from a carbon project.
+ *
+ * Combines land size, location, practice type, and historical carbon prices
+ * into low/expected/high income projections with assumptions and a confidence
+ * interval.
  */
-export function getPriceScenarios(
-  region: CarbonRegion,
-  projectType: CarbonProjectType,
-  now: Date = new Date()
-): IncomeScenarios & { basis: PriceBasis; months: number } {
-  const attempts: Array<[PriceBasis, Parameters<typeof monthlyHistory>[1]]> = [
-    ['region-and-practice', { regions: [region], projectTypes: [projectType] }],
-    ['practice', { projectTypes: [projectType] }],
-    ['region', { regions: [region] }],
-    ['market', {}],
-  ];
-
-  for (const [basis, filters] of attempts) {
-    const history = monthlyHistory(now, filters);
-    if (!history.length) continue;
-
-    const prices = history.map((point) => point.averagePricePerTon);
-    const trailing = prices.slice(-12);
-    return {
-      low: round(Math.min(...prices)),
-      expected: round(trailing.reduce((sum, price) => sum + price, 0) / trailing.length),
-      high: round(Math.max(...prices)),
-      basis,
-      months: history.length,
-    };
-  }
-
-  throw new Error('No carbon price history is available');
-}
-
-/** Fraction of the full sequestration rate reached in `year` (1-based). */
-export function rampUpFactor(year: number, rampUpYears: number): number {
-  if (rampUpYears <= 1) return 1;
-  return Math.min(1, year / rampUpYears);
-}
-
-/** Project a farmer's carbon income for the requested land and practice. */
 export function predictFarmerIncome(
-  input: IncomePredictionInput,
-  now: Date = new Date()
-): IncomePrediction {
-  const profile = PRACTICE_PROFILES[input.practiceType];
-  const regionFactor = REGION_FACTORS[input.region];
-  const prices = getPriceScenarios(input.region, profile.projectType, now);
+  input: PredictFarmerIncomeInput,
+): FarmerIncomePredictionResponse {
+  const landSizeHectares = Number.isFinite(input.landSizeHectares)
+    ? Math.max(0, input.landSizeHectares)
+    : 0;
+  const durationYears =
+    input.durationYears && Number.isFinite(input.durationYears)
+      ? Math.max(1, Math.floor(input.durationYears))
+      : DEFAULT_DURATION_YEARS;
 
-  const annualCreditsAtMaturity =
-    input.landSizeHectares * profile.tco2ePerHectareYear * regionFactor * (1 - BUFFER_POOL_SHARE);
-  const farmerPrices: IncomeScenarios = {
-    low: prices.low * FARMER_REVENUE_SHARE,
-    expected: prices.expected * FARMER_REVENUE_SHARE,
-    high: prices.high * FARMER_REVENUE_SHARE,
+  const practiceKey = normalizeKey(input.practiceType);
+  const knownPracticeType = Boolean(PRACTICE_TYPE_ASSUMPTIONS[practiceKey]);
+  const practice = getPracticeAssumption(input.practiceType);
+
+  const locationKey = normalizeKey(input.location);
+  const knownLocation = Boolean(LOCATION_ADJUSTMENTS[locationKey]);
+  const locationAdjustment = getLocationAdjustment(input.location);
+
+  const priceStats = computeHistoricalPriceStats(input.historicalPrices);
+  const pricePerTonne = priceStats ? priceStats.mean : 0;
+  const priceSampleSize = priceStats ? priceStats.sampleSize : 0;
+
+  const effectiveYield =
+    practice.tonnesCo2ePerHectarePerYear * locationAdjustment.yieldMultiplier;
+  const effectivePrice = pricePerTonne * locationAdjustment.priceMultiplier;
+
+  const expectedAnnual = landSizeHectares * effectiveYield * effectivePrice;
+  const lowAnnual = expectedAnnual * practice.lowMultiplier;
+  const highAnnual = expectedAnnual * practice.highMultiplier;
+
+  const annualIncome: IncomeProjection = {
+    low: round2(lowAnnual),
+    expected: round2(expectedAnnual),
+    high: round2(highAnnual),
   };
 
-  const yearly: YearlyIncomeProjection[] = [];
-  let totalCredits = 0;
-  for (let year = 1; year <= input.projectYears; year += 1) {
-    const credits = annualCreditsAtMaturity * rampUpFactor(year, profile.rampUpYears);
-    totalCredits += credits;
-    yearly.push({
-      year,
-      creditsTonnes: round(credits),
-      income: scale(farmerPrices, credits),
-    });
-  }
+  const totalIncome: IncomeProjection = {
+    low: round2(lowAnnual * durationYears),
+    expected: round2(expectedAnnual * durationYears),
+    high: round2(highAnnual * durationYears),
+  };
 
-  const totalIncome = scale(farmerPrices, totalCredits);
-  const hectareYears = input.landSizeHectares * input.projectYears;
+  // Confidence combines practice confidence, price sample size, and price
+  // volatility. More samples and lower volatility increase confidence.
+  const sampleFactor =
+    priceSampleSize === 0 ? 0 : Math.min(1, priceSampleSize / 12);
+  const volatilityFactor =
+    priceStats && priceStats.mean > 0
+      ? Math.max(0, 1 - priceStats.standardDeviation / priceStats.mean)
+      : 0;
+  const confidence = Math.max(
+    0,
+    Math.min(
+      1,
+      practice.confidence * 0.5 + sampleFactor * 0.25 + volatilityFactor * 0.25,
+    ),
+  );
+
+  // Confidence interval width scales with the spread between low and high
+  // projections and the overall confidence level.
+  const spread = (totalIncome.high - totalIncome.low) / 2;
+  const intervalWidth = spread * (1 - confidence * 0.5);
+  const confidenceInterval: ConfidenceInterval = {
+    lower: round2(Math.max(0, totalIncome.expected - intervalWidth)),
+    upper: round2(totalIncome.expected + intervalWidth),
+    level: round2(confidence),
+  };
+
+  const assumptions: PredictionAssumptions = {
+    practiceType: practice.key,
+    practiceLabel: practice.label,
+    location: input.location,
+    landSizeHectares,
+    durationYears,
+    tonnesCo2ePerHectarePerYear: round2(effectiveYield),
+    pricePerTonne: round2(effectivePrice),
+    locationYieldMultiplier: locationAdjustment.yieldMultiplier,
+    locationPriceMultiplier: locationAdjustment.priceMultiplier,
+    priceSampleSize,
+    confidence: round2(confidence),
+  };
 
   return {
-    generatedAt: now.toISOString(),
-    input,
-    practice: { label: profile.label, projectType: profile.projectType },
-    sequestration: {
-      tco2ePerHectareYear: profile.tco2ePerHectareYear,
-      regionFactor,
-      annualCreditsAtMaturity: round(annualCreditsAtMaturity),
-      rampUpYears: profile.rampUpYears,
-    },
-    prices: {
-      low: prices.low,
-      expected: prices.expected,
-      high: prices.high,
-      currency: 'USD',
-      basis: prices.basis,
-      months: prices.months,
-    },
-    yearly,
-    totals: {
-      creditsTonnes: round(totalCredits),
-      income: totalIncome,
-      incomePerHectarePerYear: scale(totalIncome, 1 / hectareYears),
-    },
-    assumptions: {
-      bufferPoolShare: BUFFER_POOL_SHARE,
-      farmerRevenueShare: FARMER_REVENUE_SHARE,
-      priceGrowth: 'flat',
-    },
-    disclaimer:
-      'Estimate only. Actual credits depend on verified measurements, and actual income on the prices buyers pay at the time of sale.',
+    annualIncome,
+    totalIncome,
+    confidenceInterval,
+    assumptions,
+    knownPracticeType,
+    knownLocation,
   };
 }

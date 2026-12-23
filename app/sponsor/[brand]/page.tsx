@@ -86,9 +86,13 @@ export default async function BenefactorLandingPage({ params }: PageProps) {
   }
 
   const { config, metrics, beneficiaries, projects } = data;
+  const accentColor = config.primaryColor || '#10B981';
 
   return (
-    <main className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-20 text-slate-900 dark:text-slate-100">
+    <main
+      className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-20 text-slate-900 dark:text-slate-100"
+      style={{ '--brand-accent': accentColor } as React.CSSProperties}
+    >
       {/* Cover / Banner Header */}
       <section className="relative w-full overflow-hidden bg-slate-900">
         <div className="relative h-64 md:h-80 w-full">

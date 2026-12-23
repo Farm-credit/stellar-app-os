@@ -19,6 +19,7 @@ import {
   TransactionBuilder,
   nativeToScVal,
   scValToNative,
+  xdr,
 } from '@stellar/stellar-sdk';
 
 const STROOPS_PER_UNIT = 10_000_000;
@@ -30,25 +31,95 @@ export interface BonusPoolRpcConfig {
   signerSecret?: string;
 }
 
-export function getBonusPoolRpcConfig(): BonusPoolRpcConfig | null {
-  const rpcUrl =
+function getRpcUrl(): string | undefined {
+  return (
     process.env.SOROBAN_RPC_URL ??
     process.env.STELLAR_RPC_URL ??
-    process.env.NEXT_PUBLIC_SOROBAN_RPC_URL;
-  const contractId = process.env.BONUS_POOL_CONTRACT_ID;
-  if (!rpcUrl || !contractId) return null;
-  const passphrase =
+    process.env.NEXT_PUBLIC_SOROBAN_RPC_URL
+  );
+}
+
+function getNetworkPassphrase(): string {
+  return (
     process.env.STELLAR_NETWORK_PASSPHRASE ??
     (process.env.STELLAR_NETWORK === 'public' || process.env.STELLAR_NETWORK === 'mainnet'
       ? Networks.PUBLIC
-      : Networks.TESTNET);
+      : Networks.TESTNET)
+  );
+}
+
+function buildConfig(contractId: string | undefined, withSigner = false): BonusPoolRpcConfig | null {
+  const rpcUrl = getRpcUrl();
+  if (!rpcUrl || !contractId) return null;
   return {
     rpcUrl,
     contractId,
-    passphrase,
-    signerSecret:
-      process.env.BONUS_POOL_SIGNER_SECRET ?? process.env.STELLAR_FEE_PAYER_SECRET,
+    passphrase: getNetworkPassphrase(),
+    signerSecret: withSigner
+      ? process.env.BONUS_POOL_SIGNER_SECRET ??
+        process.env.BONUS_POOL_FARMER_SECRET ??
+        process.env.STELLAR_FEE_PAYER_SECRET
+      : undefined,
   };
+}
+
+export function getBonusPoolRpcConfig(): BonusPoolRpcConfig | null {
+  const contractId =
+    process.env.BONUS_POOL_CONTRACT_ID ??
+    process.env.NEXT_PUBLIC_BONUS_POOL_CONTRACT_ID ??
+    process.env.NEXT_PUBLIC_CONTRACT_BONUS_POOL;
+  return buildConfig(contractId, true);
+}
+
+export function getFarmerBonusPoolRpcConfig(): BonusPoolRpcConfig | null {
+  const contractId =
+    process.env.FARMER_BONUS_POOL_CONTRACT_ID ??
+    process.env.NEXT_PUBLIC_FARMER_BONUS_POOL_CONTRACT_ID ??
+    process.env.NEXT_PUBLIC_CONTRACT_FARMER_BONUS_POOL;
+  return buildConfig(contractId);
+}
+
+async function simulateContractRead(
+  config: BonusPoolRpcConfig,
+  method: string,
+  args: xdr.ScVal[] = []
+): Promise<unknown | null> {
+  try {
+    const server = new SorobanRpc.Server(config.rpcUrl, { allowHttp: false });
+    const probe = Keypair.random().publicKey();
+    const tx = new TransactionBuilder(new Account(probe, '0'), {
+      fee: BASE_FEE,
+      networkPassphrase: config.passphrase,
+    })
+      .addOperation(new Contract(config.contractId).call(method, ...args))
+      .setTimeout(0)
+      .build();
+
+    const sim = await server.simulateTransaction(tx);
+    if (SorobanRpc.Api.isSimulationError(sim)) return null;
+    const retval = (sim as unknown as { result?: { retval?: unknown } }).result?.retval;
+    if (!retval) return null;
+    return scValToNative(retval as never);
+  } catch {
+    return null;
+  }
+}
+
+function toUnits(raw: unknown): number | null {
+  const numeric =
+    typeof raw === 'bigint' || typeof raw === 'number'
+      ? Number(raw)
+      : typeof raw === 'string'
+        ? Number(raw)
+        : Number.NaN;
+  if (!Number.isFinite(numeric)) return null;
+  return numeric / STROOPS_PER_UNIT;
+}
+
+function toInteger(raw: unknown): number | null {
+  const numeric =
+    typeof raw === 'bigint' || typeof raw === 'number' ? Number(raw) : Number.NaN;
+  return Number.isInteger(numeric) ? numeric : null;
 }
 
 /**
@@ -58,29 +129,69 @@ export function getBonusPoolRpcConfig(): BonusPoolRpcConfig | null {
 export async function readBonusPoolBalance(): Promise<number | null> {
   const config = getBonusPoolRpcConfig();
   if (!config) return null;
+  const raw = await simulateContractRead(config, 'get_pool_balance');
+  return toUnits(raw);
+}
 
-  try {
-    const server = new SorobanRpc.Server(config.rpcUrl, { allowHttp: false });
-    const probe = Keypair.random().publicKey();
-    const tx = new TransactionBuilder(new Account(probe, '0'), {
-      fee: BASE_FEE,
-      networkPassphrase: config.passphrase,
-    })
-      .addOperation(new Contract(config.contractId).call('get_pool_balance'))
-      .setTimeout(0)
-      .build();
+export interface FarmerBonusPoolSnapshot {
+  currentQuarter: number;
+  quarterPoolXlm: number;
+  farmerPayoutXlm: number;
+  farmerDistributed: boolean;
+  hasPerformance: boolean;
+}
 
-    const sim = await server.simulateTransaction(tx);
-    if (SorobanRpc.Api.isSimulationError(sim)) return null;
-    const retval = (sim as unknown as { result?: { retval?: unknown } }).result?.retval;
-    if (!retval) return null;
-    const raw = scValToNative(retval as never);
-    const numeric = typeof raw === 'bigint' ? Number(raw) : Number(raw);
-    if (!Number.isFinite(numeric)) return null;
-    return numeric / STROOPS_PER_UNIT;
-  } catch {
-    return null;
-  }
+/**
+ * Reads the live state of `farmer-bonus-pool` for the farmer address:
+ * the open quarter, its accrued pool, and the farmer's recorded
+ * performance / payout / distribution status for that quarter.
+ * Returns null when the contract/RPC is not configured or the read fails.
+ */
+export async function readFarmerBonusPoolSnapshot(
+  farmerAddress: string
+): Promise<FarmerBonusPoolSnapshot | null> {
+  const config = getFarmerBonusPoolRpcConfig();
+  if (!config) return null;
+  if (!/^G[A-Z2-7]{55}$/.test(farmerAddress)) return null;
+
+  const currentQuarterRaw = await simulateContractRead(config, 'current_quarter');
+  const currentQuarter = toInteger(currentQuarterRaw);
+  if (currentQuarter === null || currentQuarter < 0) return null;
+
+  const quarterArg = nativeToScVal(currentQuarter, { type: 'u32' });
+  const farmerArg = Address.fromString(farmerAddress).toScVal();
+
+  const [poolRaw, payoutRaw, distributedRaw, performanceRaw] = await Promise.all([
+    simulateContractRead(config, 'quarter_pool', [quarterArg]),
+    simulateContractRead(config, 'payout', [quarterArg, farmerArg]),
+    simulateContractRead(config, 'is_distributed', [quarterArg]),
+    simulateContractRead(config, 'performance', [quarterArg, farmerArg]),
+  ]);
+
+  return {
+    currentQuarter,
+    quarterPoolXlm: toUnits(poolRaw) ?? 0,
+    farmerPayoutXlm: toUnits(payoutRaw) ?? 0,
+    farmerDistributed: Boolean(distributedRaw),
+    hasPerformance: performanceRaw !== null && performanceRaw !== undefined,
+  };
+}
+
+/**
+ * Reads the current open quarter's accrued balance from `farmer-bonus-pool`.
+ * Returns null when the contract/RPC is not configured or the read fails.
+ */
+export async function readFarmerBonusPoolBalance(): Promise<number | null> {
+  const config = getFarmerBonusPoolRpcConfig();
+  if (!config) return null;
+
+  const currentQuarter = toInteger(await simulateContractRead(config, 'current_quarter'));
+  if (currentQuarter === null || currentQuarter < 0) return null;
+
+  const raw = await simulateContractRead(config, 'quarter_pool', [
+    nativeToScVal(currentQuarter, { type: 'u32' }),
+  ]);
+  return toUnits(raw);
 }
 
 export interface OnChainClaimResult {
@@ -104,6 +215,10 @@ export async function submitBonusPoolClaim(
   try {
     const server = new SorobanRpc.Server(config.rpcUrl, { allowHttp: false });
     const signer = Keypair.fromSecret(config.signerSecret);
+    // bonus-pool::claim requires the farmer's own authorization. Refuse to
+    // submit with a mismatched signer so we never record an optimistic local
+    // claim while the on-chain claim is rejected.
+    if (signer.publicKey() !== farmerAddress) return null;
     const sourceAccount = await server.getAccount(signer.publicKey());
     const contract = new Contract(config.contractId);
 
