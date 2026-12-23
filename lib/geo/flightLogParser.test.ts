@@ -217,6 +217,24 @@ describe('flightLogParser', () => {
       expect(parsed.metrics.maxAltitudeMeters).toBe(195);
     });
 
+    it('computes a compact bounding box for tracks crossing the antimeridian', () => {
+      const antimeridianTrack = JSON.stringify({
+        type: 'LineString',
+        coordinates: [
+          [179.8, 10],
+          [-179.8, 10.1],
+        ],
+      });
+
+      const parsed = parseFlightLog(antimeridianTrack);
+
+      expect(parsed.bbox.west).toBeCloseTo(179.8, 6);
+      expect(parsed.bbox.east).toBeCloseTo(-179.8, 6);
+      expect(parsed.bbox.north).toBeCloseTo(10.1, 6);
+      expect(parsed.bbox.south).toBeCloseTo(10, 6);
+      expect(parsed.regionGeohash).toHaveLength(5);
+    });
+
     it('derives a convex-hull boundary when GeoJSON only contains a flight track', () => {
       const trackOnlyGeoJson = JSON.stringify({
         type: 'Feature',
