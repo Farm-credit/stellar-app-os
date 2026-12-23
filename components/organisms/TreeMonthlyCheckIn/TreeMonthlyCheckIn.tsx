@@ -3,9 +3,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Camera, CheckCircle2, Loader2 } from 'lucide-react';
 import type { TreeMonthlyCheckIn as MonthlyCheckIn } from '@/lib/tree-growth/monthly-checkins';
+import type { TreeHealthImagePrediction } from '@/lib/tree-health/image-prediction';
 
 interface CheckInState {
   checkIns: MonthlyCheckIn[];
+  healthPredictions: TreeHealthImagePrediction[];
   canCheckIn: boolean;
   nextCheckInAt: string;
 }
@@ -92,6 +94,12 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
           ? {
               ...current,
               checkIns: [result.checkIn as MonthlyCheckIn, ...current.checkIns],
+              healthPredictions: result.healthPrediction
+                ? [
+                    result.healthPrediction as TreeHealthImagePrediction,
+                    ...current.healthPredictions,
+                  ]
+                : current.healthPredictions,
               canCheckIn: false,
             }
           : current
@@ -99,7 +107,11 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
       setPhoto(null);
       setCaption('');
       setHeightCm('');
-      setSuccess('Monthly photo recorded and queued for verifier review.');
+      setSuccess(
+        result.healthPrediction?.status === 'review_required'
+          ? 'Monthly photo recorded. A possible health issue was flagged for field team review.'
+          : 'Monthly photo recorded and queued for verifier review.'
+      );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not submit monthly check-in.');
     } finally {
@@ -177,8 +189,16 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
               className="w-full rounded-md border border-border bg-background px-3 py-2"
             />
           </label>
-          {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
-          {success ? <p role="status" className="text-sm text-stellar-green">{success}</p> : null}
+          {error ? (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          ) : null}
+          {success ? (
+            <p role="status" className="text-sm text-stellar-green">
+              {success}
+            </p>
+          ) : null}
           <button
             type="submit"
             disabled={submitting}
@@ -190,12 +210,15 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
         </form>
       ) : state ? (
         <p role="status" className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
-          This month's check-in is recorded. You can submit another starting{' '}
+          This month&apos;s check-in is recorded. You can submit another starting{' '}
           {new Date(state.nextCheckInAt).toLocaleDateString()}.
         </p>
       ) : null}
       {!loading && !state && error ? (
-        <p role="alert" className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive">
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive"
+        >
           {error}
         </p>
       ) : null}
@@ -203,10 +226,7 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
       {state?.checkIns.length ? (
         <ol aria-label="Monthly growth check-in history" className="space-y-3">
           {state.checkIns.map((checkIn) => (
-            <li
-              key={checkIn.id}
-              className="flex gap-3 rounded-xl border border-border bg-card p-3"
-            >
+            <li key={checkIn.id} className="flex gap-3 rounded-xl border border-border bg-card p-3">
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
                 src={checkIn.imageUrl}
@@ -230,6 +250,29 @@ export function TreeMonthlyCheckIn({ treeId }: { treeId: string }) {
             </li>
           ))}
         </ol>
+      ) : null}
+      {state?.healthPredictions.some((prediction) => prediction.status === 'review_required') ? (
+        <section
+          aria-label="Photo health alerts"
+          className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-4"
+        >
+          <h3 className="font-semibold text-amber-950">Photo health flags for field team review</h3>
+          <ul className="space-y-2 text-sm text-amber-950">
+            {state.healthPredictions
+              .filter((prediction) => prediction.status === 'review_required')
+              .map((prediction) => (
+                <li key={prediction.id}>
+                  {prediction.predictedIssue?.replaceAll('_', ' ') ?? 'Possible health issue'}
+                  {prediction.confidence !== null
+                    ? ` · ${prediction.confidence}% model confidence`
+                    : ''}
+                  {prediction.reviewedAt
+                    ? ` · Reviewed by ${prediction.reviewedBy}`
+                    : ' · Awaiting field team review'}
+                </li>
+              ))}
+          </ul>
+        </section>
       ) : null}
     </section>
   );
