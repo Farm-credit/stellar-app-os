@@ -103,7 +103,21 @@ export async function POST(request: Request) {
 
     // ── Blacklist guard (Issue #2022) ────────────────────────────────────────
     // Blacklisted addresses are blocked from new escrow disbursements/payouts.
-    await assertAddressAllowedForEscrow(farmerPublicKey);
+    try {
+      await assertAddressAllowedForEscrow(farmerPublicKey);
+    } catch (error) {
+      if (error instanceof PlanterBlacklistedError) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: error.message,
+            code: 'PLANTER_BLACKLISTED',
+          },
+          { status: 403 }
+        );
+      }
+      throw error;
+    }
 
     console.log(
       '[AUDIT] naira_payout initiated',
