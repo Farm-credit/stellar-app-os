@@ -29,6 +29,23 @@ describe('attendance QR helpers', () => {
     expect(parseAttendanceQrPayload(`farmcredit://attendance/${eventId}/short`)).toBeNull();
     expect(parseAttendanceQrPayload('https://example.com/' + token)).toBeNull();
   });
+
+  it('only accepts the exact canonical attendance URI shape', () => {
+    const payload = buildAttendanceQrPayload(eventId, token);
+    expect(
+      parseAttendanceQrPayload(`farmcredit://attendance/${eventId.toUpperCase()}/${token}`)
+    ).toEqual({ eventId, token });
+    expect(parseAttendanceQrPayload(`${payload}/`)).toBeNull();
+    expect(parseAttendanceQrPayload(`farmcredit://attendance//${eventId}/${token}`)).toBeNull();
+    expect(parseAttendanceQrPayload(`${payload}?extra=1`)).toBeNull();
+    expect(parseAttendanceQrPayload(`${payload}#fragment`)).toBeNull();
+    expect(parseAttendanceQrPayload(`farmcredit://user@attendance/${eventId}/${token}`)).toBeNull();
+    expect(parseAttendanceQrPayload(`farmcredit://attendance:443/${eventId}/${token}`)).toBeNull();
+    expect(parseAttendanceQrPayload(`farmcredit://attendance/${eventId}%2F${token}`)).toBeNull();
+    expect(
+      parseAttendanceQrPayload(`farmcredit://attendance/${eventId}/${token}/extra`)
+    ).toBeNull();
+  });
 });
 
 describe('tree tag QR helpers', () => {
@@ -77,5 +94,19 @@ describe('tree tag QR helpers', () => {
     expect(parseTreeTagQrPayload(`${payload}&network=testnet`)).toBeNull();
     expect(parseTreeTagQrPayload(`${payload}#fragment`)).toBeNull();
     expect(parseTreeTagQrPayload(payload.replace('?event=', '?event=bad&event='))).toBeNull();
+  });
+
+  it('requires tree asset ids to satisfy the database length bounds', () => {
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag/FC-1234?event=${eventId}&network=testnet`)
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag/FC-12345?event=${eventId}&network=testnet`)
+    ).toEqual({ assetId: 'FC-12345', eventId, network: 'testnet' });
+    expect(
+      parseTreeTagQrPayload(
+        `farmcredit://tree-tag/${'A'.repeat(121)}?event=${eventId}&network=testnet`
+      )
+    ).toBeNull();
   });
 });

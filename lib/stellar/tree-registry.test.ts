@@ -184,6 +184,24 @@ describe('registerTreeOnSoroban', () => {
     );
   });
 
+  it('rejects transactions the RPC refuses to submit or rate-limits', async () => {
+    mocks.sendTransaction.mockResolvedValueOnce({
+      status: 'ERROR',
+      hash: 'tx-hash-err',
+      errorResult: undefined,
+    });
+    await expect(registerTreeOnSoroban(input)).rejects.toThrow(
+      'Tree registry submission failed: unknown'
+    );
+    expect(mocks.getTransaction).not.toHaveBeenCalled();
+
+    mocks.sendTransaction.mockResolvedValueOnce({ status: 'TRY_AGAIN_LATER', hash: '' });
+    await expect(registerTreeOnSoroban(input)).rejects.toThrow(
+      'Tree registry RPC is busy; retry registration shortly'
+    );
+    expect(mocks.getTransaction).not.toHaveBeenCalled();
+  });
+
   it('uses the mainnet env contract and public passphrase', async () => {
     process.env.TREE_REGISTRY_CONTRACT_MAINNET = 'CMAIN';
     await registerTreeOnSoroban({ ...input, network: 'mainnet' });
