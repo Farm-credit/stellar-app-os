@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';\nimport { useWalletContext } from '@/contexts/WalletContext';\nimport { authenticateFreighter } from '@/lib/auth/authenticateFreighter';
+import { useState } from 'react';
+import { useWalletContext } from '@/contexts/WalletContext';
+import { authenticateFreighter } from '@/lib/auth/authenticateFreighter';
 import { Send, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { Text } from '@/components/atoms/Text';
@@ -29,7 +31,9 @@ export function ReviewForm({ planterId, planterName, onReviewSubmitted }: Review
   });
   const [comment, setComment] = useState('');
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState('');\n  const [isSubmitting, setIsSubmitting] = useState(false);\n  const { wallet } = useWalletContext();
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { wallet } = useWalletContext();
 
   const handleCategoryChange = (category: ReviewCategory, value: number) => {
     setCategoryRatings((prev) => ({ ...prev, [category]: value }));
@@ -181,7 +185,7 @@ export function ReviewForm({ planterId, planterName, onReviewSubmitted }: Review
         size="sm"
       >
         <Send className="h-4 w-4" aria-hidden />
-        Submit Review
+        {isSubmitting ? 'Verifying and submitting…' : 'Submit Review'}
       </Button>
     </div>
   );
