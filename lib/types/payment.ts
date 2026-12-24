@@ -22,11 +22,74 @@ export interface TransactionPreview {
   recipientAddress: string;
 }
 
+export interface FeeBreakdown {
+  /** Gross purchase amount before fees, in the payment asset. */
+  subtotal: number;
+  /** 1% protocol fee routed on-chain to the treasury contract. */
+  protocolFee: number;
+  /** Protocol fee rate as a fraction (e.g. 0.01 for 1%). */
+  protocolFeeRate: number;
+  /** Net proceeds transferred to the seller. */
+  sellerProceeds: number;
+  /** Total amount debited from the buyer (subtotal + protocolFee). */
+  totalAmount: number;
+  /** Asset in which the fee and proceeds are denominated. */
+  paymentAsset: string;
+  /** Treasury contract address receiving the protocol fee. */
+  treasuryAddress: string;
+  /** Seller address receiving net proceeds. */
+  sellerAddress: string;
+}
+
+export interface ReceiptInventoryUpdate {
+  /** Marketplace listing / inventory identifier. */
+  listingId: string;
+  /** Quantity purchased in this transaction. */
+  quantityPurchased: number;
+  /** Remaining available inventory after the purchase. */
+  remainingInventory: number;
+  /** Total inventory before the purchase. */
+  previousInventory: number;
+}
+
+export interface TransactionReceipt {
+  /** Confirmed Stellar transaction hash. */
+  transactionHash: string;
+  /** Ledger sequence in which the transaction was confirmed. */
+  ledger?: number;
+  /** ISO timestamp of confirmation. */
+  confirmedAt: string;
+  /** Network the transaction was submitted to. */
+  network: 'testnet' | 'mainnet';
+  /** Buyer wallet public key. */
+  buyerAddress: string;
+  /** Project / listing name. */
+  projectName: string;
+  /** Quantity of credits purchased. */
+  quantity: number;
+  /** Price per ton at time of purchase. */
+  pricePerTon: number;
+  /** Full fee breakdown for the settled transaction. */
+  fees: FeeBreakdown;
+  /** Updated inventory state after the purchase. */
+  inventory: ReceiptInventoryUpdate;
+  /** Stellar explorer URL for the confirmed transaction. */
+  explorerUrl?: string;
+}
+
 export interface PaymentMintingProps {
   selection: CreditSelectionState;
   wallet: WalletConnection | null;
-  onComplete?: (transactionHash: string) => void;
+  /** Optional listing identifier for inventory tracking. */
+  listingId?: string;
+  /** Optional precomputed fee breakdown to display before signing. */
+  feeBreakdown?: FeeBreakdown;
+  /** Called once the transaction is confirmed on-chain. */
+  onComplete?: (transactionHash: string, receipt?: TransactionReceipt) => void;
+  /** Called when the flow fails at any stage. */
   onError?: (error: string) => void;
+  /** Called when the receipt modal is dismissed. */
+  onReceiptClose?: () => void;
 }
 
 export interface BuildTransactionRequest {
@@ -34,9 +97,38 @@ export interface BuildTransactionRequest {
   walletPublicKey: string;
   network: 'testnet' | 'mainnet';
   idempotencyKey: string;
+  /** Optional listing identifier for inventory tracking. */
+  listingId?: string;
 }
 
 export interface BuildTransactionResponse {
   transactionXdr: string;
   networkPassphrase: string;
+  /** Fee breakdown embedded in the built transaction. */
+  feeBreakdown?: FeeBreakdown;
 }
+
+export interface SubmitTransactionRequest {
+  signedTransactionXdr: string;
+  network: 'testnet' | 'mainnet';
+  idempotencyKey: string;
+}
+
+export interface SubmitTransactionResponse {
+  transactionHash: string;
+  status: 'pending' | 'confirmed' | 'failed';
+  ledger?: number;
+  error?: string;
+}
+
+export interface ConfirmTransactionResponse {
+  transactionHash: string;
+  confirmed: boolean;
+  ledger?: number;
+  confirmedAt?: string;
+  explorerUrl?: string;
+  error?: string;
+}
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

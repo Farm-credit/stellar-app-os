@@ -9,8 +9,15 @@ import type { PaymentMintingProps, TransactionStatus } from '@/lib/types/payment
 // can still import them from `@/components/organisms/PaymentMintingStep`.
 export type { PaymentMintingProps, TransactionStatus };
 
+/** Protocol fee rate applied on top of the marketplace subtotal (1%). */
+export const PROTOCOL_FEE_RATE = 0.01;
+
 /**
  * Review-and-confirm step in the carbon credit purchase wizard.
+ *
+ * Displays the full fee breakdown (subtotal, 1% protocol fee routed to the
+ * treasury contract, and total), the confirmed Stellar transaction hash on
+ * success, and actionable error states.
  */
 
 export function PaymentMintingStep({
@@ -25,7 +32,14 @@ export function PaymentMintingStep({
   isProcessing,
   setError,
   setStatus,
+  transactionHash,
 }: any) {
+  const subtotal = Number(selection?.calculatedPrice ?? 0);
+  const protocolFee = subtotal * PROTOCOL_FEE_RATE;
+  const total = subtotal + protocolFee;
+  const usdcBalance = parseFloat(wallet?.balance?.usdc || '0');
+  const hasConfirmedHash = status === 'confirmed' && typeof transactionHash === 'string' && transactionHash.length > 0;
+=======
   return (
     <div className="space-y-6">
       <div>
@@ -72,8 +86,7 @@ export function PaymentMintingStep({
             Insufficient Balance
           </Text>
           <Text variant="small" as="p" className="text-yellow-700 dark:text-yellow-300">
-            You need {selection.calculatedPrice.toFixed(2)} USDC but only have{' '}
-            {parseFloat(wallet?.balance.usdc || '0').toFixed(2)} USDC.
+            You need {total.toFixed(2)} USDC but only have {usdcBalance.toFixed(2)} USDC.
           </Text>
         </div>
       )}
@@ -110,15 +123,35 @@ export function PaymentMintingStep({
                   ${selectedProject.pricePerTon.toFixed(2)}
                 </Text>
               </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Subtotal
+                </Text>
+                <Text variant="small" as="span" className="font-semibold">
+                  ${subtotal.toFixed(2)} USDC
+                </Text>
+              </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Protocol Fee (1%)
+                </Text>
+                <Text variant="small" as="span" className="font-semibold">
+                  ${protocolFee.toFixed(2)} USDC
+                </Text>
+              </div>
               <div className="pt-3 border-t">
                 <div className="flex items-center justify-between">
                   <Text variant="h4" as="span" className="font-semibold">
                     Total Amount
                   </Text>
                   <Text variant="h4" as="span" className="font-bold text-stellar-blue">
-                    ${selection.calculatedPrice.toFixed(2)} USDC
+                    ${total.toFixed(2)} USDC
                   </Text>
                 </div>
+                <Text variant="muted" as="p" className="text-xs mt-1">
+                  The 1% protocol fee is routed on-chain to the treasury contract; the remaining{' '}
+                  ${subtotal.toFixed(2)} USDC is transferred to the seller.
+                </Text>
               </div>
             </div>
           </CardContent>
@@ -160,6 +193,25 @@ export function PaymentMintingStep({
                 </Text>
               </div>
             </div>
+          </div>
+        )}
+
+        {hasConfirmedHash && (
+          <div
+            className="rounded-lg border border-green-500 bg-green-50 dark:bg-green-900/20 p-4"
+            role="status"
+            aria-live="polite"
+          >
+            <Text
+              variant="small"
+              as="p"
+              className="text-green-800 dark:text-green-200 font-semibold mb-1"
+            >
+              Transaction Confirmed
+            </Text>
+            <Text variant="small" as="p" className="text-green-700 dark:text-green-300 break-all">
+              {transactionHash}
+            </Text>
           </div>
         )}
 

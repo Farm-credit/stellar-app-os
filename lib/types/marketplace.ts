@@ -722,6 +722,114 @@ export interface PriceHistoryPoint {
 }
 
 /**
+ * Protocol fee rate applied to marketplace purchases (1%).
+ */
+export const PROTOCOL_FEE_RATE = 0.01;
+
+/**
+ * Request payload for purchasing carbon credits from a marketplace listing.
+ */
+export interface MarketplacePurchaseRequest {
+  /** Identifier of the listing being purchased */
+  listingId: string;
+
+  /** Buyer's Stellar public key */
+  buyerAddress: string;
+
+  /** Quantity of credits to purchase (in tons CO₂) */
+  quantity: number;
+
+  /** Optional Stellar transaction hash if the buyer already signed */
+  transactionHash?: string;
+}
+
+/**
+ * Breakdown of the settlement amounts for a marketplace purchase.
+ */
+export interface MarketplaceFeeBreakdown {
+  /** Gross purchase amount in USD */
+  grossAmount: number;
+
+  /** Protocol fee rate applied (e.g. 0.01 for 1%) */
+  feeRate: number;
+
+  /** 1% protocol fee routed on-chain to the treasury contract (USD) */
+  protocolFee: number;
+
+  /** Net proceeds transferred to the seller (USD) */
+  netProceeds: number;
+
+  /** Price per ton in USD used for the settlement */
+  pricePerTon: number;
+
+  /** Quantity of credits purchased (in tons CO₂) */
+  quantity: number;
+}
+
+/**
+ * Updated inventory state for a listing after a purchase.
+ */
+export interface MarketplaceInventoryUpdate {
+  /** Identifier of the listing */
+  listingId: string;
+
+  /** Quantity of credits remaining after the purchase (in tons CO₂) */
+  remainingQuantity: number;
+
+  /** Quantity of credits purchased (in tons CO₂) */
+  purchasedQuantity: number;
+
+  /** Whether the listing is still active after the purchase */
+  isActive: boolean;
+
+  /** Updated funding status for the listing */
+  fundingStatus: FundingStatus;
+}
+
+/**
+ * Receipt data returned after a confirmed marketplace purchase.
+ */
+export interface MarketplacePurchaseReceipt {
+  /** Unique identifier for the purchase */
+  purchaseId: string;
+
+  /** Identifier of the listing purchased from */
+  listingId: string;
+
+  /** Buyer's Stellar public key */
+  buyerAddress: string;
+
+  /** Seller's Stellar public key */
+  sellerAddress: string;
+
+  /** Confirmed Stellar transaction hash */
+  transactionHash: string;
+
+  /** Settlement fee breakdown (1% protocol fee + net proceeds) */
+  feeBreakdown: MarketplaceFeeBreakdown;
+
+  /** Updated inventory for the listing */
+  inventory: MarketplaceInventoryUpdate;
+
+  /** ISO 8601 date string when the purchase was confirmed */
+  confirmedAt: string;
+}
+
+/**
+ * API response structure for a marketplace purchase.
+ */
+export interface MarketplacePurchaseResponse {
+  /** Whether the purchase succeeded */
+  success: boolean;
+
+  /** Receipt data for the confirmed purchase */
+  receipt: MarketplacePurchaseReceipt;
+
+  /** Optional error message when the purchase failed */
+  error?: string;
+}
+
+/**
  * A fractionalized impact certificate plot available for micro-sponsorship.
  *
  * Mirrors the on-chain state of `contracts/impact-certificate-fractionalization`
