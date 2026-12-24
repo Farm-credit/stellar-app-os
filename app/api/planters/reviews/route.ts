@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { StrKey } from '@stellar/stellar-sdk';
 import { verifyPlanterJwt } from '@/lib/auth/jwt';
@@ -56,7 +57,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const body = (await request.json()) as Partial<ReviewSubmission>;
+    let body: Partial<ReviewSubmission>;
+    try {
+      body = (await request.json()) as Partial<ReviewSubmission>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    }
     const { planterId, rating, quality, responsiveness, treeHealth, comment } = body;
 
     if (typeof planterId !== 'string' || !planterId.trim()) {
@@ -64,14 +70,21 @@ export async function POST(request: Request) {
     }
 
     const ratings = [rating, quality, responsiveness, treeHealth];
-    if (ratings.some((value) => !Number.isInteger(value) || Number(value) < 1 || Number(value) > 5)) {
+    if (
+      ratings.some(
+        (value) => !Number.isInteger(value) || Number(value) < 1 || Number(value) > 5
+      )
+    ) {
       return NextResponse.json(
         { error: 'All ratings must be whole numbers between 1 and 5' },
         { status: 400 }
       );
     }
     if (comment !== undefined && (typeof comment !== 'string' || comment.length > 2000)) {
-      return NextResponse.json({ error: 'Comment must be 2,000 characters or fewer' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Comment must be 2,000 characters or fewer' },
+        { status: 400 }
+      );
     }
 
     const existingReview = reviewsStore.find(
@@ -86,7 +99,7 @@ export async function POST(request: Request) {
 
     const now = new Date().toISOString();
     const newReview: Review = {
-      id: `review-${crypto.randomUUID()}`,
+      id: `review-${randomUUID()}`,
       planterId,
       sponsorId,
       rating: Number(rating),
@@ -102,6 +115,6 @@ export async function POST(request: Request) {
     return NextResponse.json(newReview, { status: 201 });
   } catch (error) {
     console.error('Error creating review:', error);
-    return NextResponse.json({ error: 'Failed to create review' }, { status: 400 });
+    return NextResponse.json({ error: 'Failed to create review' }, { status: 500 });
   }
 }

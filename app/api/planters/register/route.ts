@@ -132,6 +132,9 @@ export async function POST(request: Request) {
       );
     }
     console.error('Planter registration persistence failed:', error);
-    return NextResponse.json({ error: 'Planter registration is temporarily unavailable' }, { status: 503 });
+    return NextResponse.json(
+      { error: 'Planter registration is temporarily unavailable' },
+      { status: 503 }
+    );
   }
 }
