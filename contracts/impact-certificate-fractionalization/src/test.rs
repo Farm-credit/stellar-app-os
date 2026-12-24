@@ -605,10 +605,11 @@ fn full_share_holder_recombines_fractions_to_redeem_certificate() {
 #[test]
 fn recombination_guards_reject_partial_and_unauthorized_redemptions() {
     let ctx = setup();
-    let [a, b, _] = fund_plot(&ctx);
+    let [a, b, c] = fund_plot(&ctx);
     ctx.client.mint_shares(&ctx.verifier, &ctx.plot_id);
     let a_id = ctx.client.certificate_of(&ctx.plot_id, &a).unwrap();
     let b_id = ctx.client.certificate_of(&ctx.plot_id, &b).unwrap();
+    let c_id = ctx.client.certificate_of(&ctx.plot_id, &c).unwrap();
     let outsider = Address::generate(&ctx.env);
 
     // Partial holdings cannot be redeemed.
@@ -637,11 +638,13 @@ fn recombination_guards_reject_partial_and_unauthorized_redemptions() {
         Err(Ok(ImpactFractionError::InsufficientShares.into()))
     );
 
-    // After a valid recombination the full holder can redeem.
+    // After a valid recombination the full holder can redeem through the alias.
     ctx.client.transfer_shares(&b, &a, &b_id, &30);
-    let redeemed = ctx.client.redeem_certificate(&a, &a_id);
-    assert_eq!(redeemed.shares, 70);
+    ctx.client.transfer_shares(&c, &a, &c_id, &30);
+    let redeemed = ctx.client.recombine_fractions(&a, &a_id);
+    assert_eq!(redeemed.shares, SHARES);
     assert_eq!(ctx.client.shares_of(&ctx.plot_id, &a), 0);
+    assert_eq!(ctx.client.get_certificate(&a_id), None);
 }
 
 #[test]

@@ -72,13 +72,27 @@ async function loadSourceAccount(
   }
 }
 
+function parseOnChainId(value: string | number, label: string): number {
+  if (typeof value === 'number') {
+    if (Number.isInteger(value) && value >= 0) return value;
+    throw new Error(`Invalid ${label}: ${value}`);
+  }
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const suffix = trimmed.match(/(\d+)$/);
+  if (suffix) return Number(suffix[1]);
+  throw new Error(`Invalid ${label}: ${value}. Provide the numeric on-chain identifier.`);
+}
+
 export interface BuyFractionalSharesParams {
   /** Account that signs and pays for the purchase (micro-benefactor). */
   buyer: string;
-  /** Identifier of the certificate being fractionalized. */
-  certificateId: string;
-  /** Number of fractional shares to purchase. */
+  /** Numeric certificate/plot id or a string ending with the numeric on-chain id. */
+  certificateId: string | number;
+  /** Number of fractional shares to purchase (carbon plots use whole tonnes). */
   shareAmount: number | bigint;
+  /** Impact plots: payment-token base units to contribute. Defaults to shareAmount. */
+  amount?: number | bigint;
   /** Optional maximum price the buyer is willing to pay (in stroops). */
   maxPriceStroops?: number | bigint;
   /** Which fractionalization contract to target. Defaults to 'impact'. */
@@ -89,8 +103,22 @@ export interface BuyFractionalSharesParams {
 export async function buildBuyFractionalSharesTransaction(
   params: BuyFractionalSharesParams
 ): Promise<{ transactionXdr: string; networkPassphrase: string }> {
-  const { buyer, certificateId, shareAmount, maxPriceStroops, contractKind = 'impact', network } =
-    params;
+  const {
+    buyer,
+    certificateId,
+    shareAmount,
+    amount,
+    maxPriceStroops,
+    contractKind = 'impact',
+    network,
+  } = params;
+
+  if (BigInt(shareAmount) <= 0n) {
+    throw new Error('Share amount must be positive');
+  }
+  if (maxPriceStroops !== undefined && BigInt(maxPriceStroops) <= 0n) {
+    throw new Error('Maximum price must be positive');
+  }
 
   const contractId = getFractionalizationContractAddress(contractKind, network);
   if (!contractId) {
@@ -101,21 +129,28 @@ export async function buildBuyFractionalSharesTransaction(
   const passphrase = getNetworkPassphrase(network);
   const account = await loadSourceAccount(server, buyer);
 
+  const onChainId = parseOnChainId(certificateId, 'certificateId');
   const contract = new Contract(contractId);
-  const args = [
-    nativeToScVal(Address.fromString(buyer), { type: 'address' }),
-    nativeToScVal(certificateId, { type: 'string' }),
-    nativeToScVal(BigInt(shareAmount), { type: 'i128' }),
-  ];
-  if (maxPriceStroops !== undefined) {
-    args.push(nativeToScVal(BigInt(maxPriceStroops), { type: 'i128' }));
-  }
+  const operation =
+    contractKind === 'carbon'
+      ? contract.call(
+          'buy',
+          nativeToScVal(Address.fromString(buyer), { type: 'address' }),
+          nativeToScVal(BigInt(onChainId), { type: 'u32' }),
+          nativeToScVal(BigInt(shareAmount), { type: 'i128' })
+        )
+      : contract.call(
+          'contribute',
+          nativeToScVal(Address.fromString(buyer), { type: 'address' }),
+          nativeToScVal(BigInt(onChainId), { type: 'u32' }),
+          nativeToScVal(BigInt(amount ?? shareAmount), { type: 'i128' })
+        );
 
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: passphrase,
   })
-    .addOperation(contract.call('buy_shares', ...args))
+    .addOperation(operation)
     .setTimeout(300)
     .build();
 
@@ -130,8 +165,8 @@ export interface TransferFractionalSharesParams {
   from: string;
   /** Recipient of the fractional shares. */
   to: string;
-  /** Identifier of the certificate whose shares are transferred. */
-  certificateId: string;
+  /** Numeric certificate/plot id or a string ending with the numeric on-chain id. */
+  certificateId: string | number;
   /** Number of fractional shares to transfer. */
   shareAmount: number | bigint;
   /** Which fractionalization contract to target. Defaults to 'impact'. */
@@ -144,6 +179,10 @@ export async function buildTransferFractionalSharesTransaction(
 ): Promise<{ transactionXdr: string; networkPassphrase: string }> {
   const { from, to, certificateId, shareAmount, contractKind = 'impact', network } = params;
 
+  if (BigInt(shareAmount) <= 0n) {
+    throw new Error('Share amount must be positive');
+  }
+
   const contractId = getFractionalizationContractAddress(contractKind, network);
   if (!contractId) {
     throw new Error('CONTRACT_NOT_CONFIGURED');
@@ -153,20 +192,30 @@ export async function buildTransferFractionalSharesTransaction(
   const passphrase = getNetworkPassphrase(network);
   const account = await loadSourceAccount(server, from);
 
+  const onChainId = parseOnChainId(certificateId, 'certificateId');
   const contract = new Contract(contractId);
+  const operation =
+    contractKind === 'carbon'
+      ? contract.call(
+          'transfer',
+          nativeToScVal(Address.fromString(from), { type: 'address' }),
+          nativeToScVal(Address.fromString(to), { type: 'address' }),
+          nativeToScVal(BigInt(onChainId), { type: 'u32' }),
+          nativeToScVal(BigInt(shareAmount), { type: 'i128' })
+        )
+      : contract.call(
+          'transfer_shares',
+          nativeToScVal(Address.fromString(from), { type: 'address' }),
+          nativeToScVal(Address.fromString(to), { type: 'address' }),
+          nativeToScVal(BigInt(onChainId), { type: 'u64' }),
+          nativeToScVal(BigInt(shareAmount), { type: 'i128' })
+        );
+
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: passphrase,
   })
-    .addOperation(
-      contract.call(
-        'transfer_shares',
-        nativeToScVal(Address.fromString(from), { type: 'address' }),
-        nativeToScVal(Address.fromString(to), { type: 'address' }),
-        nativeToScVal(certificateId, { type: 'string' }),
-        nativeToScVal(BigInt(shareAmount), { type: 'i128' })
-      )
-    )
+    .addOperation(operation)
     .setTimeout(300)
     .build();
 
@@ -179,10 +228,10 @@ export async function buildTransferFractionalSharesTransaction(
 export interface RecombineFractionsParams {
   /** Account holding the fractions that signs the recombination. */
   holder: string;
-  /** Identifier of the certificate to redeem. */
-  certificateId: string;
-  /** Number of fractions to recombine into the underlying NFT certificate. */
-  shareAmount: number | bigint;
+  /** Numeric certificate/token id or a string ending with the numeric on-chain id. */
+  certificateId: string | number;
+  /** Retained for backwards compatibility; redemption always burns the full certificate. */
+  shareAmount?: number | bigint;
   /** Which fractionalization contract to target. Defaults to 'impact'. */
   contractKind?: FractionalizationContractKind;
   network: NetworkType;
@@ -191,7 +240,13 @@ export interface RecombineFractionsParams {
 export async function buildRecombineFractionsTransaction(
   params: RecombineFractionsParams
 ): Promise<{ transactionXdr: string; networkPassphrase: string }> {
-  const { holder, certificateId, shareAmount, contractKind = 'impact', network } = params;
+  const { holder, certificateId, contractKind = 'impact', network } = params;
+
+  if (contractKind !== 'impact') {
+    throw new Error(
+      'Carbon fractionalization does not mint an NFT certificate; redemption applies to impact-certificate contracts.'
+    );
+  }
 
   const contractId = getFractionalizationContractAddress(contractKind, network);
   if (!contractId) {
@@ -202,6 +257,7 @@ export async function buildRecombineFractionsTransaction(
   const passphrase = getNetworkPassphrase(network);
   const account = await loadSourceAccount(server, holder);
 
+  const tokenId = parseOnChainId(certificateId, 'certificateId');
   const contract = new Contract(contractId);
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
@@ -209,10 +265,9 @@ export async function buildRecombineFractionsTransaction(
   })
     .addOperation(
       contract.call(
-        'recombine_fractions',
+        'redeem_certificate',
         nativeToScVal(Address.fromString(holder), { type: 'address' }),
-        nativeToScVal(certificateId, { type: 'string' }),
-        nativeToScVal(BigInt(shareAmount), { type: 'i128' })
+        nativeToScVal(BigInt(tokenId), { type: 'u64' })
       )
     )
     .setTimeout(300)
