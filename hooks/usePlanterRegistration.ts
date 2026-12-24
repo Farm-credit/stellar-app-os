@@ -44,7 +44,7 @@ export interface UsePlanterRegistrationReturn {
 const STEP_FIELDS: Record<RegistrationStep, (keyof PlanterRegistrationFormData)[]> = {
   wallet: ['walletPublicKey'],
   profile: ['displayName', 'bio', 'profilePhotoIpfsCid'],
-  regions: ['regions'],
+  regions: ['countryCode', 'regions'],
   review: ['termsAccepted'],
 };
 
@@ -67,7 +67,7 @@ export function usePlanterRegistration(): UsePlanterRegistrationReturn {
       displayName: '',
       bio: '',
       profilePhotoIpfsCid: '',
-      regions: [],
+      countryCode: '',\n      regions: [],
       termsAccepted: undefined,
     },
     mode: 'onChange',
