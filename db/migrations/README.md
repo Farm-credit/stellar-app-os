@@ -41,6 +41,8 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `038_create_streak_bonus_rewards.sql` - Stores farmer streak bonus pool claims per reward epoch with idempotent unique constraint (#2024)
 - `038_create_verifier_pool.sql` - Creates `verifier_pool` table of registered auditors eligible for random assignment, with region affinity and load-balancing support (#1928)
 
+- `044_create_admin_verification_comments.sql` - Persists threaded admin verification review comments (#1994)
+
 ## Running Migrations
 
 ### Automated Migration Runner
