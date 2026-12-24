@@ -412,4 +412,98 @@ mod tests {
         let c = setup();
         c.client.initialize(&Address::generate(&c.env));
     }
+
+    #[test]
+    fn initialize_requires_admin_authorization() {
+        let env = Env::default();
+        let id = env.register(AtomicSwapContract, ());
+        let client = AtomicSwapContractClient::new(&env, &id);
+        let admin = Address::generate(&env);
+        env.mock_auths(&[]);
+        assert!(client.try_initialize(&admin).is_err());
+    }
+
+    #[test]
+    fn propose_requires_initiator_authorization() {
+        let c = setup();
+        c.env.mock_auths(&[]);
+        let result = c.client.try_propose_swap(
+            &c.a, &c.b, &c.token, &100, &c.hash, &5_000,
+            &String::from_str(&c.env, "polygon"),
+            &String::from_str(&c.env, "0xabc"),
+        );
+        assert!(result.is_err());
+        assert_eq!(bal(&c, &c.a), 10_000);
+    }
+
+    #[test]
+    fn complete_requires_counterparty_authorization_and_preserves_escrow() {
+        let c = setup();
+        let id = propose(&c, 4_000, 5_000);
+        c.env.mock_auths(&[]);
+        assert!(c.client.try_complete_swap(&id, &c.secret).is_err());
+        assert_eq!(c.client.get_swap(&id).status, SwapStatus::Open);
+        assert_eq!(bal(&c, &c.a), 6_000);
+        assert_eq!(bal(&c, &c.b), 0);
+    }
+
+    #[test]
+    fn refund_requires_initiator_authorization_and_preserves_escrow() {
+        let c = setup();
+        let id = propose(&c, 4_000, 5_000);
+        c.env.ledger().with_mut(|l| l.timestamp = 5_000);
+        c.env.mock_auths(&[]);
+        assert!(c.client.try_refund_swap(&id).is_err());
+        assert_eq!(c.client.get_swap(&id).status, SwapStatus::Open);
+        assert_eq!(bal(&c, &c.a), 6_000);
+        assert_eq!(bal(&c, &c.b), 0);
+    }
+
+    #[test]
+    fn failed_wrong_secret_keeps_swap_open_and_tokens_escrowed() {
+        let c = setup();
+        let id = propose(&c, 4_000, 5_000);
+        let wrong = Bytes::from_array(&c.env, &[1u8; 32]);
+        assert!(c.client.try_complete_swap(&id, &wrong).is_err());
+        assert_eq!(c.client.get_swap(&id).status, SwapStatus::Open);
+        assert_eq!(bal(&c, &c.a), 6_000);
+        assert_eq!(bal(&c, &c.b), 0);
+    }
+
+    #[test]
+    fn insufficient_token_balance_does_not_consume_swap_id() {
+        let c = setup();
+        assert!(c.client.try_propose_swap(
+            &c.a, &c.b, &c.token, &10_001, &c.hash, &5_000,
+            &String::from_str(&c.env, "polygon"),
+            &String::from_str(&c.env, "0xabc"),
+        ).is_err());
+        let id = propose(&c, 100, 5_000);
+        assert_eq!(id, 1);
+        assert_eq!(bal(&c, &c.a), 9_900);
+    }
+
+    #[test]
+    fn multiple_swaps_receive_independent_ids_and_states() {
+        let c = setup();
+        let first = propose(&c, 1_000, 5_000);
+        let second = propose(&c, 2_000, 5_000);
+        assert_eq!((first, second), (1, 2));
+        c.client.complete_swap(&first, &c.secret);
+        assert_eq!(c.client.get_swap(&first).status, SwapStatus::Completed);
+        assert_eq!(c.client.get_swap(&second).status, SwapStatus::Open);
+        assert_eq!(bal(&c, &c.a), 7_000);
+        assert_eq!(bal(&c, &c.b), 1_000);
+    }
+
+    #[test]
+    fn negative_amount_is_rejected() {
+        let c = setup();
+        assert!(c.client.try_propose_swap(
+            &c.a, &c.b, &c.token, &(-1), &c.hash, &5_000,
+            &String::from_str(&c.env, "polygon"),
+            &String::from_str(&c.env, "0xabc"),
+        ).is_err());
+    }
+
 }
