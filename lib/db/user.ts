@@ -23,6 +23,7 @@ export interface AdminUserRecord {
   suspended: boolean;
   suspensionReason: string | null;
   suspendedAt: Date | null;
+  lastActiveAt?: Date | null;
   createdAt: Date;
   updatedAt: Date | null;
 }
@@ -55,6 +56,7 @@ const ADMIN_USER_COLUMNS = `
   suspended,
   suspension_reason AS "suspensionReason",
   suspended_at AS "suspendedAt",
+  last_active_at AS "lastActiveAt",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;

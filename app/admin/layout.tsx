@@ -33,8 +33,6 @@ const adminNavItems: AdminNavItem[] = [
       'Review audit accuracy, disputes, turnaround time, and indexed collateral slashes.',
   },
   {
-    
-     {
     href: '/admin/location-requests',
     label: 'Location Requests',
     description:
@@ -44,8 +42,6 @@ const adminNavItems: AdminNavItem[] = [
     href: '/admin/webhooks',
     label: 'Webhooks',
     description: 'Manage external webhook subscriptions, signing secrets, and delivery logs.',
-  },
-  
   },
 ];
 

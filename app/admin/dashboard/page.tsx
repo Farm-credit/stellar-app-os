@@ -8,7 +8,7 @@ import {
 } from '@/components/molecules/Card';
 import { TrendChart } from '@/components/organisms/AdminDashboard/TrendChart';
 import type { DashboardActivity, AdminDashboardData } from '@/lib/types/adminDashboard';
-import { getCorporateEsgData } from '@/lib/api/mock/corporateEsg';
+import { getCorporateEsgData } from '@/lib/api/admin/esg';
 import { getAdminDashboardData } from '@/lib/api/admin/dashboard';
 
 const TREE_STATUSES = ['all', 'pending', 'planted', 'verified', 'failed'];
@@ -103,11 +103,12 @@ function getTreeAgeAndMilestone(plantingDate: string): { age: string; milestone:
 export default async function AdminDashboardPage({
   searchParams,
 }: {
-  searchParams?: { status?: string };
+  searchParams?: Promise<{ status?: string }> | { status?: string };
 }) {
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
   const selectedStatus =
-    searchParams?.status && TREE_STATUSES.includes(searchParams.status)
-      ? searchParams.status
+    resolvedSearchParams?.status && TREE_STATUSES.includes(resolvedSearchParams.status)
+      ? resolvedSearchParams.status
       : 'all';
 
   let dashboardData: AdminDashboardData | null = null;

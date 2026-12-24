@@ -2,27 +2,79 @@
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AdminUserTable } from '@/components/organisms/AdminUserTable/AdminUserTable';
+import type {
+  AdminUser,
+  AdminUserActivityEntry,
+  AdminUserAuditEntry,
+  AdminUserStatus,
+} from '@/lib/types/adminUser';
 
-interface AdminUser {
+interface ApiAdminUser {
   id: string;
-  email?: string;
-  name?: string;
-  role?: string;
-  status?: string;
+  email?: string | null;
+  name?: string | null;
+  walletAddress?: string | null;
+  role?: string | null;
+  status?: string | null;
   suspended?: boolean;
-  [key: string]: unknown;
+  totalDonations?: number | string;
+  totalCredits?: number | string;
+  joinedAt?: string;
+  createdAt?: string;
+  lastActiveAt?: string;
+  lastLoginAt?: string | null;
+  updatedAt?: string;
+  activityLog?: AdminUserActivityEntry[];
+  auditLog?: AdminUserAuditEntry[];
 }
 
 interface AdminUsersResponse {
-  users?: AdminUser[];
-  data?: AdminUser[];
+  users?: ApiAdminUser[];
+  data?: ApiAdminUser[];
   total?: number;
   page?: number;
   pageSize?: number;
+  limit?: number;
   totalPages?: number;
+  pagination?: {
+    page?: number;
+    pageSize?: number;
+    limit?: number;
+    total?: number;
+    totalPages?: number;
+  };
 }
 
 const DEFAULT_PAGE_SIZE = 20;
+
+function toNumber(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value ?? 0);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function mapApiUser(raw: ApiAdminUser): AdminUser {
+  const createdAt = raw.createdAt ?? raw.joinedAt ?? new Date().toISOString();
+  const status: AdminUserStatus =
+    raw.status === 'Active' || raw.status === 'Suspended' || raw.status === 'Deleted'
+      ? raw.status
+      : raw.suspended
+        ? 'Suspended'
+        : 'Active';
+
+  return {
+    id: String(raw.id),
+    email: raw.email ?? '',
+    walletAddress: raw.walletAddress ?? '',
+    role: (raw.role ?? 'user').toLowerCase(),
+    totalDonations: toNumber(raw.totalDonations),
+    totalCredits: toNumber(raw.totalCredits),
+    status,
+    joinedAt: raw.joinedAt ?? createdAt,
+    lastActiveAt: raw.lastActiveAt ?? raw.lastLoginAt ?? raw.updatedAt ?? createdAt,
+    activityLog: Array.isArray(raw.activityLog) ? raw.activityLog : [],
+    auditLog: Array.isArray(raw.auditLog) ? raw.auditLog : [],
+  };
+}
 
 export default function AdminUsersPage(): ReactNode {
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -49,44 +101,54 @@ export default function AdminUsersPage(): ReactNode {
     return params.toString();
   }, [page, pageSize, search, roleFilter]);
 
-  const fetchUsers = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(`/api/admin/users?${queryString}`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal,
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to load users (${response.status})`);
+  const fetchUsers = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetch(`/api/admin/users?${queryString}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal,
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to load users (${response.status})`);
+        }
+        const payload = (await response.json()) as AdminUsersResponse | ApiAdminUser[];
+        const list = Array.isArray(payload)
+          ? payload
+          : payload.users ?? payload.data ?? [];
+        setUsers(list.map(mapApiUser));
+        if (!Array.isArray(payload)) {
+          const resolvedTotal = payload.total ?? payload.pagination?.total ?? list.length;
+          const resolvedPageSize =
+            payload.pageSize ??
+            payload.limit ??
+            payload.pagination?.pageSize ??
+            payload.pagination?.limit ??
+            pageSize;
+          setTotal(resolvedTotal);
+          setTotalPages(
+            payload.totalPages ??
+              payload.pagination?.totalPages ??
+              Math.max(1, Math.ceil(resolvedTotal / Math.max(resolvedPageSize, 1)))
+          );
+        } else {
+          setTotal(list.length);
+          setTotalPages(1);
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') {
+          return;
+        }
+        setError((err as Error).message || 'Failed to load users');
+        setUsers([]);
+      } finally {
+        setLoading(false);
       }
-      const payload = (await response.json()) as AdminUsersResponse | AdminUser[];
-      const list = Array.isArray(payload)
-        ? payload
-        : payload.users ?? payload.data ?? [];
-      setUsers(list);
-      if (!Array.isArray(payload)) {
-        const resolvedTotal = payload.total ?? list.length;
-        setTotal(resolvedTotal);
-        setTotalPages(
-          payload.totalPages ??
-            Math.max(1, Math.ceil(resolvedTotal / (payload.pageSize ?? pageSize))),
-        );
-      } else {
-        setTotal(list.length);
-        setTotalPages(1);
-      }
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') {
-        return;
-      }
-      setError((err as Error).message || 'Failed to load users');
-      setUsers([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [queryString, pageSize]);
+    },
+    [queryString, pageSize]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -153,7 +215,6 @@ export default function AdminUsersPage(): ReactNode {
           return;
         }
 
-        // Fallback: treat unknown actions as a generic PATCH update.
         const response = await fetch('/api/admin/users', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -167,7 +228,27 @@ export default function AdminUsersPage(): ReactNode {
         setActionError((err as Error).message || 'Action failed');
       }
     },
-    [fetchUsers],
+    [fetchUsers]
+  );
+
+  const handleRoleChange = useCallback(
+    async (userId: string, role: string) => {
+      setActionError(null);
+      try {
+        const response = await fetch('/api/admin/users', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, action: 'role', role }),
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to update user role (${response.status})`);
+        }
+        await fetchUsers();
+      } catch (err) {
+        setActionError((err as Error).message || 'Failed to update user role');
+      }
+    },
+    [fetchUsers]
   );
 
   const handleSearchChange = (value: string) => {
@@ -208,7 +289,10 @@ export default function AdminUsersPage(): ReactNode {
       </div>
 
       {actionError && (
-        <div role="alert" className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-700">
+        <div
+          role="alert"
+          className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-700"
+        >
           {actionError}
         </div>
       )}
@@ -218,7 +302,10 @@ export default function AdminUsersPage(): ReactNode {
           Loading users...
         </div>
       ) : error ? (
-        <div role="alert" className="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div
+          role="alert"
+          className="rounded border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700"
+        >
           <p>{error}</p>
           <button
             type="button"
@@ -230,7 +317,11 @@ export default function AdminUsersPage(): ReactNode {
         </div>
       ) : (
         <>
-          <AdminUserTable users={users} onUserAction={handleUserAction} />
+          <AdminUserTable
+            users={users}
+            onUserAction={handleUserAction}
+            onRoleChange={handleRoleChange}
+          />
           <div className="mt-4 flex items-center justify-between text-sm">
             <span>
               Showing page {page} of {totalPages} ({total} total)
