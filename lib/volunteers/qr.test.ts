@@ -49,4 +49,33 @@ describe('tree tag QR helpers', () => {
     expect(parseTreeTagQrPayload(payload.replace(eventId, 'bad'))).toBeNull();
     expect(parseTreeTagQrPayload('https://example.com/tree')).toBeNull();
   });
+
+  it('rejects malformed encodings, unsafe asset ids, and tampered query strings', () => {
+    const assetId = 'FC-123E45-TEST-A1B2C3D4';
+    const payload = buildTreeTagQrPayload(assetId, eventId, 'testnet');
+
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag/FC-%E0%A4%A?event=${eventId}&network=testnet`)
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag/FC-%ZZ?event=${eventId}&network=testnet`)
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(
+        `farmcredit://tree-tag/${assetId.slice(0, 8)}%2F${assetId.slice(8)}?event=${eventId}&network=testnet`
+      )
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(
+        `farmcredit://tree-tag/nested/${assetId}?event=${eventId}&network=testnet`
+      )
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag/FC%20TAG?event=${eventId}&network=testnet`)
+    ).toBeNull();
+    expect(parseTreeTagQrPayload(`${payload}&extra=1`)).toBeNull();
+    expect(parseTreeTagQrPayload(`${payload}&network=testnet`)).toBeNull();
+    expect(parseTreeTagQrPayload(`${payload}#fragment`)).toBeNull();
+    expect(parseTreeTagQrPayload(payload.replace('?event=', '?event=bad&event='))).toBeNull();
+  });
 });
