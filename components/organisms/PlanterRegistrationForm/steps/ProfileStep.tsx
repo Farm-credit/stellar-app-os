@@ -69,31 +69,52 @@ export function ProfileStep({
 
   return (
     <div className="space-y-6">
-      {/* ── Network Status Indicator ─────────────────────────────────── */}
-      <div className="flex items-center justify-between p-3 rounded-lg bg-muted/50 border border-border">
+      {/* ── Network & offline queue status ────────────────────────────────
+           Photos captured without a signal are stored on the device and
+           retried automatically. This banner is a polite live region so
+           screen-reader users hear queue changes too (issue #1918).
+      ─────────────────────────────────────────────────────────────────── */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-muted/50 border border-border"
+        role="status"
+        aria-live="polite"
+      >
         <div className="flex items-center gap-2">
           {isOnline ? (
-            <Wifi className="h-4 w-4 text-stellar-green" />
+            <Wifi className="h-4 w-4 text-stellar-green" aria-hidden="true" />
           ) : (
-            <WifiOff className="h-4 w-4 text-destructive" />
+            <WifiOff className="h-4 w-4 text-destructive" aria-hidden="true" />
           )}
           <span className="text-sm font-medium">{isOnline ? 'Online' : 'Offline'}</span>
+          {pendingUploads > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              {pendingUploads} photo{pendingUploads === 1 ? '' : 's'} waiting to upload
+            </span>
+          ) : null}
         </div>
-        {!isOnline && pendingUploads > 0 && (
-          <span className="text-xs text-muted-foreground">
-            {pendingUploads} photo{pendingUploads > 1 ? 's' : ''} queued
-          </span>
-        )}
-        {!isOnline && pendingUploads > 0 && (
+        {pendingUploads > 0 ? (
           <button
             type="button"
             onClick={manualSync}
-            className="flex items-center gap-1 text-xs text-stellar-blue hover:text-stellar-blue/80 transition-colors"
+            disabled={!isOnline}
+            title={
+              isOnline
+                ? 'Retry the saved photos now'
+                : 'Saved photos upload when the connection returns'
+            }
+            className="flex items-center gap-1 text-xs text-stellar-blue hover:text-stellar-blue/80 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw className="h-3 w-3" />
-            Retry
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            Sync now
           </button>
-        )}
+        ) : null}
+        {pendingUploads > 0 ? (
+          <p className="w-full text-xs text-muted-foreground">
+            {isOnline
+              ? 'Saved photos upload automatically. You can also sync them now.'
+              : 'Photos stay on this device and upload automatically when you are back online.'}
+          </p>
+        ) : null}
       </div>
 
       {/* ── Display Name ─────────────────────────────────────────────── */}
