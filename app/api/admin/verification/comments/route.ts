@@ -54,7 +54,24 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ error: 'A project, valid parent comment, and 1–5000 character comment are required.' }, { status: 422 });
   }
   try {
-    const { rows } = await getPool().query<CommentRow>(
+    const pool = getPool();
+    const project = await pool.query(
+      'SELECT 1 FROM planting_waitlist WHERE id::text = $1 LIMIT 1',
+      [projectId],
+    );
+    if (!project.rowCount) {
+      return NextResponse.json({ error: 'Waitlist project not found.' }, { status: 404 });
+    }
+    if (parentId) {
+      const parent = await pool.query(
+        'SELECT 1 FROM admin_verification_comments WHERE id = $1 AND project_id = $2 LIMIT 1',
+        [parentId, projectId],
+      );
+      if (!parent.rowCount) {
+        return NextResponse.json({ error: 'Parent comment not found for this project.' }, { status: 404 });
+      }
+    }
+    const { rows } = await pool.query<CommentRow>(
       `INSERT INTO admin_verification_comments
         (project_id, parent_id, author_id, author_display, content)
        VALUES ($1, $2, 'admin-session', 'Admin Reviewer', $3)
