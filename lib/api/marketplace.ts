@@ -1,4 +1,5 @@
 import type { MarketplaceListing as Listing } from '../types/marketplace';
+import type { NetworkType } from '@/lib/types/wallet';
 
 export type ListingStatus = 'pending' | 'published' | 'archived';
 
@@ -1164,6 +1165,11 @@ export const FRACTIONAL_SHARES_PER_CERTIFICATE = 100;
 
 export type FractionalContractKind = 'impact-certificate' | 'carbon';
 
+export type FractionalWalletSigner = (
+  transactionXdr: string,
+  networkPassphrase: string
+) => Promise<string>;
+
 export interface FractionalSharePlot {
   /** On-chain certificate / plot identifier. */
   certificateId: string;
@@ -1172,6 +1178,8 @@ export interface FractionalSharePlot {
   projectType: string;
   region?: string;
   species?: string;
+  /** Numeric plot/project id stored in the Soroban contract. */
+  onChainId?: string;
   /** Total number of fractional shares issued for the underlying certificate. */
   totalShares: number;
   /** Shares still available for purchase. */
@@ -1243,6 +1251,12 @@ export interface PurchaseMicroSharesPayload {
   /** Optional Stellar wallet public key used to sign the purchase. */
   walletAddress?: string;
   contract?: FractionalContractKind;
+  /** Network used when submitting the Stellar contract transaction. */
+  network?: NetworkType;
+  /** Wallet signing callback from `useWalletContext`. */
+  signTransaction?: FractionalWalletSigner;
+  /** Optional pre-submitted transaction hash (useful for server or tests). */
+  txHash?: string;
 }
 
 export interface PurchaseMicroSharesResult {
@@ -1265,6 +1279,11 @@ export interface RecombineFractionsPayload {
   certificates?: number;
   walletAddress?: string;
   contract?: FractionalContractKind;
+  network?: NetworkType;
+  signTransaction?: FractionalWalletSigner;
+  /** Optional on-chain certificate token id when known by the caller. */
+  tokenId?: number;
+  txHash?: string;
 }
 
 export interface RecombineFractionsResult {
@@ -1293,6 +1312,7 @@ const MOCK_FRACTIONAL_PLOTS: Record<string, FractionalSharePlot> = {
     projectType: 'Reforestation',
     region: 'South America',
     species: 'Ceiba pentandra',
+    onChainId: '0',
     totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
     availableShares: 64,
     pricePerShareUsd: 12.5,
@@ -1309,6 +1329,7 @@ const MOCK_FRACTIONAL_PLOTS: Record<string, FractionalSharePlot> = {
     projectName: 'Sahara Solar Farm Expansion',
     projectType: 'Renewable Energy',
     region: 'Africa',
+    onChainId: '0',
     totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
     availableShares: 100,
     pricePerShareUsd: 15.0,
@@ -1395,6 +1416,33 @@ export async function getFractionalPlot(
   return MOCK_FRACTIONAL_PLOTS[certificateId] ?? null;
 }
 
+function parseOnChainFractionalId(plot: FractionalSharePlot): number {
+  const raw = plot.onChainId;
+  if (raw === undefined) {
+    throw new Error(
+      `Fractional certificate ${plot.certificateId} is missing an on-chain identifier`,
+    );
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `Fractional certificate ${plot.certificateId} has an invalid on-chain identifier`,
+    );
+  }
+  return parsed;
+}
+
+function hasWalletSubmission(payload: {
+  walletAddress?: string;
+  signTransaction?: FractionalWalletSigner;
+}): boolean {
+  if (!payload.signTransaction) return false;
+  if (!payload.walletAddress) {
+    throw new Error('A Stellar wallet address is required to submit this transaction');
+  }
+  return true;
+}
+
 /**
  * Purchase fractional shares of a certificate through the buyer's Stellar
  * wallet. Enforces the $5–$25 retail micro-sponsorship window.
@@ -1418,6 +1466,38 @@ export async function purchaseMicroShares(
   const totalUsd = payload.shares * plot.pricePerShareUsd;
   validateMicroShareTicket(totalUsd);
 
+  let txHash: string;
+  if (payload.txHash) {
+    txHash = payload.txHash;
+  } else if (hasWalletSubmission(payload)) {
+    const network = payload.network ?? 'testnet';
+    const walletAddress = payload.walletAddress!;
+    const signTransaction = payload.signTransaction!;
+    const onChainId = parseOnChainFractionalId(plot);
+    const kind = payload.contract ?? plot.contract;
+    const fractional = await import('@/lib/stellar/fractional-marketplace');
+    if (kind === 'carbon') {
+      txHash = await fractional.buyCarbonShares({
+        buyer: walletAddress,
+        projectId: onChainId,
+        tonnes: BigInt(payload.shares),
+        network,
+        signTransaction,
+      });
+    } else {
+      const amount = BigInt(Math.round(totalUsd * 10_000_000));
+      txHash = await fractional.buyImpactShares({
+        buyer: walletAddress,
+        plotId: onChainId,
+        amount,
+        network,
+        signTransaction,
+      });
+    }
+  } else {
+    txHash = generateFractionalTxHash('micro');
+  }
+
   plot.availableShares -= payload.shares;
   const purchasedAt = new Date().toISOString();
   MOCK_FRACTIONAL_LEDGER.push({
@@ -1433,7 +1513,7 @@ export async function purchaseMicroShares(
     shares: payload.shares,
     pricePerShareUsd: plot.pricePerShareUsd,
     totalUsd,
-    txHash: generateFractionalTxHash('micro'),
+    txHash,
     purchasedAt,
     ownedShares: ownedSharesFor(plot.certificateId, payload.buyerId),
   };
@@ -1515,14 +1595,59 @@ export async function recombineFractions(
   }
   const plot = resolveFractionalPlot(payload.certificateId);
   const sharesRequired = certificates * plot.totalShares;
-  const owned = ownedSharesFor(plot.certificateId, payload.holderId);
-  if (owned < sharesRequired) {
-    throw new Error(
-      `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
-    );
+
+  let txHash: string;
+  let nftTokenId: string;
+
+  if (payload.txHash) {
+    txHash = payload.txHash;
+    nftTokenId =
+      payload.tokenId !== undefined
+        ? String(payload.tokenId)
+        : `nft-${plot.certificateId}-${Date.now()}`;
+  } else if (hasWalletSubmission(payload)) {
+    const kind = payload.contract ?? plot.contract;
+    if (kind === 'carbon') {
+      throw new Error(
+        'Carbon fractional positions do not back an NFT certificate and cannot be recombined',
+      );
+    }
+    if (certificates !== 1) {
+      throw new Error('One certificate can be recombined per transaction');
+    }
+    const network = payload.network ?? 'testnet';
+    const walletAddress = payload.walletAddress!;
+    const signTransaction = payload.signTransaction!;
+    const plotId = parseOnChainFractionalId(plot);
+    const fractional = await import('@/lib/stellar/fractional-marketplace');
+    const tokenId =
+      payload.tokenId ?? (await fractional.getImpactCertificateOf(plotId, walletAddress, network));
+    if (tokenId === null) {
+      throw new Error('No fractional certificate was found for this wallet and plot');
+    }
+    const redeemed = await fractional.redeemImpactCertificate({
+      holder: walletAddress,
+      tokenId,
+      network,
+      signTransaction,
+    });
+    txHash = redeemed.txHash;
+    nftTokenId = String(redeemed.tokenId);
+  } else {
+    const owned = ownedSharesFor(plot.certificateId, payload.holderId);
+    if (owned < sharesRequired) {
+      throw new Error(
+        `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
+      );
+    }
+    txHash = generateFractionalTxHash('recombine');
+    nftTokenId = `nft-${plot.certificateId}-${Date.now()}`;
   }
 
-  let remaining = sharesRequired;
+  let remaining = Math.min(
+    sharesRequired,
+    ownedSharesFor(plot.certificateId, payload.holderId),
+  );
   for (const entry of MOCK_FRACTIONAL_LEDGER) {
     if (remaining <= 0) break;
     if (entry.certificateId !== plot.certificateId || entry.holderId !== payload.holderId) {
@@ -1536,15 +1661,15 @@ export async function recombineFractions(
     if (MOCK_FRACTIONAL_LEDGER[i].shares <= 0) MOCK_FRACTIONAL_LEDGER.splice(i, 1);
   }
 
-  plot.availableShares += sharesRequired;
+  plot.availableShares = Math.min(plot.totalShares, plot.availableShares + sharesRequired);
 
   return {
     certificateId: plot.certificateId,
     holderId: payload.holderId,
     certificatesRedeemed: certificates,
     sharesBurned: sharesRequired,
-    nftTokenId: `nft-${plot.certificateId}-${Date.now()}`,
-    txHash: generateFractionalTxHash('recombine'),
+    nftTokenId,
+    txHash,
     redeemedAt: new Date().toISOString(),
   };
 }
