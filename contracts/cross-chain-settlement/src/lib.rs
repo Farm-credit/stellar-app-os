@@ -74,6 +74,10 @@ const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XCHAIN_SETTLE_V1";
 /// TTL once consumed so they cannot silently expire and reopen a replay window.
 const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
 const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
+/// Maximum lifetime an attestation may be signed for. Keeping this well below
+/// the consumed-nonce retention window guarantees the replay record still
+/// exists for the entire time the attestation is redeemable.
+const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -215,6 +219,8 @@ pub enum SwapError {
     NonceAlreadyUsed = 17,
     /// The attestation payload hash does not match this settlement action.
     AttestationPayloadMismatch = 18,
+    /// The attestation expiry is further in the future than the allowed window.
+    AttestationValidityTooLong = 19,
 }
 
 // ── Contract ─────────────────────────────────────────────────────────────────
@@ -668,8 +674,12 @@ impl CrossChainSettlement {
         {
             panic_with_error!(env, SwapError::AttestationNotFinalized);
         }
-        if env.ledger().timestamp() > att.expires_at {
+        let now = env.ledger().timestamp();
+        if now >= att.expires_at {
             panic_with_error!(env, SwapError::AttestationExpired);
+        }
+        if att.expires_at - now > MAX_ATTESTATION_VALIDITY_SECS {
+            panic_with_error!(env, SwapError::AttestationValidityTooLong);
         }
 
         let digest = Self::attestation_digest_internal(env, att);
@@ -1346,6 +1356,77 @@ mod tests {
 
         let (secret, hash) = open_swap(&ctx, 19, 24 * 60 * 60);
         let (att, sig) = signed_attestation(&ctx, &sk, &hash, 6);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #19)")]
+    fn claim_with_overlong_attestation_validity_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 20, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 8);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 1;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    fn claim_with_overlong_attestation_leaves_swap_and_nonce_untouched() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 21, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 9);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 86_400;
+        let sig = sign_attestation(&ctx, &sk, &att);
+
+        let result =
+            ctx.client
+                .try_claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(result.is_err());
+        assert!(!ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &9));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Initiated
+        );
+    }
+
+    #[test]
+    fn claim_at_max_attestation_validity_boundary_succeeds() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 22, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 10);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &10));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Claimed
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #14)")]
+    fn claim_at_exact_expiry_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 23, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 11);
+        att.expires_at = ctx.env.ledger().timestamp();
+        let sig = sign_attestation(&ctx, &sk, &att);
         ctx.client
             .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
     }

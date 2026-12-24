@@ -67,6 +67,10 @@ const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XLM_BRIDGE_V1";
 /// TTL once consumed so they cannot silently expire and reopen a replay window.
 const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
 const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
+/// Maximum lifetime an attestation may be signed for. Keeping this well below
+/// the consumed-nonce retention window guarantees the replay record still
+/// exists for the entire time the attestation is redeemable.
+const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +117,8 @@ pub enum XlmBridgeError {
     NonceAlreadyUsed = 20,
     /// The attestation payload hash does not match this bridge lock.
     AttestationPayloadMismatch = 21,
+    /// The attestation expiry is further in the future than the allowed window.
+    AttestationValidityTooLong = 22,
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -726,8 +732,12 @@ impl XlmBridge {
         {
             panic_with_error!(env, XlmBridgeError::AttestationNotFinalized);
         }
-        if env.ledger().timestamp() > att.expires_at {
+        let now = env.ledger().timestamp();
+        if now >= att.expires_at {
             panic_with_error!(env, XlmBridgeError::AttestationExpired);
+        }
+        if att.expires_at - now > MAX_ATTESTATION_VALIDITY_SECS {
+            panic_with_error!(env, XlmBridgeError::AttestationValidityTooLong);
         }
 
         let digest = Self::attestation_digest_internal(env, att);
@@ -1384,6 +1394,108 @@ mod tests {
             10_000,
         );
         let (att, sig) = signed_attestation(&env, &client, &sk, lock_id, 6);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #22)")]
+    fn execute_with_overlong_attestation_validity_is_rejected() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 8);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 1;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+    }
+
+    #[test]
+    fn execute_with_overlong_attestation_leaves_lock_and_nonce_untouched() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 9);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 86_400;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+
+        let result = client.try_execute_with_attestation(&submitter, &lock_id, &att, &sig);
+        assert!(result.is_err());
+        assert!(!client.is_nonce_consumed(&SOURCE_CHAIN_ID, &9));
+        assert_eq!(
+            client.get_lock(&lock_id).unwrap().status,
+            LockStatus::Locked
+        );
+    }
+
+    #[test]
+    fn execute_at_max_attestation_validity_boundary_succeeds() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 10);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+        assert!(client.is_nonce_consumed(&SOURCE_CHAIN_ID, &10));
+        assert_eq!(
+            client.get_lock(&lock_id).unwrap().status,
+            LockStatus::Executed
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #17)")]
+    fn execute_at_exact_expiry_is_rejected() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 11);
+        att.expires_at = env.ledger().timestamp();
+        let sig = sign_attestation(&env, &client, &sk, &att);
         let submitter = Address::generate(&env);
         client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
     }
