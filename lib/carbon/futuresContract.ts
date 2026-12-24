@@ -1,22 +1,31 @@
 import {
   computeCollateralHealth as computeForwardHealth,
+  LIQUIDATION_THRESHOLD_RATIO,
+  LIQUIDATION_WARNING_RATIO,
   MAX_FUTURES_QUANTITY,
+  MIN_OPEN_COLLATERAL_RATIO,
+  quoteFuturesOrder,
   type PositionSide,
 } from './futures';
 
 export type { PositionSide };
 
-/** Health ratio bands shared with `lib/carbon/futures`. */
-export const LIQUIDATION_THRESHOLD = 1;
-export const LIQUIDATION_WARNING_THRESHOLD = 1.25;
+/** Health ratio bands shared with `contracts/carbon-futures`. */
+export const LIQUIDATION_THRESHOLD = LIQUIDATION_THRESHOLD_RATIO;
+export const LIQUIDATION_WARNING_THRESHOLD = LIQUIDATION_WARNING_RATIO;
+
+/** Contract `MAX_LEVERAGE_BPS` expressed as a collateral/notional ratio. */
+export const MIN_OPEN_COLLATERAL = MIN_OPEN_COLLATERAL_RATIO;
 
 export interface OpenPositionInput {
   projectId: string;
   side: PositionSide;
   quantity: number;
   deliveryYear: number;
-  lockedPricePerTon: number;
+  /** Spot price per tonne; the contract adds carry to derive the entry price. */
+  spotPricePerTon: number;
   collateral: number;
+  currentYear?: number;
 }
 
 export interface OpenPositionArgs {
@@ -24,7 +33,8 @@ export interface OpenPositionArgs {
   side: PositionSide;
   quantity: number;
   deliveryYear: number;
-  lockedPricePerTon: number;
+  currentYear: number;
+  spotPricePerTon: number;
   collateral: number;
 }
 
@@ -53,13 +63,15 @@ export interface CollateralHealth {
   notionalValue: number;
   unrealizedPnl: number;
   equity: number;
-  /** Equity divided by the maintenance requirement. 1.0 is the liquidation threshold. */
+  /** Equity divided by entry notional; matches the contract health ratio. */
   ratio: number;
+  /** Contract health ratio in basis points (floored). */
+  healthRatioBps: number;
   liquidatable: boolean;
   warning: boolean;
 }
 
-function assertValidPositionInput(input: OpenPositionInput): void {
+function assertValidPositionInput(input: OpenPositionInput): OpenPositionArgs {
   if (!input.projectId.trim()) {
     throw new Error('Select a carbon project.');
   }
@@ -72,8 +84,8 @@ function assertValidPositionInput(input: OpenPositionInput): void {
   if (input.quantity > MAX_FUTURES_QUANTITY) {
     throw new Error(`Quantity cannot exceed ${MAX_FUTURES_QUANTITY.toLocaleString()} tonnes.`);
   }
-  if (!Number.isFinite(input.lockedPricePerTon) || input.lockedPricePerTon <= 0) {
-    throw new Error('The locked price must be greater than zero.');
+  if (!Number.isFinite(input.spotPricePerTon) || input.spotPricePerTon <= 0) {
+    throw new Error('The spot price must be greater than zero.');
   }
   if (!Number.isFinite(input.collateral) || input.collateral <= 0) {
     throw new Error('Collateral must be greater than zero.');
@@ -81,28 +93,61 @@ function assertValidPositionInput(input: OpenPositionInput): void {
   if (!Number.isInteger(input.deliveryYear) || input.deliveryYear <= 0) {
     throw new Error('Delivery year must be a positive calendar year.');
   }
-}
+  const currentYear = input.currentYear ?? new Date().getUTCFullYear();
+  if (!Number.isInteger(currentYear) || currentYear <= 0) {
+    throw new Error('Current year must be a positive calendar year.');
+  }
+  if (input.deliveryYear <= currentYear) {
+    throw new Error('Delivery must be a future calendar year.');
+  }
 
-/** Builds the arguments passed to `open_position` on the futures contract. */
-export function buildOpenPositionArgs(input: OpenPositionInput): OpenPositionArgs {
-  assertValidPositionInput(input);
+  const quote = quoteFuturesOrder({
+    projectId: input.projectId.trim(),
+    quantity: input.quantity,
+    spotPricePerTon: input.spotPricePerTon,
+    deliveryYear: input.deliveryYear,
+    currentYear,
+  });
+  const minimumCollateral = quote.notionalValue * MIN_OPEN_COLLATERAL;
+  if (input.collateral < minimumCollateral) {
+    throw new Error(
+      `Collateral must cover at least the full notional value of $${minimumCollateral.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+    );
+  }
+
   return {
     projectId: input.projectId.trim(),
     side: input.side,
     quantity: input.quantity,
     deliveryYear: input.deliveryYear,
-    lockedPricePerTon: input.lockedPricePerTon,
+    currentYear,
+    spotPricePerTon: input.spotPricePerTon,
     collateral: input.collateral,
   };
 }
 
+/**
+ * Builds the arguments passed to `open_position` on the futures contract.
+ * The contract derives the locked entry price from the spot price and carry,
+ * so callers must not pass an already-quoted locked price here.
+ */
+export function buildOpenPositionArgs(input: OpenPositionInput): OpenPositionArgs {
+  return assertValidPositionInput(input);
+}
+
 /** Builds the arguments passed to `settle_position` on the futures contract. */
-export function buildSettlePositionArgs(position: FuturesPosition): SettlePositionArgs {
+export function buildSettlePositionArgs(
+  position: FuturesPosition,
+  currentYear: number = new Date().getUTCFullYear()
+): SettlePositionArgs {
   if (!position.id.trim()) {
     throw new Error('Position id is required.');
   }
   if (position.settled) {
     throw new Error('Position is already settled.');
+  }
+  if (!isPositionExpired(position, currentYear)) {
+    throw new Error('Position has not reached delivery expiry.');
   }
   return {
     positionId: position.id,
@@ -113,7 +158,7 @@ export function buildSettlePositionArgs(position: FuturesPosition): SettlePositi
   };
 }
 
-/** Mirrors the contract's health bands: warn at 125% cover, liquidate at 100%. */
+/** Mirrors the contract: liquidate below 120% cover, warn below 150%. */
 export function computeCollateralHealth(position: FuturesPosition): CollateralHealth {
   const forward = computeForwardHealth(
     {
@@ -124,14 +169,14 @@ export function computeCollateralHealth(position: FuturesPosition): CollateralHe
     },
     position.markPricePerTon
   );
-  const ratio = forward.collateralValue <= 0 ? 0 : forward.ratio;
   return {
     notionalValue: position.entryPricePerTon * position.quantity,
     unrealizedPnl: forward.unrealisedPnl,
     equity: forward.collateralValue,
-    ratio,
-    liquidatable: ratio <= LIQUIDATION_THRESHOLD,
-    warning: ratio > LIQUIDATION_THRESHOLD && ratio <= LIQUIDATION_WARNING_THRESHOLD,
+    ratio: forward.ratio,
+    healthRatioBps: forward.healthRatioBps,
+    liquidatable: forward.liquidatable,
+    warning: forward.warning,
   };
 }
 
