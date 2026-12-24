@@ -39,7 +39,8 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `031_create_seed_distribution_module.sql` - Extends seed banks, batches, and distributions, and adds provenance events and tree-profile links for native seed tracking (#1709)
 - `036_add_planter_payout_anchor_status.sql` - Adds SEP-24/SEP-31 anchor status tracking columns and idempotent callback indexes to `planter_payouts` (#2026)
 - `038_create_streak_bonus_rewards.sql` - Stores farmer streak bonus pool claims per reward epoch with idempotent unique constraint (#2024)
-- `038_create_verifier_pool.sql` - Creates `verifier_pool` table of registered auditors eligible for random assignment, with region affinity and load-balancing support (#1928)
+- `038_create_verifier_pool.sql` - Creates `verifier_pool` table of registered auditors eligible for random assignment, with region affinity and load-balancing support
+- `044_add_planter_profile_fields.sql` - Adds bio and profile-photo CID columns for persisted planter registrations (#1991) (#1928)
 
 - `044_create_admin_verification_comments.sql` - Persists threaded admin verification review comments (#1994)
 
