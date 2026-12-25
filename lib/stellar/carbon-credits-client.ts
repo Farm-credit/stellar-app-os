@@ -191,6 +191,76 @@ export async function recordCredit(
   ]);
 }
 
+export interface SettleSponsorPaymentParams {
+  /** Stellar public key of the sponsor receiving the credits. */
+  sponsorPubKey: string;
+  /** Amount of CO₂ grams to settle, as a positive safe integer. */
+  amountGrams: number;
+  /** Stable key (e.g. payment intent id) used to make settlement idempotent. */
+  idempotencyKey: string;
+  network: NetworkType;
+}
+
+export interface SettleSponsorPaymentResult {
+  txHash: string;
+  /** True when the settlement was already recorded on-chain and no new tx was sent. */
+  alreadySettled: boolean;
+}
+
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,64}$/;
+
+function idempotencyKeyToScVal(key: string): xdr.ScVal {
+  return xdr.ScVal.scvSymbol(key);
+}
+
+/**
+ * Admin-only: settle a sponsor payment by recording CO₂ credits on-chain.
+ *
+ * Idempotent: the contract stores a settlement marker keyed by `idempotencyKey`.
+ * If a settlement already exists for that key, the existing transaction hash is
+ * returned with `alreadySettled: true` and no new transaction is submitted.
+ */
+export async function settleSponsorPayment(
+  params: SettleSponsorPaymentParams
+): Promise<SettleSponsorPaymentResult> {
+  const { sponsorPubKey, amountGrams, idempotencyKey, network } = params;
+
+  if (!sponsorPubKey || !/^G[A-Z2-7]{55}$/.test(sponsorPubKey)) {
+    throw new Error('sponsorPubKey must be a valid Stellar public key');
+  }
+  if (!Number.isSafeInteger(amountGrams) || amountGrams <= 0) {
+    throw new Error('amountGrams must be a positive safe integer');
+  }
+  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    throw new Error(
+      'idempotencyKey must be 1-64 chars of [A-Za-z0-9:_-]'
+    );
+  }
+
+  // Check for an existing settlement before submitting a new transaction.
+  const existingSim = await simulate(network, 'get_settlement', [
+    idempotencyKeyToScVal(idempotencyKey),
+  ]);
+  const existing = scValToNative(simulationRetval(existingSim)) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  if (existing && typeof existing === 'object' && existing.tx_hash) {
+    return {
+      txHash: String(existing.tx_hash),
+      alreadySettled: true,
+    };
+  }
+
+  const txHash = await invokeWrite(network, 'settle_sponsor_payment', [
+    addressToScVal(sponsorPubKey),
+    nativeToScVal(BigInt(amountGrams), { type: 'u64' }),
+    idempotencyKeyToScVal(idempotencyKey),
+  ]);
+
+  return { txHash, alreadySettled: false };
+}
+
 /** Admin-only: issue a measured field-data delta with a write-once evidence digest. */
 export async function recordFieldCredit(
   sponsorPubKey: string,

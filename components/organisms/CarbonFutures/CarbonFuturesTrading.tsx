@@ -22,7 +22,7 @@ import {
   buildSettlePositionArgs,
   computeCollateralHealth,
   isPositionExpired,
-  LIQUIDATION_WARNING_THRESHOLD,
+  MIN_OPEN_COLLATERAL,
   type FuturesPosition,
   type PositionSide,
 } from '@/lib/carbon/futuresContract';
@@ -61,7 +61,12 @@ export function CarbonFuturesTrading() {
       return;
     }
     setError(null);
-    setQuote(quoteFuturesOrder(input));
+    const nextQuote = quoteFuturesOrder(input);
+    setQuote(nextQuote);
+    const minimumCollateral = nextQuote.notionalValue * MIN_OPEN_COLLATERAL;
+    setCollateral((current) =>
+      Number(current) < minimumCollateral ? String(Math.ceil(minimumCollateral * 1.2)) : current
+    );
   }
 
   function openPosition() {
@@ -74,21 +79,28 @@ export function CarbonFuturesTrading() {
       setError('Collateral must be a positive amount.');
       return;
     }
-    const args = buildOpenPositionArgs({
-      projectId: quote.projectId,
-      side,
-      quantity: quote.quantity,
-      deliveryYear: quote.deliveryYear,
-      lockedPricePerTon: quote.lockedPricePerTon,
-      collateral: collateralAmount,
-    });
+    let args: ReturnType<typeof buildOpenPositionArgs>;
+    try {
+      args = buildOpenPositionArgs({
+        projectId: quote.projectId,
+        side,
+        quantity: quote.quantity,
+        deliveryYear: quote.deliveryYear,
+        spotPricePerTon: quote.spotPricePerTon,
+        collateral: collateralAmount,
+        currentYear: CURRENT_YEAR,
+      });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Unable to open position.');
+      return;
+    }
     const position: FuturesPosition = {
       id: `${args.projectId}-${args.side}-${Date.now()}`,
       projectId: args.projectId,
       side: args.side,
       quantity: args.quantity,
       deliveryYear: args.deliveryYear,
-      entryPricePerTon: args.lockedPricePerTon,
+      entryPricePerTon: quote.lockedPricePerTon,
       collateral: args.collateral,
       markPricePerTon: quote.lockedPricePerTon,
       settled: false,
@@ -99,15 +111,21 @@ export function CarbonFuturesTrading() {
   }
 
   function settlePosition(position: FuturesPosition) {
+    let args: ReturnType<typeof buildSettlePositionArgs>;
+    try {
+      args = buildSettlePositionArgs(position, CURRENT_YEAR);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Unable to settle position.');
+      return;
+    }
     setSettlingId(position.id);
-    const args = buildSettlePositionArgs(position);
     setPositions((current) =>
       current.map((item) =>
-        item.id === position.id ? { ...item, settled: true, settlementArgs: args } : item,
-      ),
+        item.id === position.id ? { ...item, settled: true, settlementArgs: args } : item
+      )
     );
     setSettlementMessage(
-      `Settlement submitted on-chain for ${position.quantity.toLocaleString()} tCO₂e (${position.deliveryYear}).`,
+      `Settlement submitted on-chain for ${position.quantity.toLocaleString()} tCO₂e (${position.deliveryYear}).`
     );
     setSettlingId(null);
   }
@@ -256,6 +274,15 @@ export function CarbonFuturesTrading() {
                       ${quote.notionalValue.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                     </dd>
                   </div>
+                  <div className="flex justify-between gap-4">
+                    <dt className="text-muted-foreground">Minimum collateral</dt>
+                    <dd>
+                      $
+                      {(quote.notionalValue * MIN_OPEN_COLLATERAL).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                      })}
+                    </dd>
+                  </div>
                 </dl>
                 <Button
                   type="button"
@@ -306,7 +333,7 @@ export function CarbonFuturesTrading() {
             <ul className="space-y-3">
               {positions.map((position) => {
                 const health = computeCollateralHealth(position);
-                const atRisk = health.ratio <= LIQUIDATION_WARNING_THRESHOLD;
+                const atRisk = health.warning || health.liquidatable;
                 const expired = isPositionExpired(position, CURRENT_YEAR);
                 return (
                   <li
@@ -342,8 +369,10 @@ export function CarbonFuturesTrading() {
                         role="alert"
                         className="mt-3 flex items-center gap-2 text-sm text-destructive"
                       >
-                        <AlertTriangle className="h-4 w-4" /> Approaching liquidation threshold —
-                        add collateral or reduce exposure.
+                        <AlertTriangle className="h-4 w-4" />{' '}
+                        {health.liquidatable
+                          ? 'Below the 120% liquidation threshold — add collateral or reduce exposure.'
+                          : 'Below the 150% margin-warning threshold — add collateral or reduce exposure.'}
                       </p>
                     )}
                     <div className="mt-3 flex items-center justify-between gap-3">

@@ -116,7 +116,12 @@ export interface AirdropPreview {
 
 export interface AirdropResult {
   totalQueued: number;
-  recipients: { walletAddress: string; status: 'queued' | 'skipped' }[];
+  recipients: {
+    walletAddress: string;
+    status: 'queued' | 'skipped' | 'success' | 'failed';
+    transactionHash?: string;
+    error?: string;
+  }[];
 }
 
 /** Time bucket granularity for historical carbon data aggregation. */

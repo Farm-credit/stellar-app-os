@@ -6,13 +6,15 @@
 //! a 5% secondary-market royalty and non-transferable impact badges for
 //! verified stewards (issue #1815).
 //!
-//! # Royalty (#762)
+//! # Royalty (#762, #1973)
 //!
-//! Every secondary-market `trade` pays exactly 5% of the trade price to the
-//! **original tree planter** recorded at mint time. The royalty is enforced
-//! at the smart-contract level and cannot be bypassed. When the original
-//! planter is the seller, no royalty is deducted (self-sale). The original
-//! planter address is immutable for the lifetime of the certificate.
+//! Every secondary-market `trade` pays the configured royalty (default 5%,
+//! stored in basis points and adjustable by the admin via
+//! [`Self::set_royalty_bps`]) to the **original steward** recorded at mint
+//! time. The royalty is enforced at the smart-contract level and cannot be
+//! bypassed. When the steward is the seller, no royalty is deducted
+//! (primary/self-sale). The steward address is immutable for the lifetime of
+//! the certificate and survives merges and splits.
 //!
 //! # Soulbound impact badges (#1815)
 //!
@@ -51,8 +53,8 @@
 
 use harvesta_errors::{HarvestaError, NftError};
 use soroban_sdk::{
-    contract, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Env,
-    String, Symbol, Vec,
+    contract, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Bytes,
+    Env, String, Symbol, Vec,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -113,6 +115,8 @@ pub enum NftCertError {
     InvalidGrowthStageTransition = 312,
     /// Metadata URI is empty or exceeds the supported length.
     InvalidMetadataUri = 313,
+    /// Royalty basis points must be within 0..=10_000.
+    InvalidRoyaltyBps = 314,
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -226,6 +230,10 @@ enum DataKey {
     ProtocolValidation(u64),
     /// Growth and dynamic metadata state, keyed by token ID
     Growth(u64),
+    /// Original steward (royalty recipient) recorded at mint time, keyed by token ID
+    Steward(u64),
+    /// Configurable secondary-market royalty basis points (default 500 = 5 %)
+    RoyaltyBps,
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -255,6 +263,32 @@ impl NftCertificate {
         env.storage()
             .instance()
             .set(&symbol_short!("ISSUERS"), &empty);
+        env.storage()
+            .instance()
+            .set(&DataKey::RoyaltyBps, &ROYALTY_BPS);
+    }
+
+    // ── Royalty configuration ─────────────────────────────────────────────────
+
+    /// Configure the secondary-market royalty in basis points (0..=10_000).
+    ///
+    /// Admin only. A value of `0` disables royalties entirely.
+    ///
+    /// # Errors
+    /// - `NftCertError::InvalidRoyaltyBps` if `bps > 10_000`.
+    pub fn set_royalty_bps(env: Env, bps: u32) {
+        Self::require_admin(&env);
+        if bps as i128 > BPS_DENOMINATOR {
+            panic_with_error!(&env, NftCertError::InvalidRoyaltyBps);
+        }
+        env.storage().instance().set(&DataKey::RoyaltyBps, &bps);
+        env.events()
+            .publish((symbol_short!("royalty"), symbol_short!("bps")), bps);
+    }
+
+    /// Return the currently configured royalty basis points.
+    pub fn royalty_bps(env: Env) -> u32 {
+        Self::get_royalty_bps(&env)
     }
 
     // ── Issuer management ─────────────────────────────────────────────────────
@@ -370,11 +404,13 @@ impl NftCertificate {
 
         // Encode species and GPS coordinates into the region descriptor so the
         // metadata is carried on-chain without changing the Token ABI.
-        let mut region = species.clone();
-        region.append(&String::from_str(&env, "|"));
-        region.append(&gps_lat);
-        region.append(&String::from_str(&env, ","));
-        region.append(&gps_lng);
+        let mut region_bytes = Bytes::new(&env);
+        region_bytes.append(&species.to_bytes());
+        region_bytes.append(&Bytes::from_slice(&env, b"|"));
+        region_bytes.append(&gps_lat.to_bytes());
+        region_bytes.append(&Bytes::from_slice(&env, b","));
+        region_bytes.append(&gps_lng.to_bytes());
+        let region: String = region_bytes.into();
 
         let metadata = CertificateMetadata {
             tree_count: 1,
@@ -392,7 +428,7 @@ impl NftCertificate {
 
         let token = Token {
             owner: sponsor.clone(),
-            original_planter,
+            original_planter: original_planter.clone(),
             issuer: issuer.clone(),
             metadata,
             soulbound: false,
@@ -400,6 +436,9 @@ impl NftCertificate {
         env.storage()
             .persistent()
             .set(&DataKey::Token(token_id), &token);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(token_id), &original_planter);
         env.storage()
             .instance()
             .set(&symbol_short!("TOK_COUNT"), &token_id);
@@ -568,16 +607,20 @@ impl NftCertificate {
             panic_with_error!(&env, NftError::MetadataMismatch);
         }
 
+        let merged_planter_addr = merged_planter.expect("merged planter");
         env.storage().persistent().set(
             &new_key,
             &Token {
                 owner: owner.clone(),
-                original_planter: merged_planter.expect("merged planter"),
+                original_planter: merged_planter_addr.clone(),
                 issuer: merged_issuer.expect("merged issuer"),
                 metadata: merged_metadata,
                 soulbound: false,
             },
         );
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(new_token_id), &merged_planter_addr);
 
         let count: u64 = env
             .storage()
@@ -669,7 +712,7 @@ impl NftCertificate {
         };
         let token_2 = Token {
             owner: owner.clone(),
-            original_planter: orig_token.original_planter,
+            original_planter: orig_token.original_planter.clone(),
             issuer: orig_token.issuer,
             metadata: metadata_2,
             soulbound: false,
@@ -677,6 +720,12 @@ impl NftCertificate {
 
         env.storage().persistent().set(&key_1, &token_1);
         env.storage().persistent().set(&key_2, &token_2);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(new_token_id_1), &orig_token.original_planter);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(new_token_id_2), &orig_token.original_planter);
 
         // Net change: -1 + 2 = +1.
         let count: u64 = env
@@ -705,12 +754,12 @@ impl NftCertificate {
     /// Bound certificates are rejected with `NftError::TokenIsSoulbound`
     /// **before** any payment is moved or ownership is changed.
     ///
-    /// # Royalty (5 %)
+    /// # Royalty
     ///
-    /// 5 % of `price` is automatically transferred to the **original tree
-    /// planter** recorded at mint time. The remaining 95 % is transferred to
-    /// the seller. When the seller is the original planter, no royalty is
-    /// deducted (self-sale).
+    /// The configured royalty (default 5%, see [`Self::royalty_bps`]) of
+    /// `price` is automatically transferred to the steward recorded at mint
+    /// time. The remainder is transferred to the seller. When the seller is
+    /// the steward, no royalty is deducted (primary/self-sale).
     ///
     /// # Panics
     ///
@@ -752,10 +801,15 @@ impl NftCertificate {
             panic_with_error!(&env, NftError::NotTokenOwner);
         }
 
-        // Calculate royalty: 5 % of price to the original planter.
-        // No royalty when the original planter is the seller.
-        let royalty_amount = if token.original_planter != seller {
-            (price * ROYALTY_BPS as i128) / BPS_DENOMINATOR
+        // Resolve the royalty recipient: the steward recorded at mint time,
+        // falling back to the token's immutable original planter.
+        let steward = Self::get_steward(&env, token_id).unwrap_or(token.original_planter.clone());
+
+        // Secondary transfers pay the configured royalty to the steward.
+        // Primary sales (seller is the steward) and self-sales are exempt.
+        let bps = Self::get_royalty_bps(&env);
+        let royalty_amount = if bps > 0 && steward != seller {
+            (price * bps as i128) / BPS_DENOMINATOR
         } else {
             0
         };
@@ -764,13 +818,13 @@ impl NftCertificate {
         let token_client = token::Client::new(&env, &payment_token);
 
         if royalty_amount > 0 {
-            token_client.transfer(&buyer, &token.original_planter, &royalty_amount);
+            token_client.transfer(&buyer, &steward, &royalty_amount);
         }
         if seller_amount > 0 {
             token_client.transfer(&buyer, &seller, &seller_amount);
         }
 
-        // Update ownership — the original planter never changes.
+        // Update ownership — the steward never changes.
         token.owner = buyer.clone();
         env.storage()
             .persistent()
@@ -780,7 +834,13 @@ impl NftCertificate {
 
         env.events().publish(
             (symbol_short!("traded"), token_id),
-            (seller, buyer, price, royalty_amount),
+            (seller.clone(), buyer, price, royalty_amount),
+        );
+
+        // Dedicated royalty event: (token_id, seller, steward, price, royalty).
+        env.events().publish(
+            (symbol_short!("royalty"), token_id),
+            (seller, steward, price, royalty_amount),
         );
     }
 
@@ -951,6 +1011,16 @@ impl NftCertificate {
             .persistent()
             .get::<DataKey, Token>(&DataKey::Token(token_id))
             .map(|token| token.original_planter)
+    }
+
+    /// Get the steward recorded at mint time for a token (royalty recipient).
+    pub fn steward_of(env: Env, token_id: u64) -> Option<Address> {
+        Self::get_steward(&env, token_id).or_else(|| {
+            env.storage()
+                .persistent()
+                .get::<DataKey, Token>(&DataKey::Token(token_id))
+                .map(|token| token.original_planter)
+        })
     }
 
     /// Get the total number of tokens.
@@ -1128,6 +1198,9 @@ impl NftCertificate {
                 soulbound: false,
             },
         );
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(token_id), &to);
 
         let count: u64 = env
             .storage()
@@ -1242,6 +1315,19 @@ impl NftCertificate {
             .unwrap_or_else(|| panic_with_error!(env, NftError::TokenNotFound))
     }
 
+    fn get_royalty_bps(env: &Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::RoyaltyBps)
+            .unwrap_or(ROYALTY_BPS)
+    }
+
+    fn get_steward(env: &Env, token_id: u64) -> Option<Address> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Steward(token_id))
+    }
+
     fn mint_internal(
         env: &Env,
         issuer: &Address,
@@ -1272,6 +1358,11 @@ impl NftCertificate {
                 soulbound,
             },
         );
+        // Record the original steward at mint time; primary minting is exempt
+        // from royalties, so no fee is charged here.
+        env.storage()
+            .persistent()
+            .set(&DataKey::Steward(token_id), to);
 
         let count: u64 = env
             .storage()
@@ -1347,7 +1438,10 @@ impl NftCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{testutils::Address as _, token};
+    use soroban_sdk::{
+        testutils::{Address as _, Events},
+        token, IntoVal, TryFromVal, Val,
+    };
 
     struct Ctx {
         env: Env,
@@ -1433,6 +1527,34 @@ mod tests {
         assert_eq!(token.original_planter, to);
         assert_eq!(token.metadata.tree_count, 100);
         assert_eq!(ctx.client.total_supply(), 1);
+    }
+
+    #[test]
+    fn test_mint_sponsor_nft_encodes_metadata_and_steward() {
+        let ctx = setup();
+        let sponsor = Address::generate(&ctx.env);
+        let planter = Address::generate(&ctx.env);
+
+        let token_id = ctx.client.mint_sponsor_nft(
+            &ctx.issuer,
+            &sponsor,
+            &planter,
+            &String::from_str(&ctx.env, "Acacia"),
+            &String::from_str(&ctx.env, "9.082"),
+            &String::from_str(&ctx.env, "8.675"),
+            &String::from_str(&ctx.env, "2025-01-01"),
+        );
+
+        assert_eq!(token_id, 1);
+        let token = ctx.client.get_token(&token_id).unwrap();
+        assert_eq!(token.owner, sponsor);
+        assert_eq!(token.original_planter, planter);
+        assert!(!token.soulbound);
+        assert_eq!(
+            token.metadata.region,
+            String::from_str(&ctx.env, "Acacia|9.082,8.675")
+        );
+        assert_eq!(ctx.client.steward_of(&token_id).unwrap(), planter);
     }
 
     #[test]
@@ -2286,6 +2408,271 @@ mod tests {
 
     // Protocol verification (regression coverage)
     // ------------------------------------------------------------------
+
+    // ------------------------------------------------------------------
+    // Secondary resale royalty splitter (#1973)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn test_default_royalty_bps_is_500() {
+        let ctx = setup();
+        assert_eq!(ctx.client.royalty_bps(), 500);
+    }
+
+    #[test]
+    fn test_set_royalty_bps_updates_value() {
+        let ctx = setup();
+        ctx.client.set_royalty_bps(&250);
+        assert_eq!(ctx.client.royalty_bps(), 250);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #314)")]
+    fn test_set_royalty_bps_above_denominator_rejected() {
+        let ctx = setup();
+        ctx.client.set_royalty_bps(&10_001);
+    }
+
+    #[test]
+    fn test_steward_recorded_at_mint() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 10, 480));
+        assert_eq!(ctx.client.steward_of(&1).unwrap(), steward);
+    }
+
+    #[test]
+    fn test_secondary_transfer_routes_royalty_to_steward() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &1, &payment_token, &1_000i128);
+
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+
+        ctx.client
+            .trade(&buyer1, &buyer2, &1, &payment_token, &2_000i128);
+
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            100i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            1_900i128
+        );
+        assert_eq!(ctx.client.owner_of(&1).unwrap(), buyer2);
+    }
+
+    #[test]
+    fn test_primary_mint_and_primary_sale_are_exempt() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        // Minting itself moves no funds.
+        assert_eq!(balance(&ctx.env, &payment_token, &steward), 0);
+
+        mint_token(&ctx.env, &payment_token, &buyer, 1_000_000);
+        let before = balance(&ctx.env, &payment_token, &steward);
+        ctx.client
+            .trade(&steward, &buyer, &1, &payment_token, &1_000i128);
+        // Primary sale: seller is the steward, so no royalty is deducted.
+        assert_eq!(balance(&ctx.env, &payment_token, &steward) - before, 1_000i128);
+    }
+
+    #[test]
+    fn test_zero_royalty_configuration_pays_no_royalty() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client.set_royalty_bps(&0);
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &1, &payment_token, &1_000i128);
+
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &1, &payment_token, &2_000i128);
+
+        assert_eq!(balance(&ctx.env, &payment_token, &steward), steward_before);
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            2_000i128
+        );
+    }
+
+    #[test]
+    fn test_split_preserves_steward_for_secondary_royalty() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        ctx.client.split(
+            &steward,
+            &1,
+            &2,
+            &3,
+            &metadata(&ctx.env, 40, 1920),
+            &metadata(&ctx.env, 60, 2880),
+        );
+        assert_eq!(ctx.client.steward_of(&2).unwrap(), steward);
+        assert_eq!(ctx.client.steward_of(&3).unwrap(), steward);
+
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &2, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &2, &payment_token, &2_000i128);
+
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            100i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            1_900i128
+        );
+        assert_eq!(ctx.client.steward_of(&2).unwrap(), steward);
+    }
+
+    #[test]
+    fn test_merge_preserves_steward_for_secondary_royalty() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 40, 1920));
+        ctx.client
+            .mint(&ctx.issuer, &steward, &2, &metadata(&ctx.env, 60, 2880));
+        let ids = Vec::from_array(&ctx.env, [1, 2]);
+        ctx.client
+            .merge(&steward, &ids, &3, &metadata(&ctx.env, 100, 4800));
+        assert_eq!(ctx.client.steward_of(&3).unwrap(), steward);
+
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &3, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &3, &payment_token, &2_000i128);
+
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            100i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            1_900i128
+        );
+    }
+
+    #[test]
+    fn test_royalty_rounds_down_on_fractional_bps() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &1, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &1, &payment_token, &199i128);
+
+        // floor(199 * 500 / 10_000) = 9
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            9i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            190i128
+        );
+    }
+
+    #[test]
+    fn test_royalty_event_emitted_on_secondary_transfer() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &1, &payment_token, &1_000i128);
+
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&buyer1, &buyer2, &1, &payment_token, &2_000i128);
+
+        let events = ctx.env.events().all();
+        let mut found = false;
+        for event in events.events() {
+            let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
+            if body.topics.len() != 2 {
+                continue;
+            }
+            let topic0 = Symbol::try_from_val(&ctx.env, &body.topics[0]).unwrap();
+            let topic1_val = Val::try_from_val(&ctx.env, &body.topics[1]).unwrap();
+            let topic1 = u64::try_from_val(&ctx.env, &topic1_val).unwrap();
+            if topic0 == symbol_short!("royalty") && topic1 == 1u64 {
+                let data = Val::try_from_val(&ctx.env, &body.data).unwrap();
+                let payload: (Address, Address, i128, i128) =
+                    TryFromVal::try_from_val(&ctx.env, &data).unwrap();
+                assert_eq!(payload.0, buyer1);
+                assert_eq!(payload.1, steward);
+                assert_eq!(payload.2, 2_000i128);
+                assert_eq!(payload.3, 100i128);
+                found = true;
+            }
+        }
+        assert!(found, "royalty event must be emitted on secondary transfer");
+    }
 
     #[test]
     fn test_protocol_nft_is_transferable() {

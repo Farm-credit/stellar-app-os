@@ -11,8 +11,8 @@
 //! price plus an annual carry rate.
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
-    Env, Symbol, Vec,
+    contract, contractclient, contracterror, contractimpl, contracttype, panic_with_error,
+    symbol_short, Address, Env, Symbol, Vec,
 };
 
 const DEFAULT_ANNUAL_CARRY_BPS: u32 = 500; // 5.00%
@@ -23,7 +23,9 @@ const MIN_HEALTH_RATIO_BPS: u32 = 12_000; // 120%
 /// Health ratio (in bps) below which a position emits a risk warning.
 const WARNING_HEALTH_RATIO_BPS: u32 = 15_000; // 150%
 const MAX_LEVERAGE_BPS: u32 = 10_000; // 1x minimum collateral (100% of notional)
-=======
+/// The oracle reports dollars with 6 decimals; futures prices are in cents.
+const ORACLE_UNITS_PER_CENT: i128 = 10_000;
+const SECONDS_PER_DAY: u64 = 86_400;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -49,6 +51,27 @@ pub enum FuturesError {
     PositionLiquidatable = 18,
     PositionHealthy = 19,
     InvalidCollateral = 20,
+    OracleNotConfigured = 21,
+    StaleOraclePrice = 22,
+    ContractNotExpired = 23,
+    InvalidCurrentYear = 24,
+    ContractExpired = 25,
+}
+
+/// Mirrors `carbon_price_oracle::PriceUpdate`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PriceUpdate {
+    pub price_scaled: i128,
+    pub timestamp: u64,
+    pub source: Address,
+}
+
+/// The subset of the `carbon-price-oracle` interface used for settlement.
+#[contractclient(name = "PriceOracleClient")]
+pub trait PriceOracle {
+    fn get_price(env: Env) -> PriceUpdate;
+    fn is_stale(env: Env) -> bool;
 }
 
 #[contracttype]
@@ -145,6 +168,7 @@ enum DataKey {
     NextPositionId,
     Position(u64),
     OpenPositions,
+    PriceOracle,
 }
 
 #[contract]
@@ -160,6 +184,26 @@ impl CarbonFutures {
         env.storage()
             .instance()
             .set(&DataKey::Config, &Config { admin });
+    }
+
+    /// Sets the `carbon-price-oracle` contract that prices liquidations and
+    /// position settlements.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::NotInitialized`] before initialization, or
+    /// [`FuturesError::Unauthorized`] when `admin` is not the stored admin.
+    pub fn set_price_oracle(env: Env, admin: Address, oracle: Address) {
+        admin.require_auth();
+        let config: Config = env
+            .storage()
+            .instance()
+            .get(&DataKey::Config)
+            .unwrap_or_else(|| panic_with_error!(&env, FuturesError::NotInitialized));
+        if config.admin != admin {
+            panic_with_error!(&env, FuturesError::Unauthorized);
+        }
+        env.storage().instance().set(&DataKey::PriceOracle, &oracle);
     }
 
     /// Quotes a locked forward price and notional value for a delivery year.
@@ -215,6 +259,13 @@ impl CarbonFutures {
         }
     }
 
+    /// Opens an unmatched forward contract. `current_year` must equal the
+    /// ledger's UTC calendar year.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::InvalidCurrentYear`] when `current_year`
+    /// does not match the ledger clock, or with quote validation errors.
     pub fn open_contract(
         env: Env,
         seller: Address,
@@ -225,6 +276,7 @@ impl CarbonFutures {
         current_year: u32,
     ) -> u64 {
         seller.require_auth();
+        Self::require_ledger_year(&env, current_year);
         let quote = Self::quote(
             env.clone(),
             project_id,
@@ -276,6 +328,20 @@ impl CarbonFutures {
         next_id
     }
 
+    /// Matches an open forward contract against a buyer.
+    ///
+    /// The contract must still be open and its delivery year must not have
+    /// passed. `years_to_delivery` is recomputed from the live ledger year so
+    /// a contract opened in an earlier year reports the remaining carry years
+    /// instead of the year recorded at open time.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::ContractExpired`] when the ledger clock has
+    /// reached the delivery year, [`FuturesError::ContractNotFound`] when the
+    /// contract does not exist, [`FuturesError::SellerCannotMatchOwnContract`]
+    /// when the seller tries to match it, or [`FuturesError::ContractNotOpen`]
+    /// when it was already matched or cancelled.
     pub fn match_contract(env: Env, buyer: Address, contract_id: u64) -> FuturesQuote {
         buyer.require_auth();
         let mut contract: ForwardContract = env
@@ -290,6 +356,10 @@ impl CarbonFutures {
         if contract.status != ContractStatus::Open {
             panic_with_error!(&env, FuturesError::ContractNotOpen);
         }
+        let current_year = Self::ledger_year(&env);
+        if current_year >= contract.delivery_year {
+            panic_with_error!(&env, FuturesError::ContractExpired);
+        }
 
         contract.buyer = Some(buyer.clone());
         contract.status = ContractStatus::Matched;
@@ -298,7 +368,7 @@ impl CarbonFutures {
             .set(&DataKey::Contract(contract_id), &contract);
         Self::remove_open_contract_id(&env, contract_id);
 
-        let years_to_delivery = contract.delivery_year.saturating_sub(contract.current_year);
+        let years_to_delivery = contract.delivery_year - current_year;
         let notional_value = contract
             .strike_price_per_ton
             .checked_mul(contract.quantity_tonnes)
@@ -325,6 +395,14 @@ impl CarbonFutures {
         }
     }
 
+    /// Settles a matched forward contract once the ledger clock has reached its
+    /// delivery year. Either counterparty may settle.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::Unauthorized`] for non-counterparties,
+    /// [`FuturesError::InvalidSettlement`] when the contract is not matched, or
+    /// [`FuturesError::ContractNotExpired`] before the delivery year.
     pub fn settle_contract(env: Env, caller: Address, contract_id: u64) {
         caller.require_auth();
         let mut contract: ForwardContract = env
@@ -338,10 +416,11 @@ impl CarbonFutures {
         if !is_seller && !is_buyer {
             panic_with_error!(&env, FuturesError::Unauthorized);
         }
-        if contract.status == ContractStatus::Settled
-            || contract.status == ContractStatus::Cancelled
-        {
+        if contract.status != ContractStatus::Matched {
             panic_with_error!(&env, FuturesError::InvalidSettlement);
+        }
+        if Self::ledger_year(&env) < contract.delivery_year {
+            panic_with_error!(&env, FuturesError::ContractNotExpired);
         }
 
         contract.status = ContractStatus::Settled;
@@ -399,8 +478,11 @@ impl CarbonFutures {
     ///
     /// # Panics
     ///
-    /// Panics with [`FuturesError::InsufficientCollateral`] when the collateral
-    /// does not cover the required margin, or with quote validation errors.
+    /// Panics with [`FuturesError::InvalidCurrentYear`] when `current_year`
+    /// does not match the ledger clock, [`FuturesError::InsufficientCollateral`]
+    /// when the collateral does not cover the required margin, or with quote
+    /// validation errors.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_position(
         env: Env,
         owner: Address,
@@ -413,6 +495,7 @@ impl CarbonFutures {
         current_year: u32,
     ) -> u64 {
         owner.require_auth();
+        Self::require_ledger_year(&env, current_year);
         let quote = Self::quote(
             env.clone(),
             project_id,
@@ -493,13 +576,14 @@ impl CarbonFutures {
     }
 
     /// Liquidates an open position whose health ratio has fallen below the
-    /// maintenance threshold.
+    /// maintenance threshold at the current oracle price.
     ///
     /// # Panics
     ///
     /// Panics with [`FuturesError::PositionHealthy`] when the position is not
-    /// liquidatable, or [`FuturesError::PositionNotOpen`] when already closed.
-    pub fn liquidate_position(env: Env, caller: Address, position_id: u64, mark_price_per_ton: i128) {
+    /// liquidatable, [`FuturesError::PositionNotOpen`] when already closed, or
+    /// [`FuturesError::StaleOraclePrice`] when the oracle price has expired.
+    pub fn liquidate_position(env: Env, caller: Address, position_id: u64) {
         caller.require_auth();
         let mut position: Position = env
             .storage()
@@ -510,6 +594,7 @@ impl CarbonFutures {
         if position.status != PositionStatus::Open {
             panic_with_error!(&env, FuturesError::PositionNotOpen);
         }
+        let mark_price_per_ton = Self::oracle_price_per_ton(&env);
         let health = Self::compute_health(&env, &position, mark_price_per_ton);
         if !health.liquidatable {
             panic_with_error!(&env, FuturesError::PositionHealthy);
@@ -522,26 +607,21 @@ impl CarbonFutures {
         Self::remove_open_position_id(&env, position_id);
 
         env.events().publish(
-            (symbol_short!("liquidated"),),
+            (Symbol::new(&env, "liquidated"),),
             (position_id, caller, health.health_ratio_bps),
         );
     }
 
-    /// Settles an open position once its delivery year has been reached,
-    /// executing the on-chain settlement at the given settlement price.
+    /// Settles an open position once the ledger clock has reached its delivery
+    /// year, at the current oracle price.
     ///
     /// # Panics
     ///
     /// Panics with [`FuturesError::PositionNotExpired`] when the delivery year
-    /// has not yet been reached, or [`FuturesError::PositionNotOpen`] when the
-    /// position is already closed.
-    pub fn settle_position(
-        env: Env,
-        caller: Address,
-        position_id: u64,
-        settlement_price_per_ton: i128,
-        current_year: u32,
-    ) -> PositionHealth {
+    /// has not yet been reached, [`FuturesError::PositionNotOpen`] when the
+    /// position is already closed, or [`FuturesError::StaleOraclePrice`] when
+    /// the oracle price has expired.
+    pub fn settle_position(env: Env, caller: Address, position_id: u64) -> PositionHealth {
         caller.require_auth();
         let mut position: Position = env
             .storage()
@@ -555,13 +635,11 @@ impl CarbonFutures {
         if position.status != PositionStatus::Open {
             panic_with_error!(&env, FuturesError::PositionNotOpen);
         }
-        if current_year < position.delivery_year {
+        if Self::ledger_year(&env) < position.delivery_year {
             panic_with_error!(&env, FuturesError::PositionNotExpired);
         }
-        if settlement_price_per_ton <= 0 {
-            panic_with_error!(&env, FuturesError::PriceMustBePositive);
-        }
 
+        let settlement_price_per_ton = Self::oracle_price_per_ton(&env);
         let health = Self::compute_health(&env, &position, settlement_price_per_ton);
         position.status = PositionStatus::Settled;
         env.storage()
@@ -570,7 +648,7 @@ impl CarbonFutures {
         Self::remove_open_position_id(&env, position_id);
 
         env.events().publish(
-            (symbol_short!("pos_settle"),),
+            (Symbol::new(&env, "pos_settle"),),
             (
                 position_id,
                 caller,
@@ -594,6 +672,46 @@ impl CarbonFutures {
             .instance()
             .get(&DataKey::OpenPositions)
             .unwrap_or_else(|| Vec::new(&env))
+    }
+
+    /// Reads the oracle price in cents per tonne, rejecting expired prices.
+    fn oracle_price_per_ton(env: &Env) -> i128 {
+        let oracle: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::PriceOracle)
+            .unwrap_or_else(|| panic_with_error!(env, FuturesError::OracleNotConfigured));
+        let client = PriceOracleClient::new(env, &oracle);
+        if client.is_stale() {
+            panic_with_error!(env, FuturesError::StaleOraclePrice);
+        }
+        let price = client.get_price().price_scaled / ORACLE_UNITS_PER_CENT;
+        if price <= 0 {
+            panic_with_error!(env, FuturesError::PriceMustBePositive);
+        }
+        price
+    }
+
+    /// UTC calendar year of the current ledger timestamp.
+    fn ledger_year(env: &Env) -> u32 {
+        // Civil-from-days over 400-year eras whose years start on 1 March.
+        let days = env.ledger().timestamp() / SECONDS_PER_DAY + 719_468;
+        let era = days / 146_097;
+        let day_of_era = days % 146_097;
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        // Days 306 onwards are January and February of the next calendar year.
+        let year = era * 400 + year_of_era + u64::from(day_of_year >= 306);
+        u32::try_from(year).unwrap_or(u32::MAX)
+    }
+
+    /// State-changing entrypoints must price and margin against the ledger
+    /// clock; a caller-supplied year is only accepted when it matches exactly.
+    fn require_ledger_year(env: &Env, current_year: u32) {
+        if current_year != Self::ledger_year(env) {
+            panic_with_error!(env, FuturesError::InvalidCurrentYear);
+        }
     }
 
     fn compute_health(env: &Env, position: &Position, mark_price_per_ton: i128) -> PositionHealth {
@@ -738,17 +856,142 @@ impl CarbonFutures {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Events as _};
+    use carbon_price_oracle::{CarbonPriceOracle, CarbonPriceOracleClient};
+    use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
     use soroban_sdk::TryFromVal;
+
+    /// 2026-01-01T00:00:00Z
+    const START_2026: u64 = 1_767_225_600;
+    /// 2028-01-01T00:00:00Z
+    const DELIVERY_2028: u64 = 1_830_297_600;
 
     fn setup() -> (Env, Address, CarbonFuturesClient<'static>) {
         let env = Env::default();
+        env.ledger().set_timestamp(START_2026);
         env.mock_all_auths();
         let contract_id = env.register_contract(None, CarbonFutures);
         let client = CarbonFuturesClient::new(&env, &contract_id);
         let admin = Address::generate(&env);
         client.initialize(&admin);
         (env, admin, client)
+    }
+
+    /// Publishes `cents_per_ton` through a real oracle wired to `client`.
+    fn set_oracle_price(
+        env: &Env,
+        admin: &Address,
+        client: &CarbonFuturesClient,
+        cents_per_ton: i128,
+    ) {
+        let oracle_id = env.register_contract(None, CarbonPriceOracle);
+        CarbonPriceOracleClient::new(env, &oracle_id)
+            .initialize(admin, &(cents_per_ton * ORACLE_UNITS_PER_CENT));
+        client.set_price_oracle(admin, &oracle_id);
+    }
+
+    #[test]
+    fn ledger_year_matches_calendar_boundaries() {
+        let env = Env::default();
+        for (timestamp, year) in [
+            (0, 1970),
+            (951_782_400, 2000),   // 2000-02-29
+            (978_307_199, 2000),   // 2000-12-31T23:59:59Z
+            (978_307_200, 2001),   // 2001-01-01
+            (1_835_395_200, 2028), // 2028-02-29
+            (DELIVERY_2028 - 1, 2027),
+            (DELIVERY_2028, 2028),
+            (4_102_444_799, 2099), // 2099-12-31T23:59:59Z
+            (4_102_444_800, 2100), // 2100-01-01
+        ] {
+            env.ledger().set_timestamp(timestamp);
+            assert_eq!(CarbonFutures::ledger_year(&env), year, "at {timestamp}");
+        }
+    }
+
+    #[test]
+    fn open_contract_rejects_spoofed_current_year_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        // A stale year would overstate carry and lock in an inflated strike.
+        let stale: soroban_sdk::Error = client
+            .try_open_contract(&seller, &project, &100, &45_50, &2028, &2024)
+            .expect_err("stale current year must be rejected")
+            .unwrap();
+        assert_eq!(stale, FuturesError::InvalidCurrentYear.into());
+
+        // A future year would understate carry and undercharge margin.
+        let future: soroban_sdk::Error = client
+            .try_open_contract(&seller, &project, &100, &45_50, &2028, &2029)
+            .expect_err("future current year must be rejected")
+            .unwrap();
+        assert_eq!(future, FuturesError::InvalidCurrentYear.into());
+
+        assert_eq!(client.get_open_contracts().len(), 0);
+        assert_eq!(
+            client
+                .try_get_contract(&0u64)
+                .expect_err("no contract may be stored")
+                .unwrap(),
+            FuturesError::ContractNotFound.into()
+        );
+    }
+
+    #[test]
+    fn open_position_rejects_spoofed_current_year_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        for spoofed_year in [2024u32, 2027u32] {
+            let error: soroban_sdk::Error = client
+                .try_open_position(
+                    &trader,
+                    &project,
+                    &PositionSide::Long,
+                    &100,
+                    &45_50,
+                    &1_000_000,
+                    &2028,
+                    &spoofed_year,
+                )
+                .expect_err("current year must match the ledger clock")
+                .unwrap();
+            assert_eq!(error, FuturesError::InvalidCurrentYear.into());
+        }
+
+        assert_eq!(client.get_open_positions().len(), 0);
+        assert_eq!(
+            client
+                .try_get_position(&0u64)
+                .expect_err("no position may be stored")
+                .unwrap(),
+            FuturesError::PositionNotFound.into()
+        );
+    }
+
+    #[test]
+    fn open_entrypoints_track_ledger_year_rollover() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        env.ledger().set_timestamp(DELIVERY_2028);
+        assert_eq!(CarbonFutures::ledger_year(&env), 2028);
+
+        let contract_id = client.open_contract(&seller, &project, &100, &45_50, &2029, &2028);
+        assert_eq!(client.get_contract(&contract_id).current_year, 2028);
+        assert_eq!(
+            client
+                .try_open_contract(&seller, &project, &100, &45_50, &2029, &2026)
+                .expect_err("previous year is stale after rollover")
+                .unwrap(),
+            FuturesError::InvalidCurrentYear.into()
+        );
+
+        let quote = client.quote(&project, &100, &45_50, &2029, &2028, &None);
+        assert_eq!(quote.years_to_delivery, 1);
     }
 
     #[test]
@@ -796,6 +1039,56 @@ mod tests {
         let contract = client.get_contract(&id);
         assert_eq!(contract.status, ContractStatus::Matched);
         assert_eq!(contract.buyer, Some(buyer));
+    }
+
+    #[test]
+    fn match_contract_reports_live_years_to_delivery() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let buyer = Address::generate(&env);
+
+        let id = client.open_contract(
+            &seller,
+            &Symbol::new(&env, "proj_001"),
+            &100,
+            &45_50,
+            &2028,
+            &2026,
+        );
+
+        env.ledger().set_timestamp(DELIVERY_2028 - 86_400);
+        let quote = client.match_contract(&buyer, &id);
+        assert_eq!(quote.delivery_year, 2028);
+        assert_eq!(quote.years_to_delivery, 1);
+        assert_eq!(quote.locked_price_per_ton, 50_05);
+        assert_eq!(quote.notional_value, 500_500);
+    }
+
+    #[test]
+    fn match_contract_rejects_expired_contract_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let buyer = Address::generate(&env);
+
+        let id = client.open_contract(
+            &seller,
+            &Symbol::new(&env, "proj_001"),
+            &100,
+            &45_50,
+            &2028,
+            &2026,
+        );
+        env.ledger().set_timestamp(DELIVERY_2028);
+
+        let error: soroban_sdk::Error = client
+            .try_match_contract(&buyer, &id)
+            .expect_err("expired contract must not be matchable")
+            .unwrap();
+        assert_eq!(error, FuturesError::ContractExpired.into());
+        let contract = client.get_contract(&id);
+        assert_eq!(contract.status, ContractStatus::Open);
+        assert_eq!(contract.buyer, None);
+        assert!(client.get_open_contracts().contains(id));
     }
 
     #[test]
@@ -945,6 +1238,7 @@ mod tests {
             &2026,
         );
         client.match_contract(&buyer, &id);
+        env.ledger().set_timestamp(DELIVERY_2028);
         client.settle_contract(&buyer, &id);
 
         let contract = client.get_contract(&id);
@@ -990,6 +1284,7 @@ mod tests {
             &2026,
         );
         client.match_contract(&buyer, &id);
+        env.ledger().set_timestamp(DELIVERY_2028);
         client.settle_contract(&seller, &id);
 
         let error: soroban_sdk::Error = client
@@ -1117,6 +1412,7 @@ mod tests {
         client.match_contract(&buyer, &id);
         assert!(has_event(&env, "matched"));
 
+        env.ledger().set_timestamp(DELIVERY_2028);
         client.settle_contract(&seller, &id);
         assert!(has_event(&env, "settled"));
     }
@@ -1166,6 +1462,7 @@ mod tests {
         assert_eq!(client.get_open_contracts().len(), 0);
 
         // Delivery season arrives; either party settles.
+        env.ledger().set_timestamp(DELIVERY_2028);
         client.settle_contract(&buyer, &id);
         let contract = client.get_contract(&id);
         assert_eq!(contract.status, ContractStatus::Settled);
@@ -1256,7 +1553,7 @@ mod tests {
         assert_eq!(health.equity, 649_500);
         assert_eq!(health.health_ratio_bps, 12_977);
         assert!(!health.liquidatable);
-        assert!(!health.warning);
+        assert!(health.warning);
 
         // Short position profits when price falls.
         let short_id = client.open_position(
@@ -1317,7 +1614,7 @@ mod tests {
 
     #[test]
     fn liquidate_position_below_threshold() {
-        let (env, _admin, client) = setup();
+        let (env, admin, client) = setup();
         let trader = Address::generate(&env);
         let liquidator = Address::generate(&env);
 
@@ -1332,13 +1629,15 @@ mod tests {
             &2026,
         );
 
+        set_oracle_price(&env, &admin, &client, 55_00);
         let error: soroban_sdk::Error = client
-            .try_liquidate_position(&liquidator, &id, &55_00)
+            .try_liquidate_position(&liquidator, &id)
             .expect_err("healthy position must not be liquidated")
             .unwrap();
         assert_eq!(error, FuturesError::PositionHealthy.into());
 
-        client.liquidate_position(&liquidator, &id, &40_00);
+        set_oracle_price(&env, &admin, &client, 40_00);
+        client.liquidate_position(&liquidator, &id);
         let position = client.get_position(&id);
         assert_eq!(position.status, PositionStatus::Liquidated);
         assert_eq!(client.get_open_positions().len(), 0);
@@ -1347,7 +1646,7 @@ mod tests {
 
     #[test]
     fn settle_position_requires_expiry() {
-        let (env, _admin, client) = setup();
+        let (env, admin, client) = setup();
         let trader = Address::generate(&env);
 
         let id = client.open_position(
@@ -1362,12 +1661,14 @@ mod tests {
         );
 
         let error: soroban_sdk::Error = client
-            .try_settle_position(&trader, &id, &52_00, &2027)
+            .try_settle_position(&trader, &id)
             .expect_err("position must not settle before expiry")
             .unwrap();
         assert_eq!(error, FuturesError::PositionNotExpired.into());
 
-        let health = client.settle_position(&trader, &id, &52_00, &2028);
+        env.ledger().set_timestamp(DELIVERY_2028);
+        set_oracle_price(&env, &admin, &client, 52_00);
+        let health = client.settle_position(&trader, &id);
         assert_eq!(health.unrealized_pnl, 19_500);
         let position = client.get_position(&id);
         assert_eq!(position.status, PositionStatus::Settled);
@@ -1393,7 +1694,7 @@ mod tests {
         );
 
         let error: soroban_sdk::Error = client
-            .try_settle_position(&stranger, &id, &52_00, &2028)
+            .try_settle_position(&stranger, &id)
             .expect_err("only the position owner may settle")
             .unwrap();
         assert_eq!(error, FuturesError::Unauthorized.into());

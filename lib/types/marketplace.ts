@@ -720,3 +720,308 @@ export interface PriceHistoryPoint {
   date: string;
   price: number;
 }
+
+/**
+ * Protocol fee rate applied to marketplace purchases (1%).
+ */
+export const PROTOCOL_FEE_RATE = 0.01;
+
+/**
+ * Request payload for purchasing carbon credits from a marketplace listing.
+ */
+export interface MarketplacePurchaseRequest {
+  /** Identifier of the listing being purchased */
+  listingId: string;
+
+  /** Buyer's Stellar public key */
+  buyerAddress: string;
+
+  /** Quantity of credits to purchase (in tons CO₂) */
+  quantity: number;
+
+  /** Optional Stellar transaction hash if the buyer already signed */
+  transactionHash?: string;
+}
+
+/**
+ * Breakdown of the settlement amounts for a marketplace purchase.
+ */
+export interface MarketplaceFeeBreakdown {
+  /** Gross purchase amount in USD */
+  grossAmount: number;
+
+  /** Protocol fee rate applied (e.g. 0.01 for 1%) */
+  feeRate: number;
+
+  /** 1% protocol fee routed on-chain to the treasury contract (USD) */
+  protocolFee: number;
+
+  /** Net proceeds transferred to the seller (USD) */
+  netProceeds: number;
+
+  /** Price per ton in USD used for the settlement */
+  pricePerTon: number;
+
+  /** Quantity of credits purchased (in tons CO₂) */
+  quantity: number;
+}
+
+/**
+ * Updated inventory state for a listing after a purchase.
+ */
+export interface MarketplaceInventoryUpdate {
+  /** Identifier of the listing */
+  listingId: string;
+
+  /** Quantity of credits remaining after the purchase (in tons CO₂) */
+  remainingQuantity: number;
+
+  /** Quantity of credits purchased (in tons CO₂) */
+  purchasedQuantity: number;
+
+  /** Whether the listing is still active after the purchase */
+  isActive: boolean;
+
+  /** Updated funding status for the listing */
+  fundingStatus: FundingStatus;
+}
+
+/**
+ * Receipt data returned after a confirmed marketplace purchase.
+ */
+export interface MarketplacePurchaseReceipt {
+  /** Unique identifier for the purchase */
+  purchaseId: string;
+
+  /** Identifier of the listing purchased from */
+  listingId: string;
+
+  /** Buyer's Stellar public key */
+  buyerAddress: string;
+
+  /** Seller's Stellar public key */
+  sellerAddress: string;
+
+  /** Confirmed Stellar transaction hash */
+  transactionHash: string;
+
+  /** Settlement fee breakdown (1% protocol fee + net proceeds) */
+  feeBreakdown: MarketplaceFeeBreakdown;
+
+  /** Updated inventory for the listing */
+  inventory: MarketplaceInventoryUpdate;
+
+  /** ISO 8601 date string when the purchase was confirmed */
+  confirmedAt: string;
+}
+
+/**
+ * API response structure for a marketplace purchase.
+ */
+export interface MarketplacePurchaseResponse {
+  /** Whether the purchase succeeded */
+  success: boolean;
+
+  /** Receipt data for the confirmed purchase */
+  receipt: MarketplacePurchaseReceipt;
+
+  /** Optional error message when the purchase failed */
+  error?: string;
+}
+
+/**
+ * A fractionalized impact certificate plot available for micro-sponsorship.
+ *
+ * Mirrors the on-chain state of `contracts/impact-certificate-fractionalization`
+ * and `contracts/carbon-fractionalization`: a single underlying NFT certificate
+ * is split into a fixed number of equal shares that retail donors can buy.
+ */
+export interface FractionalPlot {
+  /** Unique identifier for the fractional plot */
+  id: string;
+
+  /** Identifier of the underlying impact certificate / NFT */
+  certificateId: string;
+
+  /** On-chain plot identifier (Soroban contract storage key) */
+  onChainPlotId: string;
+
+  /** Display name of the underlying restoration project */
+  projectName: string;
+
+  /** Project type/category */
+  projectType: ProjectType;
+
+  /** Verification standard of the underlying certificate */
+  verificationStatus: VerificationStatus;
+
+  /** Project location */
+  location: string;
+
+  /** Vintage year of the underlying certificate */
+  vintageYear: number;
+
+  /** Total number of shares the certificate is split into */
+  totalShares: number;
+
+  /** Number of shares still available for purchase */
+  availableShares: number;
+
+  /** Number of shares already sold */
+  soldShares: number;
+
+  /** Price of a single share in USD (retail range $5–$25) */
+  pricePerShare: number;
+
+  /** Minimum number of shares a benefactor may purchase in one order */
+  minSharesPerPurchase: number;
+
+  /** Maximum number of shares a benefactor may purchase in one order */
+  maxSharesPerPurchase: number;
+
+  /** Total CO₂ offset (in tons) represented by the full certificate */
+  totalCo2Offset: number;
+
+  /** CO₂ offset (in tons) represented by a single share */
+  co2OffsetPerShare: number;
+
+  /** Whether the plot is still open for micro-sponsorship */
+  isActive: boolean;
+
+  /** ISO 8601 date string when the plot was fractionalized */
+  createdAt: string;
+
+  /** ISO 8601 date string when the plot closes (optional) */
+  closesAt?: string;
+}
+
+/**
+ * A single fractional share holding owned by a benefactor.
+ */
+export interface FractionalHolding {
+  /** Unique identifier for the holding record */
+  id: string;
+
+  /** Identifier of the fractional plot the shares belong to */
+  plotId: string;
+
+  /** Identifier of the underlying impact certificate */
+  certificateId: string;
+
+  /** Display name of the underlying restoration project */
+  projectName: string;
+
+  /** Project type/category */
+  projectType: ProjectType;
+
+  /** Number of shares owned by the benefactor */
+  sharesOwned: number;
+
+  /** Total shares issued for the plot (used for proportional calculations) */
+  totalShares: number;
+
+  /** Price paid per share in USD */
+  pricePerShare: number;
+
+  /** Total amount paid in USD for the holding */
+  totalPaid: number;
+
+  /** Proportional CO₂ offset (in tons) attributable to the owned shares */
+  co2Offset: number;
+
+  /** Benefactor's Stellar public key that owns the shares */
+  ownerPublicKey: string;
+
+  /** ISO 8601 date string of the most recent purchase */
+  acquiredAt: string;
+
+  /** Whether the holding can be recombined into a full certificate */
+  canRecombine: boolean;
+}
+
+/**
+ * Request payload for purchasing fractional shares via Stellar wallet.
+ */
+export interface FractionalPurchaseRequest {
+  /** Identifier of the fractional plot to purchase from */
+  plotId: string;
+
+  /** Number of shares to purchase */
+  shares: number;
+
+  /** Benefactor's Stellar public key */
+  buyerPublicKey: string;
+
+  /** Optional memo attached to the Stellar transaction */
+  memo?: string;
+}
+
+/**
+ * Aggregated portfolio view of a benefactor's fractional holdings.
+ */
+export interface FractionalPortfolioSummary {
+  /** Benefactor's Stellar public key */
+  ownerPublicKey: string;
+
+  /** All fractional holdings owned by the benefactor */
+  holdings: FractionalHolding[];
+
+  /** Total number of fractional shares owned across all plots */
+  totalSharesOwned: number;
+
+  /** Total amount spent in USD across all holdings */
+  totalInvested: number;
+
+  /** Total proportional CO₂ offset (in tons) across all holdings */
+  totalCo2Offset: number;
+
+  /** Number of distinct plots the benefactor holds shares in */
+  plotCount: number;
+
+  /** Number of plots where the benefactor holds every share (redeemable) */
+  redeemablePlotCount: number;
+
+  /** ISO 8601 date string of the most recent portfolio update */
+  updatedAt: string;
+}
+
+/**
+ * Request payload for recombining all fractions of a plot to redeem the
+ * underlying NFT certificate.
+ */
+export interface RecombinationRequest {
+  /** Identifier of the fractional plot to recombine */
+  plotId: string;
+
+  /** Identifier of the underlying impact certificate to redeem */
+  certificateId: string;
+
+  /** Holder's Stellar public key redeeming the certificate */
+  holderPublicKey: string;
+
+  /** Optional memo attached to the Stellar transaction */
+  memo?: string;
+}
+
+/**
+ * Result of a recombination / redemption operation.
+ */
+export interface RecombinationResult {
+  /** Identifier of the recombined plot */
+  plotId: string;
+
+  /** Identifier of the redeemed underlying certificate */
+  certificateId: string;
+
+  /** Holder's Stellar public key that received the certificate */
+  holderPublicKey: string;
+
+  /** Whether the recombination succeeded */
+  success: boolean;
+
+  /** Stellar transaction hash of the recombination */
+  transactionHash?: string;
+
+  /** ISO 8601 date string when the recombination completed */
+  completedAt: string;
+}

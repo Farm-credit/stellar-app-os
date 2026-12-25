@@ -4,10 +4,6 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useSeedBatches } from '@/hooks/useSeedBatches';
 import SeedBankInventory from '@/components/seed-batches/SeedBankInventory';
 import { SEED_BATCH_STAGES, type SeedBatch, type SeedBatchStage } from '@/types/seed-batch';
-import SeedBankInventory from '@/components/organisms/SeedBankInventory';
-import type { SeedBatch, SeedBatchStage, CreateSeedBatchInput } from '@/hooks/useSeedBatches';
-
-const STAGES: SeedBatchStage[] = ['collection', 'storage', 'distribution', 'planting'];
 
 const STAGE_LABELS: Record<SeedBatchStage, string> = {
   collection: 'Collection',
@@ -65,13 +61,6 @@ export default function SeedBatchesPage() {
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
-  const activeSeedBank = useMemo(
-    () => seedBanks.find((sb) => sb.id === activeSeedBankId) ?? null,
-    [seedBanks, activeSeedBankId]
-  );
-
-  async function handleCreate(e: React.FormEvent) {
-    e.preventDefault();
     setFormError(null);
 
     if (!form.species.trim()) {
@@ -108,14 +97,6 @@ export default function SeedBatchesPage() {
           quantityKg: 0,
         });
       }
-      setForm({
-        species: '',
-        collectionSite: '',
-        quantity: 0,
-        seedBankId: form.seedBankId,
-      });
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to create seed batch.');
     } finally {
       setSubmitting(false);
     }
@@ -127,8 +108,6 @@ export default function SeedBatchesPage() {
     setAdvancingId(batch.id);
     try {
       await advanceBatch(batch.id, next);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to advance batch.');
     } finally {
       setAdvancingId(null);
     }
@@ -143,10 +122,6 @@ export default function SeedBatchesPage() {
       if (updated) {
         setTreeProfileInputs((prev) => ({ ...prev, [batch.id]: '' }));
       }
-      await linkTreeProfile(batch.id, treeProfileId);
-      setTreeProfileInputs((prev) => ({ ...prev, [batch.id]: '' }));
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to link tree profile.');
     } finally {
       setAdvancingId(null);
     }
@@ -179,7 +154,6 @@ export default function SeedBatchesPage() {
           id="seed-bank-select"
           value={activeSeedBankId}
           onChange={(event) => setSelectedBankId(event.target.value)}
-          onChange={(e) => setForm((prev) => ({ ...prev, seedBankId: e.target.value }))}
           className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
         >
           {seedBanks.length === 0 ? <option value="">No seed banks</option> : null}
@@ -218,7 +192,6 @@ export default function SeedBatchesPage() {
               type="text"
               value={form.species}
               onChange={(event) => setForm((prev) => ({ ...prev, species: event.target.value }))}
-              onChange={(e) => setForm((prev) => ({ ...prev, species: e.target.value }))}
               placeholder="e.g. Quercus robur"
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
             />
@@ -248,8 +221,6 @@ export default function SeedBatchesPage() {
               className="mb-1 block text-sm font-medium text-gray-700"
             >
               Collection site
-            <label htmlFor="quantity" className="mb-1 block text-sm font-medium text-gray-700">
-              Quantity (seeds)
             </label>
             <input
               id="collectionSite"
@@ -276,19 +247,11 @@ export default function SeedBatchesPage() {
               onChange={(event) =>
                 setForm((prev) => ({ ...prev, quantityKg: Number(event.target.value) }))
               }
-            <label htmlFor="seedBankId" className="mb-1 block text-sm font-medium text-gray-700">
-              Seed bank
-            </label>
-            <select
-              id="seedBankId"
-              value={form.seedBankId}
-              onChange={(e) => setForm((prev) => ({ ...prev, seedBankId: e.target.value }))}
               className="w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-1 focus:ring-green-500"
             />
           </div>
 
           {formError ? <p className="text-sm text-red-600 sm:col-span-2">{formError}</p> : null}
-          {formError && <p className="sm:col-span-2 text-sm text-red-600">{formError}</p>}
 
           <div className="sm:col-span-2">
             <button
@@ -332,8 +295,6 @@ export default function SeedBatchesPage() {
                         const reached =
                           SEED_BATCH_STAGES.indexOf(stage) <=
                           SEED_BATCH_STAGES.indexOf(batch.stage);
-                      {STAGES.map((stage) => {
-                        const reached = STAGES.indexOf(stage) <= STAGES.indexOf(batch.stage);
                         return (
                           <span
                             key={stage}

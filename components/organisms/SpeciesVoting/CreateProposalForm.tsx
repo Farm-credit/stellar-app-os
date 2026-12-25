@@ -6,9 +6,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Loader2, Info } from 'lucide-react';
+import { useWalletContext } from '@/contexts/WalletContext';
+import { buildProposeSpeciesTransaction } from '@/lib/stellar/species-voting';
+import { submitTransaction } from '@/lib/stellar/transaction';
+import { Loader2, Info, CheckCircle2 } from 'lucide-react';
 
 export function CreateProposalForm() {
+  const { wallet, signTransaction } = useWalletContext();
   const [formData, setFormData] = useState({
     slug: '',
     name: '',
@@ -18,41 +22,72 @@ export function CreateProposalForm() {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [txHash, setTxHash] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setTxHash(null);
     setIsSubmitting(true);
 
     try {
+      if (!wallet?.publicKey) {
+        throw new Error('Connect your wallet before submitting a proposal.');
+      }
+
       // Validate inputs
       if (!formData.slug || !formData.name || !formData.co2KgPerYear || !formData.maturityYears) {
         throw new Error('All fields are required');
       }
 
-      const co2_scaled = parseFloat(formData.co2KgPerYear) * 100;
-      const maturity_years = parseInt(formData.maturityYears);
+      const co2Float = parseFloat(formData.co2KgPerYear);
+      const co2ScaledInt = Number.isFinite(co2Float) ? Math.round(co2Float * 100) : 0;
+      const maturity_years = parseInt(formData.maturityYears, 10);
 
-      if (co2_scaled <= 0) {
+      if (!Number.isFinite(co2Float) || co2ScaledInt <= 0) {
         throw new Error('CO₂ sequestration must be positive');
       }
 
-      if (maturity_years <= 0) {
+      if (!Number.isFinite(maturity_years) || maturity_years <= 0) {
         throw new Error('Maturity years must be greater than 0');
       }
 
-      // TODO: Submit proposal transaction
-      console.info('Submitting proposal:', {
-        slug: formData.slug,
-        name: formData.name,
+      const co2_scaled = BigInt(co2ScaledInt);
+
+      const { transactionXdr, networkPassphrase } = await buildProposeSpeciesTransaction(
+        wallet.publicKey,
+        formData.slug.trim(),
+        formData.name.trim(),
         co2_scaled,
         maturity_years,
-      });
+        wallet.network
+      );
 
-      // Simulate async operation
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      let signedXdr: string;
+      try {
+        signedXdr = await signTransaction(transactionXdr, networkPassphrase);
+      } catch (signErr) {
+        const msg = signErr instanceof Error ? signErr.message : 'Wallet signing failed';
+        const isRejection =
+          msg.toLowerCase().includes('reject') || msg.toLowerCase().includes('cancel');
+        throw new Error(
+          isRejection
+            ? 'Transaction cancelled. Your proposal was not submitted.'
+            : `Wallet signing failed: ${msg}`
+        );
+      }
 
-      // Reset form on success
+      let submittedHash: string;
+      try {
+        submittedHash = await submitTransaction(signedXdr, wallet.network);
+      } catch (submitErr) {
+        const msg = submitErr instanceof Error ? submitErr.message : 'Horizon submission failed';
+        throw new Error(`Horizon submission failed: ${msg}`);
+      }
+
+      setTxHash(submittedHash);
+
+      // Reset form only after Horizon confirms
       setFormData({
         slug: '',
         name: '',
@@ -139,6 +174,15 @@ export function CreateProposalForm() {
           rows={3}
         />
       </div>
+
+      {txHash && (
+        <Alert className="border-green-500/30 bg-green-500/10">
+          <CheckCircle2 className="h-4 w-4 text-green-400" />
+          <AlertDescription className="text-green-300">
+            Proposal submitted! Transaction hash: <span className="font-mono">{txHash}</span>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {error && (
         <Alert variant="destructive">

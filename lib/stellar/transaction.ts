@@ -1,4 +1,16 @@
-import { TransactionBuilder, Asset, Operation, Memo, hash, BASE_FEE } from '@stellar/stellar-sdk';
+import {
+  TransactionBuilder,
+  Asset,
+  Operation,
+  Memo,
+  hash,
+  BASE_FEE,
+  Address,
+  Contract,
+  nativeToScVal,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk';
 import { Horizon } from '@stellar/stellar-sdk';
 import type { NetworkType } from '@/lib/types/wallet';
 import type {
@@ -12,6 +24,7 @@ import { getTreeAsset } from './tree-asset';
 import { DEFAULT_CONVERSION_SLIPPAGE, computeSendMax, getXlmPerUsdcRate } from './conversion';
 import type { DonationAsset } from '@/lib/types/donation-payment';
 import { getRegionPlanterAddresses } from './region-pools';
+import { getOfflineTransactionQueue, type QueuedTransaction } from './offline-transaction-queue';
 
 // Re-export so callers can import TREE asset helper from this module
 export { getTreeAsset };
@@ -440,4 +453,293 @@ export async function buildBulkPurchaseTransaction(
     ipfsCid,
     memoValue,
   };
+}
+
+// ─── Marketplace Purchase (Soroban carbon-marketplace contract) ───────────────
+
+/** Protocol fee charged on every marketplace purchase, in basis points (1%). */
+export const MARKETPLACE_PROTOCOL_FEE_BPS = 100;
+
+/** Basis-point denominator used by the carbon-marketplace contract. */
+const BPS_DENOMINATOR = 10_000;
+
+export interface MarketplacePurchaseParams {
+  /** On-chain listing id in the carbon-marketplace contract. */
+  listingId: number | bigint;
+  /** Number of credits to purchase. */
+  quantity: number;
+  /** Total purchase price in USDC (gross, before fee split). */
+  totalPrice: number;
+  /** Buyer Stellar public key (transaction source). */
+  buyerPublicKey: string;
+  /** Target network. */
+  network: NetworkType;
+  /** Unique idempotency key, embedded as the transaction memo. */
+  idempotencyKey: string;
+}
+
+export interface MarketplacePurchaseResult {
+  transactionXdr: string;
+  networkPassphrase: string;
+  /** Gross amount debited from the buyer, in USDC. */
+  grossAmount: string;
+  /** 1% protocol fee routed on-chain to the treasury contract. */
+  protocolFeeAmount: string;
+  /** Net proceeds transferred to the seller. */
+  sellerProceedsAmount: string;
+}
+
+/**
+ * Splits a gross purchase amount into the 1% protocol fee and seller proceeds.
+ * Mirrors the rounding used by the carbon-marketplace contract so the UI can
+ * display the exact on-chain amounts before signing.
+ */
+export function calculateMarketplaceFeeSplit(totalPrice: number): {
+  gross: number;
+  protocolFee: number;
+  sellerProceeds: number;
+} {
+  if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
+    throw new Error('Total price must be greater than zero');
+  }
+  // Work in stroops (7 decimal places) to avoid floating point drift.
+  const grossStroops = Math.round(totalPrice * 1e7);
+  const feeStroops = Math.floor((grossStroops * MARKETPLACE_PROTOCOL_FEE_BPS) / BPS_DENOMINATOR);
+  const sellerStroops = grossStroops - feeStroops;
+  return {
+    gross: grossStroops / 1e7,
+    protocolFee: feeStroops / 1e7,
+    sellerProceeds: sellerStroops / 1e7,
+  };
+}
+
+/**
+ * Builds a marketplace purchase transaction that invokes the
+ * `carbon-marketplace` contract's `buy` operation.
+ *
+ * The contract performs the settlement atomically:
+ *  - 1% protocol fee is routed on-chain to the treasury contract
+ *  - net proceeds are transferred to the listing seller
+ *  - the buyer's credit balance / inventory is updated
+ *
+ * The returned XDR is unsigned and must be signed by the connected wallet
+ * before being submitted via `submitTransaction`.
+ */
+export async function buildMarketplacePurchaseTransaction(
+  params: MarketplacePurchaseParams
+): Promise<MarketplacePurchaseResult> {
+  const { listingId, quantity, totalPrice, buyerPublicKey, network, idempotencyKey } = params;
+
+  if (quantity <= 0 || !Number.isInteger(quantity)) {
+    throw new Error('Purchase quantity must be a positive integer');
+  }
+  if (totalPrice <= 0) {
+    throw new Error('Total price must be greater than zero');
+  }
+  if (!idempotencyKey) {
+    throw new Error('An idempotency key is required for marketplace purchases');
+  }
+
+  const marketplaceContractId = networkConfig.addresses.carbonMarketplace;
+  if (!marketplaceContractId) {
+    throw new Error('Carbon marketplace contract address is not configured');
+  }
+
+  const { gross, protocolFee, sellerProceeds } = calculateMarketplaceFeeSplit(totalPrice);
+
+  const networkPassphrase = getNetworkPassphrase(network);
+  const server = new Horizon.Server(networkConfig.horizonUrl);
+  const sourceAccount = await server.loadAccount(buyerPublicKey);
+
+  const contract = new Contract(marketplaceContractId);
+  const buyOperation = contract.call(
+    'buy',
+    Address.fromString(buyerPublicKey).toScVal(),
+    nativeToScVal(BigInt(listingId), { type: 'u64' }),
+    nativeToScVal(BigInt(quantity), { type: 'u64' }),
+    nativeToScVal(BigInt(Math.round(gross * 1e7)), { type: 'i128' })
+  );
+
+  const transaction = new TransactionBuilder(sourceAccount, {
+    fee: BASE_FEE,
+    networkPassphrase,
+  })
+    .addOperation(buyOperation)
+    .addMemo(Memo.text(`mkt:${idempotencyKey}`.slice(0, 28)))
+    .setTimeout(300)
+    .build();
+
+  console.info('[stellar] Built marketplace purchase transaction', {
+    listingId: String(listingId),
+    quantity,
+    buyerPublicKey,
+    protocolFee: protocolFee.toFixed(7),
+    sellerProceeds: sellerProceeds.toFixed(7),
+  });
+
+  return {
+    transactionXdr: transaction.toXDR(),
+    networkPassphrase,
+    grossAmount: gross.toFixed(7),
+    protocolFeeAmount: protocolFee.toFixed(7),
+    sellerProceedsAmount: sellerProceeds.toFixed(7),
+  };
+}
+
+export interface TransactionConfirmation {
+  hash: string;
+  status: 'confirmed' | 'failed' | 'pending';
+  ledger?: number;
+  resultXdr?: string;
+}
+
+/**
+ * Polls Horizon until a submitted transaction is confirmed, failed, or the
+ * timeout elapses. Returns the final confirmation state.
+ */
+export async function waitForTransactionConfirmation(
+  transactionHash: string,
+  options: { timeoutMs?: number; pollIntervalMs?: number } = {}
+): Promise<TransactionConfirmation> {
+  const { timeoutMs = 60_000, pollIntervalMs = 2_000 } = options;
+  const horizonUrl = networkConfig.horizonUrl;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const response = await fetch(`${horizonUrl}/transactions/${transactionHash}`);
+
+    if (response.ok) {
+      const tx = (await response.json()) as {
+        hash: string;
+        successful: boolean;
+        ledger?: number;
+        result_xdr?: string;
+      };
+      return {
+        hash: tx.hash,
+        status: tx.successful ? 'confirmed' : 'failed',
+        ledger: tx.ledger,
+        resultXdr: tx.result_xdr,
+      };
+    }
+
+    if (response.status !== 404) {
+      throw new Error(`Failed to poll transaction ${transactionHash}: ${response.status}`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+  }
+
+  return { hash: transactionHash, status: 'pending' };
+}
+
+/**
+ * Reads the buyer's on-chain credit inventory from the carbon-marketplace
+ * contract after a purchase so the UI can display updated holdings.
+ */
+export async function fetchMarketplaceInventory(
+  accountPublicKey: string,
+  network: NetworkType
+): Promise<number> {
+  const marketplaceContractId = networkConfig.addresses.carbonMarketplace;
+  if (!marketplaceContractId) {
+    throw new Error('Carbon marketplace contract address is not configured');
+  }
+
+  const server = new Horizon.Server(networkConfig.horizonUrl);
+  const contract = new Contract(marketplaceContractId);
+  const call = contract.call(
+    'balance',
+    Address.fromString(accountPublicKey).toScVal()
+  );
+
+  const simulated = await server.simulateTransaction(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    call as any
+  );
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sim = simulated as any;
+  if (sim?.error) {
+    throw new Error(`Failed to read marketplace inventory: ${String(sim.error)}`);
+  }
+
+  const retval: xdr.ScVal | undefined = sim?.result?.retval;
+  if (!retval) return 0;
+
+  const native = scValToNative(retval);
+  return typeof native === 'bigint' ? Number(native) : Number(native ?? 0);
+}
+
+// ─── Offline transaction queueing (Issue #2020) ─────────────────────────────
+//
+// Signed XDRs can be queued in IndexedDB when the device is offline and
+// broadcast automatically once connectivity resumes. The queue lives in
+// `./offline-transaction-queue`; these helpers expose it from the transaction
+// module so callers don't need to import the queue directly.
+
+export interface EnqueueSignedTransactionOptions {
+  signedXdr: string;
+  networkPassphrase: string;
+  network?: NetworkType;
+  sourcePublicKey: string;
+  description?: string;
+}
+
+/**
+ * Queues a signed transaction XDR for later broadcast. Use this when the
+ * device is offline or when `submitTransaction` fails due to a network error.
+ */
+export async function enqueueSignedTransaction(
+  options: EnqueueSignedTransactionOptions
+): Promise<QueuedTransaction> {
+  return getOfflineTransactionQueue().enqueue(options);
+}
+
+/** Lists all transactions currently in the offline queue. */
+export async function listQueuedTransactions(): Promise<QueuedTransaction[]> {
+  return getOfflineTransactionQueue().list();
+}
+
+/**
+ * Attempts to broadcast a single queued transaction. Returns the updated
+ * record (status `broadcast`, `failed`, or `needs_resign`).
+ */
+export async function broadcastQueuedTransaction(id: string): Promise<QueuedTransaction> {
+  return getOfflineTransactionQueue().broadcast(id);
+}
+
+/** Removes a queued transaction (cancel before broadcast). */
+export async function cancelQueuedTransaction(id: string): Promise<boolean> {
+  return getOfflineTransactionQueue().cancel(id);
+}
+
+/** Broadcasts every pending/failed queued transaction. Call on reconnect. */
+export async function flushQueuedTransactions(): Promise<QueuedTransaction[]> {
+  return getOfflineTransactionQueue().flushPending();
+}
+
+/**
+ * Submits a signed transaction directly; if submission fails with a network
+ * error, the XDR is queued for later broadcast. Horizon-level failures
+ * (e.g. `tx_bad_seq`) are thrown to the caller.
+ */
+export async function submitOrQueueTransaction(
+  options: EnqueueSignedTransactionOptions
+): Promise<{ hash?: string; queued?: QueuedTransaction }> {
+  try {
+    const hash = await submitTransaction(options.signedXdr, options.network);
+    return { hash };
+  } catch (error) {
+    // Network-level failures (no response / non-Horizon error) → queue it.
+    const message = error instanceof Error ? error.message : String(error);
+    const isNetworkFailure =
+      error instanceof TypeError ||
+      /network|failed to fetch|fetch failed|ENOTFOUND|ECONNREFUSED/i.test(message);
+    if (isNetworkFailure) {
+      const queued = await enqueueSignedTransaction(options);
+      return { queued };
+    }
+    throw error;
+  }
 }

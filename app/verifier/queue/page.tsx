@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -199,15 +200,23 @@ export default function VerifierQueuePage(): React.ReactNode {
             Compare each submitted tree photo with its earliest historical photo before deciding.
           </Text>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void fetchPhotos()}
-          disabled={loading}
-        >
-          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh queue
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link
+            href="/verifier/stake"
+            className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          >
+            Stake collateral
+          </Link>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void fetchPhotos()}
+            disabled={loading}
+          >
+            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh queue
+          </Button>
+        </div>
       </header>
 
       {error ? (

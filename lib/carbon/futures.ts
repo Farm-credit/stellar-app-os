@@ -10,6 +10,7 @@ export interface FuturesOrderInput {
 export interface FuturesQuote {
   projectId: string;
   quantity: number;
+  spotPricePerTon: number;
   deliveryYear: number;
   yearsToDelivery: number;
   lockedPricePerTon: number;
@@ -62,6 +63,7 @@ export function quoteFuturesOrder(input: FuturesOrderInput): FuturesQuote {
   return {
     projectId: input.projectId,
     quantity: input.quantity,
+    spotPricePerTon: input.spotPricePerTon,
     deliveryYear: input.deliveryYear,
     yearsToDelivery,
     lockedPricePerTon,
@@ -116,17 +118,19 @@ export interface ForwardPosition {
 }
 
 export interface CollateralHealth {
-  /** Collateral value divided by maintenance requirement. 1.0 == at threshold. */
+  /** Equity divided by entry notional (`health_ratio_bps / 10_000`). */
   ratio: number;
+  /** Equity-to-notional ratio in basis points, floored like the contract. */
+  healthRatioBps: number;
   /** Collateral value in quote currency. */
   collateralValue: number;
-  /** Minimum collateral required to stay above the liquidation threshold. */
+  /** Equity required to avoid liquidation (120% of notional). */
   maintenanceRequirement: number;
   /** Unrealised PnL in quote currency (positive == profit). */
   unrealisedPnl: number;
-  /** True when the position is at or below the liquidation threshold. */
+  /** True when the position is below the 120% liquidation threshold. */
   liquidatable: boolean;
-  /** True when the position is approaching (but not yet at) the threshold. */
+  /** True when the position is approaching (but not yet at) the 120% threshold. */
   warning: boolean;
 }
 
@@ -135,12 +139,16 @@ export interface SettlementEligibility {
   reason: string | null;
 }
 
-/** Maintenance margin as a fraction of notional value. */
-export const MAINTENANCE_MARGIN_RATIO = 0.1;
+/** Contract `MIN_HEALTH_RATIO_BPS`: below 120% cover a position is liquidatable. */
+export const MIN_HEALTH_RATIO_BPS = 12_000;
+/** Contract `WARNING_HEALTH_RATIO_BPS`: below 150% cover a position is at risk. */
+export const WARNING_HEALTH_RATIO_BPS = 15_000;
 /** Health ratio at or below which a position is flagged as at risk. */
-export const LIQUIDATION_WARNING_RATIO = 1.25;
-/** Health ratio at or below which a position can be liquidated. */
-export const LIQUIDATION_THRESHOLD_RATIO = 1;
+export const LIQUIDATION_WARNING_RATIO = WARNING_HEALTH_RATIO_BPS / 10_000;
+/** Health ratio below which a position can be liquidated. */
+export const LIQUIDATION_THRESHOLD_RATIO = MIN_HEALTH_RATIO_BPS / 10_000;
+/** Contract `MAX_LEVERAGE_BPS`: opening collateral must cover 100% of notional. */
+export const MIN_OPEN_COLLATERAL_RATIO = 1;
 
 export function validateForwardPosition(input: ForwardPositionInput): string | null {
   const currentYear = input.currentYear ?? new Date().getUTCFullYear();
@@ -160,6 +168,9 @@ export function validateForwardPosition(input: ForwardPositionInput): string | n
   if (!Number.isFinite(input.collateral) || input.collateral <= 0) {
     return 'Collateral must be greater than zero.';
   }
+  if (input.collateral < input.entryPricePerTon * input.quantity) {
+    return 'Collateral must cover at least the full notional value.';
+  }
   if (!Number.isInteger(input.deliveryYear) || input.deliveryYear <= currentYear) {
     return 'Delivery must be a future calendar year.';
   }
@@ -167,33 +178,29 @@ export function validateForwardPosition(input: ForwardPositionInput): string | n
 }
 
 export function computeCollateralHealth(
-  position: Pick<
-    ForwardPosition,
-    'side' | 'quantity' | 'entryPricePerTon' | 'collateral'
-  >,
+  position: Pick<ForwardPosition, 'side' | 'quantity' | 'entryPricePerTon' | 'collateral'>,
   markPricePerTon: number
 ): CollateralHealth {
   const notional = position.quantity * position.entryPricePerTon;
-  const maintenanceRequirement = Number(
-    (notional * MAINTENANCE_MARGIN_RATIO).toFixed(2)
-  );
+  const maintenanceRequirement = Number((notional * LIQUIDATION_THRESHOLD_RATIO).toFixed(2));
   const direction = position.side === 'long' ? 1 : -1;
   const unrealisedPnl = Number(
     (direction * (markPricePerTon - position.entryPricePerTon) * position.quantity).toFixed(2)
   );
   const collateralValue = Number((position.collateral + unrealisedPnl).toFixed(2));
-  const ratio =
-    maintenanceRequirement > 0
-      ? Number((collateralValue / maintenanceRequirement).toFixed(4))
-      : 0;
+  const healthRatioBps =
+    notional > 0 && collateralValue > 0 ? Math.floor((collateralValue * 10_000) / notional) : 0;
+  const ratio = healthRatioBps / 10_000;
+  const liquidatable = healthRatioBps < MIN_HEALTH_RATIO_BPS;
 
   return {
     ratio,
+    healthRatioBps,
     collateralValue,
     maintenanceRequirement,
     unrealisedPnl,
-    liquidatable: ratio <= LIQUIDATION_THRESHOLD_RATIO,
-    warning: ratio > LIQUIDATION_THRESHOLD_RATIO && ratio <= LIQUIDATION_WARNING_RATIO,
+    liquidatable,
+    warning: !liquidatable && healthRatioBps < WARNING_HEALTH_RATIO_BPS,
   };
 }
 

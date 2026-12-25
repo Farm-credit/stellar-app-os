@@ -21,7 +21,7 @@ import type {
   SortOption,
 } from '@/lib/types/marketplace';
 import {
-  MARKETPLACE_FILTER_PARAM_KEYS,
+  type MARKETPLACE_FILTER_PARAM_KEYS,
   parseMarketplaceFilters,
   serializeMarketplaceFilters,
   type MarketplaceFilterState,
@@ -33,6 +33,7 @@ import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMa
 import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
 import { getPublishedListings } from '@/lib/services/carbonCreditListings';
 import { useWallet } from '@/hooks/useWallet';
+import { MicroSponsorshipMarketplace } from '@/components/marketplace/MicroSponsorshipMarketplace';
 
 const MarketplaceChart = dynamic(
   () => import('@/components/organisms/MarketplaceChart').then((mod) => mod.MarketplaceChart),
@@ -44,7 +45,7 @@ const MarketplaceChart = dynamic(
         aria-label="Loading market price chart"
       />
     ),
-  },
+  }
 );
 
 type ListingKind = 'fixed' | 'auction';
@@ -322,10 +323,8 @@ function MarketplacePageContent() {
       const kind = params.kind !== undefined ? params.kind : selectedListingKind;
       const provider =
         params.provider !== undefined ? params.provider : selectedCertificationProvider;
-      const vintageMin =
-        params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
-      const vintageMax =
-        params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
+      const vintageMin = params.vintageMin !== undefined ? params.vintageMin : selectedVintageMin;
+      const vintageMax = params.vintageMax !== undefined ? params.vintageMax : selectedVintageMax;
       const regions = params.regions !== undefined ? params.regions : filterState.regions;
       const species = params.species !== undefined ? params.species : filterState.species;
       const methodologies =
@@ -426,9 +425,7 @@ function MarketplacePageContent() {
           break;
         case 'methodology':
           updateUrlParams({
-            methodologies: value
-              ? filterState.methodologies.filter((item) => item !== value)
-              : [],
+            methodologies: value ? filterState.methodologies.filter((item) => item !== value) : [],
             page: 1,
           });
           break;
@@ -586,6 +583,11 @@ function MarketplacePageContent() {
               Bulk Purchasing &rarr;
             </Button>
           </Link>
+          <Link href="#micro-sponsorship">
+            <Button variant="outline" size="sm" className="text-xs cursor-pointer">
+              Micro-sponsorship
+            </Button>
+          </Link>
           <Link href="#verified-field-credits">
             <Button variant="outline" size="sm" className="text-xs cursor-pointer">
               Verified field credits
@@ -635,6 +637,10 @@ function MarketplacePageContent() {
       <div className="my-8">
         <VerifiedFieldMarketplace />
       </div>
+
+      <section id="micro-sponsorship" className="my-8 scroll-mt-24">
+        <MicroSponsorshipMarketplace />
+      </section>
 
       <div className="grid gap-8 lg:grid-cols-[300px_minmax(0,1fr)]">
         <aside>
@@ -830,6 +836,3 @@ export default function MarketplacePage() {
     </Suspense>
   );
 }
-
-
-

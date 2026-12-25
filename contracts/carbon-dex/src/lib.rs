@@ -1235,6 +1235,9 @@ impl CarbonDexContract {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::testutils::{Address as _, Ledger as _};
