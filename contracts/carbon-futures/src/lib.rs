@@ -11,8 +11,8 @@
 //! price plus an annual carry rate.
 
 use soroban_sdk::{
-    contract, contractclient, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
-    Env, Symbol, Vec,
+    contract, contractclient, contracterror, contractimpl, contracttype, panic_with_error,
+    symbol_short, Address, Env, Symbol, Vec,
 };
 
 const DEFAULT_ANNUAL_CARRY_BPS: u32 = 500; // 5.00%
@@ -54,6 +54,7 @@ pub enum FuturesError {
     OracleNotConfigured = 21,
     StaleOraclePrice = 22,
     ContractNotExpired = 23,
+    InvalidCurrentYear = 24,
 }
 
 /// Mirrors `carbon_price_oracle::PriceUpdate`.
@@ -257,6 +258,13 @@ impl CarbonFutures {
         }
     }
 
+    /// Opens an unmatched forward contract. `current_year` must equal the
+    /// ledger's UTC calendar year.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::InvalidCurrentYear`] when `current_year`
+    /// does not match the ledger clock, or with quote validation errors.
     pub fn open_contract(
         env: Env,
         seller: Address,
@@ -267,6 +275,7 @@ impl CarbonFutures {
         current_year: u32,
     ) -> u64 {
         seller.require_auth();
+        Self::require_ledger_year(&env, current_year);
         let quote = Self::quote(
             env.clone(),
             project_id,
@@ -450,8 +459,10 @@ impl CarbonFutures {
     ///
     /// # Panics
     ///
-    /// Panics with [`FuturesError::InsufficientCollateral`] when the collateral
-    /// does not cover the required margin, or with quote validation errors.
+    /// Panics with [`FuturesError::InvalidCurrentYear`] when `current_year`
+    /// does not match the ledger clock, [`FuturesError::InsufficientCollateral`]
+    /// when the collateral does not cover the required margin, or with quote
+    /// validation errors.
     #[allow(clippy::too_many_arguments)]
     pub fn open_position(
         env: Env,
@@ -465,6 +476,7 @@ impl CarbonFutures {
         current_year: u32,
     ) -> u64 {
         owner.require_auth();
+        Self::require_ledger_year(&env, current_year);
         let quote = Self::quote(
             env.clone(),
             project_id,
@@ -675,6 +687,14 @@ impl CarbonFutures {
         u32::try_from(year).unwrap_or(u32::MAX)
     }
 
+    /// State-changing entrypoints must price and margin against the ledger
+    /// clock; a caller-supplied year is only accepted when it matches exactly.
+    fn require_ledger_year(env: &Env, current_year: u32) {
+        if current_year != Self::ledger_year(env) {
+            panic_with_error!(env, FuturesError::InvalidCurrentYear);
+        }
+    }
+
     fn compute_health(env: &Env, position: &Position, mark_price_per_ton: i128) -> PositionHealth {
         let notional_value = position
             .entry_price_per_ton
@@ -821,11 +841,14 @@ mod tests {
     use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
     use soroban_sdk::TryFromVal;
 
+    /// 2026-01-01T00:00:00Z
+    const START_2026: u64 = 1_767_225_600;
     /// 2028-01-01T00:00:00Z
     const DELIVERY_2028: u64 = 1_830_297_600;
 
     fn setup() -> (Env, Address, CarbonFuturesClient<'static>) {
         let env = Env::default();
+        env.ledger().set_timestamp(START_2026);
         env.mock_all_auths();
         let contract_id = env.register_contract(None, CarbonFutures);
         let client = CarbonFuturesClient::new(&env, &contract_id);
@@ -864,6 +887,92 @@ mod tests {
             env.ledger().set_timestamp(timestamp);
             assert_eq!(CarbonFutures::ledger_year(&env), year, "at {timestamp}");
         }
+    }
+
+    #[test]
+    fn open_contract_rejects_spoofed_current_year_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        // A stale year would overstate carry and lock in an inflated strike.
+        let stale: soroban_sdk::Error = client
+            .try_open_contract(&seller, &project, &100, &45_50, &2028, &2024)
+            .expect_err("stale current year must be rejected")
+            .unwrap();
+        assert_eq!(stale, FuturesError::InvalidCurrentYear.into());
+
+        // A future year would understate carry and undercharge margin.
+        let future: soroban_sdk::Error = client
+            .try_open_contract(&seller, &project, &100, &45_50, &2028, &2029)
+            .expect_err("future current year must be rejected")
+            .unwrap();
+        assert_eq!(future, FuturesError::InvalidCurrentYear.into());
+
+        assert_eq!(client.get_open_contracts().len(), 0);
+        assert_eq!(
+            client
+                .try_get_contract(&0u64)
+                .expect_err("no contract may be stored")
+                .unwrap(),
+            FuturesError::ContractNotFound.into()
+        );
+    }
+
+    #[test]
+    fn open_position_rejects_spoofed_current_year_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let trader = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        for spoofed_year in [2024u32, 2027u32] {
+            let error: soroban_sdk::Error = client
+                .try_open_position(
+                    &trader,
+                    &project,
+                    &PositionSide::Long,
+                    &100,
+                    &45_50,
+                    &1_000_000,
+                    &2028,
+                    &spoofed_year,
+                )
+                .expect_err("current year must match the ledger clock")
+                .unwrap();
+            assert_eq!(error, FuturesError::InvalidCurrentYear.into());
+        }
+
+        assert_eq!(client.get_open_positions().len(), 0);
+        assert_eq!(
+            client
+                .try_get_position(&0u64)
+                .expect_err("no position may be stored")
+                .unwrap(),
+            FuturesError::PositionNotFound.into()
+        );
+    }
+
+    #[test]
+    fn open_entrypoints_track_ledger_year_rollover() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let project = Symbol::new(&env, "proj_001");
+
+        env.ledger().set_timestamp(DELIVERY_2028);
+        assert_eq!(CarbonFutures::ledger_year(&env), 2028);
+
+        let contract_id = client.open_contract(&seller, &project, &100, &45_50, &2029, &2028);
+        assert_eq!(client.get_contract(&contract_id).current_year, 2028);
+        assert_eq!(
+            client
+                .try_open_contract(&seller, &project, &100, &45_50, &2029, &2026)
+                .expect_err("previous year is stale after rollover")
+                .unwrap(),
+            FuturesError::InvalidCurrentYear.into()
+        );
+
+        let quote = client.quote(&project, &100, &45_50, &2029, &2028, &None);
+        assert_eq!(quote.years_to_delivery, 1);
     }
 
     #[test]
