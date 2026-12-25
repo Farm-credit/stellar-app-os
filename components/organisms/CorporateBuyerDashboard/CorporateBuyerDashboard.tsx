@@ -1,5 +1,6 @@
 'use client';
 
+import React, { useEffect, useMemo, useState } from 'react';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   AreaChart,
@@ -39,6 +40,13 @@ import { Button } from '@/components/atoms/Button';
 import { Text } from '@/components/atoms/Text';
 import { cn } from '@/lib/utils';
 import {
+  DEFAULT_BUYER_ID,
+  buildDemoDashboardView,
+  fetchBuyerDashboardView,
+  type BuyerDashboardAllocation,
+  type BuyerDashboardView,
+} from '@/lib/api/buyer-dashboard-view';
+import type { OffsetPurchase } from '@/lib/api/mock/corporateBuyer';
   mockPurchases,
   mockMonthlyTrends,
   mockMonthlyTrendsPriorYear,
@@ -184,6 +192,51 @@ function KpiCard({ label, value, sub, icon: Icon, color, delta }: KpiCardProps) 
   );
 }
 
+// ─── Supply chain custody stages ───────────────────────────────────────────────
+const STAGE_LABEL: Record<string, string> = {
+  origination: 'Origination',
+  verification: 'Verification',
+  issuance: 'Issuance',
+  purchase: 'Purchase',
+  retirement: 'Retirement',
+};
+
+const STAGE_CLASS: Record<string, string> = {
+  complete: 'bg-stellar-green/15 text-stellar-green',
+  pending: 'bg-amber-400/10 text-amber-300',
+  'not-applicable': 'bg-white/5 text-white/40',
+};
+
+function CustodyStages({ allocation }: { allocation: BuyerDashboardAllocation }) {
+  if (!allocation.stages?.length) return null;
+
+  return (
+    <div className="mb-3">
+      <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-white/30">
+        Chain of custody
+      </p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {allocation.stages.map((stage, index) => (
+          <React.Fragment key={stage.stage}>
+            {index > 0 && <span className="text-white/20">→</span>}
+            <span
+              title={[
+                stage.detail,
+                stage.at ? new Date(stage.at).toLocaleDateString('en-US') : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              className={cn(
+                'rounded-full px-2 py-0.5 text-[11px] font-medium',
+                STAGE_CLASS[stage.status] ?? 'bg-white/5 text-white/50'
+              )}
+            >
+              {STAGE_LABEL[stage.stage] ?? stage.stage}
+            </span>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
 // ─── Annual target progress bar ────────────────────────────────────────────────
 function AnnualTargetCard({ purchasedTons }: { purchasedTons: number }) {
   const pct = Math.min(100, Math.round((purchasedTons / annualTarget.targetTons) * 100));
@@ -241,6 +294,29 @@ export function CorporateBuyerDashboard() {
   const [showYoY, setShowYoY] = useState(false);
   const [dateRange, setDateRange] = useState<DateRange>('all');
   const [expandedProject, setExpandedProject] = useState<string | null>(null);
+  const [view, setView] = useState<BuyerDashboardView>(() => buildDemoDashboardView());
+
+  // Prefer the live analytics API; fall back to the demo feed so the dashboard
+  // always renders, and surface which source is on screen.
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetchBuyerDashboardView(DEFAULT_BUYER_ID, controller.signal)
+      .then(setView)
+      .catch((error: unknown) => {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          setView(buildDemoDashboardView());
+        }
+      });
+
+    return () => controller.abort();
+  }, []);
+
+  const summary = view.summary;
+
+  const allocations = useMemo(() => view.allocations, [view]);
+  const coBenefits = useMemo(() => view.coBenefits, [view]);
+  const trends = useMemo(() => view.trends, [view]);
   const [typeFilter, setTypeFilter] = useState<string>('all');
 
   // Filter purchases by selected date range
@@ -323,10 +399,33 @@ export function CorporateBuyerDashboard() {
       {/* ── Header ── */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div>
-          <Text variant="h2" className="text-3xl font-bold tracking-tight text-white">
-            Corporate Offset Dashboard
-          </Text>
+          <div className="flex flex-wrap items-center gap-3">
+            <Text variant="h2" className="text-3xl font-bold tracking-tight text-white">
+              Corporate Offset Dashboard
+            </Text>
+            <span
+              className={cn(
+                'rounded-full px-2.5 py-0.5 text-xs font-medium',
+                view.source === 'live'
+                  ? 'bg-stellar-green/15 text-stellar-green'
+                  : 'bg-amber-400/10 text-amber-300'
+              )}
+            >
+              {view.source === 'live' ? 'Live portfolio data' : 'Demo data'}
+            </span>
+          </div>
           <Text variant="muted" className="mt-1 text-base">
+            {view.buyerLabel} · portfolio as of{' '}
+            {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+          </Text>
+        </div>
+        <Button
+          variant="outline"
+          className="gap-2 border-white/10 hover:bg-white/5 self-start sm:self-auto"
+        >
+          <Download className="h-4 w-4" />
+          Export CSV
+        </Button>
             Acme Corp · portfolio as of{' '}
             {new Date().toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
           </Text>
@@ -388,6 +487,8 @@ export function CorporateBuyerDashboard() {
         />
         <KpiCard
           label="Countries Covered"
+          value={String(summary.countries.length)}
+          sub={summary.countries.slice(0, 3).join(' · ') || '—'}
           value={String(new Set(filteredPurchases.map((p) => p.country)).size)}
           sub={`${summary.projectCount} unique projects`}
           icon={Globe2}
@@ -406,6 +507,21 @@ export function CorporateBuyerDashboard() {
               <CardTitle className="flex items-center gap-2 text-base font-semibold text-white">
                 <TrendingUp className="h-4 w-4 text-stellar-blue" />
                 Trend Analysis
+                {view.trendDirection && (
+                  <span
+                    className={cn(
+                      'ml-1 rounded-full px-2 py-0.5 text-xs font-medium',
+                      view.trendDirection.direction === 'up'
+                        ? 'bg-stellar-green/15 text-stellar-green'
+                        : view.trendDirection.direction === 'down'
+                          ? 'bg-red-400/10 text-red-300'
+                          : 'bg-white/5 text-white/50'
+                    )}
+                  >
+                    {view.trendDirection.tonnesChangePercentage > 0 ? '+' : ''}
+                    {view.trendDirection.tonnesChangePercentage.toFixed(1)}% tonnes vs prior period
+                  </span>
+                )}
               </CardTitle>
               <div className="flex flex-wrap items-center gap-2">
                 {/* YoY toggle */}
@@ -441,6 +557,7 @@ export function CorporateBuyerDashboard() {
           </CardHeader>
           <CardContent className="pt-0">
             <ResponsiveContainer width="100%" height={260}>
+              <AreaChart data={trends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <AreaChart data={trendData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="trendGradient" x1="0" y1="0" x2="0" y2="1">
@@ -477,6 +594,13 @@ export function CorporateBuyerDashboard() {
                   }}
                   labelStyle={{ color: 'rgba(255,255,255,0.7)' }}
                   itemStyle={{ color: trendColor[trendMetric] }}
+                  formatter={(v: number) =>
+                    trendMetric === 'spend'
+                      ? [usd(v), trendLabel[trendMetric]]
+                      : trendMetric === 'avgPricePerTon'
+                        ? [`$${v.toFixed(2)}`, trendLabel[trendMetric]]
+                        : [`${fmt(v)} tCO₂e`, trendLabel[trendMetric]]
+                  }
                   formatter={(value, name) => {
                     const v = Number(value);
                     const label = String(name).startsWith('prior')
@@ -585,6 +709,7 @@ export function CorporateBuyerDashboard() {
 
       {/* ── Co-benefits + Cost per ton bar ── */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Co-benefits panel */}
         {/* Co-benefits panel with SDG badges */}
         <Card className="border-white/5 bg-stellar-navy/40">
           <CardHeader className="pb-2">
@@ -599,6 +724,9 @@ export function CorporateBuyerDashboard() {
               const sdgs = CO_BENEFIT_SDG_MAP[cb.label] ?? [];
               return (
                 <div key={cb.label}>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-sm text-white/80">{cb.label}</span>
+                    <span className="text-xs text-white/40">
                   <div className="flex items-center justify-between mb-1 gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-sm text-white/80 truncate">{cb.label}</span>
@@ -742,6 +870,7 @@ export function CorporateBuyerDashboard() {
             <tbody className="divide-y divide-white/5">
               {visibleAllocations.map((a) => {
                 const isOpen = expandedProject === a.projectId;
+                const purchases = a.purchases ?? [];
                 const purchases = filteredPurchases.filter((p) => p.projectId === a.projectId);
                 return (
                   <React.Fragment key={a.projectId}>
@@ -787,10 +916,75 @@ export function CorporateBuyerDashboard() {
                       </td>
                     </tr>
 
-                    {/* Expanded: individual purchases */}
+                    {/* Expanded: chain of custody + individual purchases */}
                     {isOpen && (
                       <tr>
                         <td colSpan={9} className="pb-3 pt-0">
+                          <div className="ml-5 rounded-lg border border-white/5 bg-black/20 p-3">
+                            <CustodyStages allocation={a} />
+                            <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-white/50">
+                              <span>
+                                {a.purchaseCount ?? purchases.length} purchase
+                                {(a.purchaseCount ?? purchases.length) === 1 ? '' : 's'}
+                              </span>
+                              {a.firstPurchasedAt && (
+                                <span>
+                                  First purchased{' '}
+                                  {new Date(a.firstPurchasedAt).toLocaleDateString('en-US')}
+                                </span>
+                              )}
+                              {a.lastPurchasedAt && (
+                                <span>
+                                  Most recent{' '}
+                                  {new Date(a.lastPurchasedAt).toLocaleDateString('en-US')}
+                                </span>
+                              )}
+                              {typeof a.retiredTonnes === 'number' && a.retiredTonnes > 0 && (
+                                <span>{a.retiredTonnes.toLocaleString()} t retired</span>
+                              )}
+                            </div>
+                            {purchases.length > 0 && (
+                              <div className="mt-3 overflow-x-auto">
+                                <table className="w-full text-xs">
+                                  <thead>
+                                    <tr className="border-b border-white/5">
+                                      {['Date', 'Tons', 'Price/t', 'Total', 'Status'].map((h) => (
+                                        <th
+                                          key={h}
+                                          className="px-4 py-2 text-left font-medium text-white/30 uppercase tracking-wider whitespace-nowrap"
+                                        >
+                                          {h}
+                                        </th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-white/5">
+                                    {purchases.map((p) => (
+                                      <tr key={p.id} className="hover:bg-white/[0.02]">
+                                        <td className="px-4 py-2 text-white/50">
+                                          {new Date(p.date).toLocaleDateString('en-US')}
+                                        </td>
+                                        <td className="px-4 py-2 text-white/80">{fmt(p.tons)}</td>
+                                        <td className="px-4 py-2 text-white/80">
+                                          ${p.pricePerTon.toFixed(2)}
+                                        </td>
+                                        <td className="px-4 py-2 text-white/80">
+                                          {usd(p.totalCost)}
+                                        </td>
+                                        <td className="px-4 py-2">
+                                          <span className="flex items-center gap-1">
+                                            {STATUS_ICON[p.status]}
+                                            <span className="text-white/60">
+                                              {STATUS_LABEL[p.status]}
+                                            </span>
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
                           <div className="ml-5 rounded-lg border border-white/5 bg-black/20 overflow-x-auto">
                             <table className="w-full text-xs">
                               <thead>
@@ -867,7 +1061,7 @@ export function CorporateBuyerDashboard() {
         </CardHeader>
         <CardContent className="pt-0">
           <ResponsiveContainer width="100%" height={260}>
-            <BarChart data={mockMonthlyTrends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+            <BarChart data={trends} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
               <XAxis
                 dataKey="month"

@@ -76,3 +76,39 @@ export interface TickerSocketData {
   subscribedMarket: boolean;
   connectedAt: number;
 }
+
+export type MarketplaceActivityEventType = 'purchase' | 'listing' | 'retirement';
+
+export interface MarketplaceActivityEvent {
+  id: string;
+  type: MarketplaceActivityEventType;
+  projectId: string;
+  projectName: string;
+  txHash: string;
+  ledger: number;
+  occurredAt: string;
+  quantity: number;
+  pricePerTon: number | null;
+  actor: string;
+}
+
+export type MarketplaceActivityFilter = 'all' | MarketplaceActivityEventType;
+
+export interface MarketplaceActivityQuery {
+  filter?: MarketplaceActivityFilter;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface MarketplaceActivityResponse {
+  events: MarketplaceActivityEvent[];
+  nextCursor: string | null;
+  fetchedAt: string;
+}
+
+export interface MarketplaceActivityStreamMessage {
+  type: 'activity:new' | 'activity:snapshot' | 'activity:error';
+  events?: MarketplaceActivityEvent[];
+  event?: MarketplaceActivityEvent;
+  message?: string;
+}

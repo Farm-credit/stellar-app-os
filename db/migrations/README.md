@@ -1,6 +1,6 @@
 # Database Migrations
 
-This directory contains SQL migration files for the Stellar App OS database.
+This directory contains SQL migration files for the Stellar App OS database. Migration identity is the full filename, not the numeric prefix: historical files share prefixes, and the runner applies forward migrations in deterministic lexical filename order.
 
 ## Migration Files
 
@@ -36,8 +36,14 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `020_create_sponsor_email_campaigns.sql` - Stores segmented newsletter campaigns and delivery attempts (#1117), plus digest-generation indexes (#1110)
 - `025_create_carbon_methodologies.sql` - Stores the carbon methodology library (Verra/CDM/Gold Standard/IPCC methodology summaries in 5 categories); seeded by `pnpm seed:methodologies` (see `docs/carbon-methodologies.md`)
 - `029_create_planter_referral_rewards.sql` - Stores planter referral rewards (2 XLM per referred planter who completes their first job) (#1015)
+- `031_create_seed_distribution_module.sql` - Extends seed banks, batches, and distributions, and adds provenance events and tree-profile links for native seed tracking (#1709)
 - `036_add_planter_payout_anchor_status.sql` - Adds SEP-24/SEP-31 anchor status tracking columns and idempotent callback indexes to `planter_payouts` (#2026)
 - `037_create_planter_blacklist_appeals.sql` - Stores planter blacklist flags, appeals with supporting evidence, and reviewer on-chain proof hashes (#2022)
+- `038_create_streak_bonus_rewards.sql` - Stores farmer streak bonus pool claims per reward epoch with idempotent unique constraint (#2024)
+- `038_create_verifier_pool.sql` - Creates `verifier_pool` table of registered auditors eligible for random assignment, with region affinity and load-balancing support
+- `044_add_planter_profile_fields.sql` - Adds bio and profile-photo CID columns for persisted planter registrations (#1991) (#1928)
+
+- `044_create_admin_verification_comments.sql` - Persists threaded admin verification review comments (#1994)
 
 ## Running Migrations
 
@@ -60,8 +66,12 @@ npm run db:migrate
 # Check migration status (which are applied/pending)
 npm run db:migrate:status
 
-# Validate migration files (syntax check, no DB connection required)
+# Validate filenames, contents and duplicate SQL payloads
 npm run db:migrate:validate
+
+# Execute all forward migrations against a fresh disposable PostgreSQL database,
+# then repeat and assert the ledger remains stable
+npm run db:migrate:verify
 
 # Seed species catalogue (after running migrations)
 npm run seed:species
@@ -88,7 +98,13 @@ DATABASE_URL=postgresql://user:password@host:port/database
 
 ## Rollback
 
-Rollback scripts are named with `-rollback.sql` suffix. These are not automatically run by the migration runner and must be executed manually if needed.
+Rollback scripts contain `rollback` in their filename (historical suffix spelling varies). They are excluded from normal forward execution and are not automatically applied by `db:migrate`. Rollbacks may be destructive and are not guaranteed to exist for every forward migration; run them only against a disposable database after reviewing the script and prerequisites. CI verifies clean forward execution and second-pass ledger idempotency; it does not claim every historical rollback is safe or reversible.
+
+## CI execution harness
+
+The `migration-files` CI job provisions a clean PostgreSQL service, runs `db:migrate:validate`, then runs `db:migrate:verify`. The verification script discovers the same forward SQL file set as the runner, executes the actual runner twice, checks every forward file has a checksum ledger row, and asserts that the second pass changes neither ledger rows nor checksums. Duplicate numeric prefixes are reported with their deterministic lexical order rather than rejected. Empty files, malformed migration names and byte-identical duplicate SQL payloads fail validation.
+
+The harness creates `service_role` and a compatible `moddatetime(text)` trigger function in its disposable CI database because existing migrations rely on those platform prerequisites. These objects are not created in application databases by the migration runner.
 
 ## Safety Features
 

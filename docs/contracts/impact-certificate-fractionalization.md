@@ -73,7 +73,7 @@ states without guessing from failed transactions.
 | Constant | Value | Reason |
 | --- | --- | --- |
 | `MIN_CONTRIBUTION` | 1 | smallest payment-token unit accepted |
-| `MAX_MICRO_CONTRIBUTION` | 100_000_000 | keeps participation "micro" |
+| `MAX_MICRO_CONTRIBUTION` | 250_000_000 | keeps participation "micro" at the $5–$25 retail ticket size |
 | `MAX_BENEFACTORS` | 100 | bounds the mint loop / gas cost |
 | `MAX_TOTAL_SHARES` | 1_000_000_000 | bounds share arithmetic |
 | `REFUND_GRACE_SECONDS` | 7 days | time for a verifier to mint before refunds open |

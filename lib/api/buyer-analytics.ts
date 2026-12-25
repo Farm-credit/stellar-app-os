@@ -28,9 +28,8 @@ import {
   type PortfolioSource,
   type SourcePosition,
 } from '@/lib/api/offset-aggregation';
-import { buyerLedgerSource } from '@/lib/api/buyer-offset-ledger';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
-import type { CarbonProject } from '@/lib/types/carbon';
+import { buyerLedgerSource, parseCoBenefits } from '@/lib/api/buyer-offset-ledger';
+import { getPool } from '@/lib/db/client';
 
 // ── Request shape & validation ────────────────────────────────────────────────
 
@@ -77,6 +76,8 @@ export const buyerAnalyticsRequestSchema = z.object({
   from: isoDateSchema.optional(),
   /** Inclusive upper bound on a position's recordedAt timestamp. */
   to: isoDateSchema.optional(),
+  /** Optional region / location substring filter. */
+  region: z.string().min(1).max(128).optional(),
   /** Trend bucket size; defaults to `month`. */
   interval: z.enum(ANALYTICS_INTERVALS).optional(),
   /** Which feeds to aggregate; defaults to `synthetic`. */
@@ -149,6 +150,9 @@ export function parseBuyerAnalyticsQuery(searchParams: URLSearchParams): BuyerAn
 
   const to = searchParams.get('to');
   if (to !== null && to !== '') raw.to = to;
+
+  const region = searchParams.get('region');
+  if (region !== null && region !== '') raw.region = region;
 
   const interval = searchParams.get('interval');
   if (interval !== null && interval !== '') raw.interval = interval;
@@ -283,6 +287,7 @@ export interface BuyerAnalyticsSummary {
     status: OffsetStatusFilter;
     from: string | null;
     to: string | null;
+    region?: string | null;
     interval: AnalyticsInterval;
     dataSource: AnalyticsDataSource;
   };
@@ -411,7 +416,68 @@ function isValidPosition(position: SourcePosition): boolean {
   );
 }
 
-function matchesFilters(position: SourcePosition, request: BuyerAnalyticsRequest): boolean {
+export interface AnalyticsProjectMetadata {
+  type: string | null;
+  location: string | null;
+  coBenefits: string[];
+}
+
+interface AnalyticsProjectMetadataRow {
+  project_id: string;
+  project_type: string | null;
+  project_location: string | null;
+  co_benefits: unknown;
+}
+
+/**
+ * Queries PostgreSQL (`retirement_receipts`, `corporate_offset_purchases`, and
+ * `indexed_transactions`) via parameterized SQL to resolve project metadata
+ * (type, location, co-benefits) for projects in scope.
+ */
+export async function loadAnalyticsProjectMetadata(
+  projectIds: string[],
+  filters: { from?: string; to?: string; region?: string } = {}
+): Promise<Map<string, AnalyticsProjectMetadata>> {
+  const uniqueIds = [...new Set(projectIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  const pool = getPool();
+  const normalizedRegion = filters.region?.trim() || null;
+  const result = await pool.query<AnalyticsProjectMetadataRow>(
+    `SELECT DISTINCT ON (r.project_id)
+            r.project_id,
+            r.project_type,
+            r.project_location,
+            r.co_benefits
+     FROM retirement_receipts r
+     LEFT JOIN corporate_offset_purchases p
+       ON p.project_id = r.project_id
+     LEFT JOIN indexed_transactions tx
+       ON tx.tx_hash = COALESCE(r.tx_hash, p.tx_hash)
+     WHERE r.project_id = ANY($1::text[])
+       AND ($2::timestamptz IS NULL OR COALESCE(tx.created_at, r.created_at) >= $2)
+       AND ($3::timestamptz IS NULL OR COALESCE(tx.created_at, r.created_at) <= $3)
+       AND ($4::text IS NULL OR r.project_location ILIKE '%' || $4 || '%')
+     ORDER BY r.project_id, r.created_at DESC`,
+    [uniqueIds, filters.from ?? null, filters.to ?? null, normalizedRegion]
+  );
+
+  const map = new Map<string, AnalyticsProjectMetadata>();
+  for (const row of result.rows) {
+    map.set(row.project_id, {
+      type: row.project_type ?? null,
+      location: row.project_location ?? null,
+      coBenefits: parseCoBenefits(row.co_benefits),
+    });
+  }
+  return map;
+}
+
+function matchesFilters(
+  position: SourcePosition,
+  request: BuyerAnalyticsRequest,
+  projectMetadata: Map<string, AnalyticsProjectMetadata> = new Map()
+): boolean {
   if (request.platforms?.length && !request.platforms.includes(position.platform)) return false;
   if (request.projectIds?.length && !request.projectIds.includes(position.projectId)) return false;
 
@@ -422,15 +488,12 @@ function matchesFilters(position: SourcePosition, request: BuyerAnalyticsRequest
   if (request.from && recordedAt < Date.parse(request.from)) return false;
   if (request.to && recordedAt > Date.parse(request.to)) return false;
 
+  if (request.region) {
+    const location = position.location ?? projectMetadata.get(position.projectId)?.location ?? '';
+    if (!location.toLowerCase().includes(request.region.trim().toLowerCase())) return false;
+  }
+
   return true;
-}
-
-const PROJECT_BY_ID = new Map<string, CarbonProject>(
-  mockCarbonProjects.map((project) => [project.id, project])
-);
-
-function projectFor(projectId: string): CarbonProject | undefined {
-  return PROJECT_BY_ID.get(projectId);
 }
 
 // ── Source loading ────────────────────────────────────────────────────────────
@@ -574,18 +637,25 @@ function buildTotals(positions: SourcePosition[]): BuyerOffsetTotals {
 /**
  * Co-benefits recorded against the position itself win, because a real
  * retirement receipt snapshots the co-benefits that were actually claimed.
- * The project catalogue is the fallback for positions that carry none.
+ * PostgreSQL project metadata is the fallback for positions that carry none.
  */
-function coBenefitsOf(position: SourcePosition): string[] {
+function coBenefitsOf(
+  position: SourcePosition,
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): string[] {
   if (position.coBenefits && position.coBenefits.length > 0) return position.coBenefits;
-  return projectFor(position.projectId)?.coBenefits ?? [];
+  return projectMetadata.get(position.projectId)?.coBenefits ?? [];
 }
 
-function buildCoBenefits(positions: SourcePosition[], totalTonnes: number): CoBenefitSummary[] {
+function buildCoBenefits(
+  positions: SourcePosition[],
+  totalTonnes: number,
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): CoBenefitSummary[] {
   const buckets = new Map<string, { projectIds: Set<string>; tonnes: number }>();
 
   for (const position of positions) {
-    for (const benefit of coBenefitsOf(position)) {
+    for (const benefit of coBenefitsOf(position, projectMetadata)) {
       const bucket = buckets.get(benefit) ?? { projectIds: new Set<string>(), tonnes: 0 };
       bucket.projectIds.add(position.projectId);
       bucket.tonnes += position.quantityTonnes;
@@ -624,7 +694,10 @@ interface ProjectBucket {
   recordedAt: string[];
 }
 
-function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
+function buildSupplyChain(
+  positions: SourcePosition[],
+  projectMetadata: Map<string, AnalyticsProjectMetadata>
+): SupplyChainProject[] {
   const buckets = new Map<string, ProjectBucket>();
 
   for (const position of positions) {
@@ -657,7 +730,7 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
 
     if (position.projectType && !bucket.projectType) bucket.projectType = position.projectType;
     if (position.location && !bucket.location) bucket.location = position.location;
-    for (const benefit of coBenefitsOf(position)) {
+    for (const benefit of coBenefitsOf(position, projectMetadata)) {
       if (!bucket.coBenefits.includes(benefit)) bucket.coBenefits.push(benefit);
     }
 
@@ -691,7 +764,7 @@ function buildSupplyChain(positions: SourcePosition[]): SupplyChainProject[] {
 
   return [...buckets.values()]
     .map((bucket) => {
-      const project = projectFor(bucket.projectId);
+      const project = projectMetadata.get(bucket.projectId);
       const projectType = bucket.projectType ?? project?.type ?? null;
       const location = bucket.location ?? project?.location ?? null;
       const coBenefits = [...bucket.coBenefits];
@@ -908,11 +981,35 @@ export async function aggregateBuyerAnalytics(
     asOf
   );
 
-  const filtered = positions.filter((position) => matchesFilters(position, request));
+  const projectIdsNeedingMetadata = positions
+    .filter(
+      (position) =>
+        !position.projectType || !position.location || !position.coBenefits?.length
+    )
+    .map((position) => position.projectId);
+
+  let projectMetadata = new Map<string, AnalyticsProjectMetadata>();
+  if (projectIdsNeedingMetadata.length > 0) {
+    try {
+      projectMetadata = await loadAnalyticsProjectMetadata(projectIdsNeedingMetadata, {
+        from: request.from,
+        to: request.to,
+        region: request.region,
+      });
+    } catch {
+      // Allow callers without a configured PostgreSQL pool to still aggregate
+      // positions that carry their own metadata.
+      projectMetadata = new Map();
+    }
+  }
+
+  const filtered = positions.filter((position) =>
+    matchesFilters(position, request, projectMetadata)
+  );
 
   const totals = buildTotals(filtered);
-  const coBenefits = buildCoBenefits(filtered, totals.totalTonnes);
-  const supplyChain = buildSupplyChain(filtered);
+  const coBenefits = buildCoBenefits(filtered, totals.totalTonnes, projectMetadata);
+  const supplyChain = buildSupplyChain(filtered, projectMetadata);
   const trends = buildTrends(filtered, interval);
 
   return {
@@ -925,6 +1022,7 @@ export async function aggregateBuyerAnalytics(
       status: request.status ?? 'all',
       from: request.from ?? null,
       to: request.to ?? null,
+      ...(request.region ? { region: request.region } : {}),
       interval,
       dataSource,
     },

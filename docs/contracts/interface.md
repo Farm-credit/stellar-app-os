@@ -647,6 +647,7 @@ Custom error codes follow the workspace-wide allocation standard documented in
 | `update_zone` | `fn update_zone( env: Env, zone_id: u32, vertices: Vec<Vertex>, name: soroban_sdk::String, )` |
 | `get_zone` | `fn get_zone(env: Env, zone_id: u32) -> Option<AfforestationZone>` |
 | `submit_proof_in_zone` | `fn submit_proof_in_zone( env: Env, farmer_id: Address, commitment: BytesN<32>, lat: i32, lon: i32, nonce: u64, zone_id: u32, )` |
+| `submit_perimeter_proof` | `fn submit_perimeter_proof( env: Env, farmer_id: Address, commitment: BytesN<32>, perimeter: Vec<i32>, nonce: u64, zone_id: u32, )` — closed `[lat, lon, ...]` microdegree ring, max 64 vertices; validates every vertex and rejects proper edge crossings. |
 | `submit_proof` | `fn submit_proof( env: Env, farmer_id: Address, commitment: BytesN<32>, in_region: bool, nonce: u64, )` |
 | `get_proof` | `fn get_proof(env: Env, commitment: BytesN<32>) -> Option<LocationProofEntry>` |
 | `is_proven` | `fn is_proven(env: Env, commitment: BytesN<32>) -> bool` |

@@ -1,0 +1,62 @@
+name: Flight log verification checks
+
+on:
+  push:
+    branches:
+      - feature/1932-drone-flight-log
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  typescript:
+    name: Flight-log TypeScript tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Format touched TypeScript files
+        run: >-
+          pnpm exec prettier --write
+          lib/geo/flightLogParser.ts
+          components/organisms/BoundaryVisualizer/BoundaryVisualizer.tsx
+          components/organisms/BoundaryVisualizer/__tests__/BoundaryVisualizer.test.tsx
+          lib/stellar/locationProof.ts
+          lib/stellar/flightLogVerificationClient.ts
+          lib/stellar/flightLogVerificationClient.test.ts
+          app/api/flight-log/verify/route.ts
+      - run: >-
+          pnpm exec vitest run
+          lib/geo/flightLogParser.test.ts
+          components/organisms/BoundaryVisualizer/__tests__/BoundaryVisualizer.test.tsx
+          lib/stellar/flightLogVerificationClient.test.ts
+      - run: >-
+          pnpm exec eslint
+          lib/geo/flightLogParser.ts
+          components/organisms/BoundaryVisualizer/BoundaryVisualizer.tsx
+          lib/stellar/locationProof.ts
+          lib/stellar/flightLogVerificationClient.ts
+          lib/stellar/flightLogVerificationClient.test.ts
+          app/api/flight-log/verify/route.ts
+
+  soroban:
+    name: Location-proof contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # The monorepo workspace currently references an unrelated missing
+      # soroban-sdk-metadata member. Test this crate in isolation instead.
+      - run: |
+          mkdir -p /tmp/location-proof-check
+          cp -R contracts/location-proof /tmp/location-proof-check/location-proof
+          cp -R contracts/harvesta-errors /tmp/location-proof-check/harvesta-errors
+          cargo test --manifest-path /tmp/location-proof-check/location-proof/Cargo.toml

@@ -1,7 +1,16 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Building2, ExternalLink, Eye, Save, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  Building2,
+  ExternalLink,
+  Eye,
+  Save,
+  CheckCircle2,
+  AlertCircle,
+  Copy,
+  Palette,
+} from 'lucide-react';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/molecules/Card';
 import { Button } from '@/components/atoms/Button';
@@ -51,6 +60,7 @@ export function BenefactorLandingBuilder({
   const [description, setDescription] = useState(existingConfig.description);
   const [introduction, setIntroduction] = useState(existingConfig.introduction);
   const [websiteUrl, setWebsiteUrl] = useState(existingConfig.websiteUrl || '');
+  const [primaryColor, setPrimaryColor] = useState(existingConfig.primaryColor || '#10B981');
   const [isPublished, setIsPublished] = useState(existingConfig.isPublished);
 
   const [statusMessage, setStatusMessage] = useState<{
@@ -66,16 +76,43 @@ export function BenefactorLandingBuilder({
     setDescription(savedConfig.description);
     setIntroduction(savedConfig.introduction);
     setWebsiteUrl(savedConfig.websiteUrl || '');
+    setPrimaryColor(savedConfig.primaryColor || '#10B981');
     setIsPublished(savedConfig.isPublished);
     setIsEditing(false);
     setStatusMessage(null);
+  };
+
+  const handleCopyLink = async () => {
+    const shareUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}${publicUrl}` : publicUrl;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+        setStatusMessage({
+          type: 'success',
+          text: `Copied public campaign link: ${publicUrl}`,
+        });
+      } else {
+        console.warn('[BenefactorLandingBuilder] Clipboard API unavailable.');
+        setStatusMessage({
+          type: 'error',
+          text: 'Clipboard access is unavailable in this browser.',
+        });
+      }
+    } catch (err) {
+      console.warn('[BenefactorLandingBuilder] Failed to copy campaign link:', err);
+      setStatusMessage({
+        type: 'error',
+        text: 'Unable to copy public campaign link.',
+      });
+    }
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
 
-    const result = saveBenefactorConfig(walletAddress, {
+    const payload = {
       brandName,
       brandSlug,
       logoUrl,
@@ -83,8 +120,11 @@ export function BenefactorLandingBuilder({
       description,
       introduction,
       websiteUrl,
+      primaryColor,
       isPublished,
-    });
+    };
+
+    const result = saveBenefactorConfig(walletAddress, payload);
 
     if (result.success && result.config) {
       setSavedConfig(result.config);
@@ -94,7 +134,19 @@ export function BenefactorLandingBuilder({
       });
       setIsEditing(false);
       if (onSaved) onSaved(result.config);
+
+      // Sync with server-side API route so SSR /sponsor/[brand] reflects updates
+      if (typeof fetch === 'function') {
+        void fetch('/api/sponsor/landing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ walletAddress, ...payload }),
+        }).catch((err) => {
+          console.warn('[BenefactorLandingBuilder] Background API sync failed:', err);
+        });
+      }
     } else {
+      console.warn('[BenefactorLandingBuilder] Validation error:', result.error);
       setStatusMessage({
         type: 'error',
         text: result.error || 'Failed to update landing page configuration.',
@@ -130,6 +182,8 @@ export function BenefactorLandingBuilder({
       <CardContent className="space-y-4">
         {statusMessage && (
           <div
+            role={statusMessage.type === 'error' ? 'alert' : 'status'}
+            aria-live="polite"
             className={`flex items-center gap-2 rounded-lg p-3 text-xs ${
               statusMessage.type === 'success'
                 ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/20'
@@ -163,14 +217,25 @@ export function BenefactorLandingBuilder({
               </label>
               <div className="flex items-center justify-between rounded-lg border border-white/5 bg-black/20 p-2.5 text-xs font-mono text-stellar-blue">
                 <span className="truncate">{publicUrl}</span>
-                <Link
-                  href={publicUrl}
-                  target="_blank"
-                  className="ml-2 inline-flex items-center gap-1 text-[11px] text-white/80 hover:text-white"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  View
-                </Link>
+                <div className="ml-2 flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyLink}
+                    aria-label="Copy public landing page link"
+                    className="inline-flex items-center gap-1 text-[11px] text-white/80 hover:text-white"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy
+                  </button>
+                  <Link
+                    href={publicUrl}
+                    target="_blank"
+                    className="inline-flex items-center gap-1 text-[11px] text-white/80 hover:text-white"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    View
+                  </Link>
+                </div>
               </div>
             </div>
 
@@ -318,6 +383,33 @@ export function BenefactorLandingBuilder({
                 placeholder="https://acme-example.com"
                 className="border-white/10 bg-black/30 text-white text-xs"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="primaryColor"
+                className="flex items-center gap-1.5 text-xs font-medium text-white/80"
+              >
+                <Palette className="h-3.5 w-3.5 text-stellar-blue" />
+                Brand Accent Color
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  aria-label="Pick brand accent color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(primaryColor) ? primaryColor : '#10B981'}
+                  onChange={(e) => setPrimaryColor(e.target.value)}
+                  className="h-9 w-11 cursor-pointer rounded border border-white/10 bg-black/30 p-1"
+                />
+                <Input
+                  id="primaryColor"
+                  type="text"
+                  value={primaryColor}
+                  onChange={(e) => setPrimaryColor(e.target.value)}
+                  placeholder="#10B981"
+                  className="border-white/10 bg-black/30 text-white text-xs font-mono"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-3 pt-2">

@@ -344,7 +344,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 name = "atomic-swap"
 version = "0.1.0"
 dependencies = [
- "soroban-sdk 21.7.7",
+ "soroban-sdk 27.0.6",
 ]
 
 [[package]]
@@ -514,6 +514,7 @@ dependencies = [
 name = "carbon-futures"
 version = "0.1.0"
 dependencies = [
+ "carbon-price-oracle",
  "soroban-sdk 21.7.7",
 ]
 
@@ -641,8 +642,10 @@ name = "cross-chain-settlement"
 version = "0.1.0"
 dependencies = [
  "admin-controls",
+ "ed25519-dalek",
  "harvesta-errors",
  "soroban-sdk 27.0.6",
+ "stellar-strkey 0.0.8",
 ]
 
 [[package]]
@@ -956,6 +959,13 @@ dependencies = [
  "sec1",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "endowment-stream"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk 27.0.6",
 ]
 
 [[package]]
@@ -1624,6 +1634,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "planting-bond"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk 27.0.6",
+]
+
+[[package]]
 name = "platform-governance"
 version = "0.1.0"
 dependencies = [
@@ -1690,6 +1707,15 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "public-seal"
+version = "0.1.0"
+dependencies = [
+ "harvesta-errors",
+ "shared",
+ "soroban-sdk 27.0.6",
 ]
 
 [[package]]
@@ -3182,7 +3208,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "xlm-bridge"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "soroban-sdk 27.0.6",
+ "stellar-strkey 0.0.8",
 ]
 
 [[package]]

@@ -1,6 +1,5 @@
 import { type JSX } from 'react';
 import { BulkPurchaseForm } from '@/components/organisms/BulkPurchaseForm/BulkPurchaseForm';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
 import { BULK_PURCHASE_MIN_QUANTITY } from '@/lib/types/carbon';
 import { Building2 } from 'lucide-react';
 
@@ -25,7 +24,7 @@ export default function BulkPurchasePage(): JSX.Element {
         </p>
       </div>
 
-      <BulkPurchaseForm projects={mockCarbonProjects} />
+      <BulkPurchaseForm />
     </main>
   );
 }

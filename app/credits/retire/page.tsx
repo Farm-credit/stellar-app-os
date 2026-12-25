@@ -9,15 +9,18 @@ import { Text } from '@/components/atoms/Text';
 import { Input } from '@/components/atoms/Input';
 import { Select } from '@/components/atoms/Select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/molecules/Card';
+import { VintageComplianceNotice } from '@/components/molecules/VintageBadge';
+import { getVintageAssessment } from '@/lib/utils/vintageEligibility';
 import { useWalletContext } from '@/contexts/WalletContext';
 import { useCreditPortfolio } from '@/hooks/useCreditPortfolio';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
 import {
   buildRetireFlowSteps,
   getCompletedSteps,
   getCurrentStepFromPath,
 } from '@/lib/utils/retireFlow';
 import type { RetirementSelection } from '@/lib/types/retire';
+import { fetchCarbonProjects } from '@/lib/api/carbonProjects';
+import type { CarbonProject } from '@/lib/types/carbonProjects';
 
 const MIN_RETIRE_QUANTITY = 0.1;
 
@@ -26,7 +29,56 @@ function RetireSelectionContent(): JSX.Element {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { wallet } = useWalletContext();
-  const { credits, isLoading, error } = useCreditPortfolio(wallet?.publicKey ?? null);
+  const { credits, isLoading, error, refresh } = useCreditPortfolio(wallet?.publicKey ?? null);
+
+  const [projects, setProjects] = useState<CarbonProject[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState<boolean>(true);
+  const [projectsError, setProjectsError] = useState<string>('');
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadProjects = async () => {
+      setProjectsLoading(true);
+      setProjectsError('');
+      try {
+        const data = await fetchCarbonProjects();
+        if (!cancelled) {
+          setProjects(data);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          console.error('Failed to load carbon projects', err);
+          setProjectsError(
+            err instanceof Error ? err.message : 'Unable to load project metadata.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setProjectsLoading(false);
+        }
+      }
+    };
+
+    void loadProjects();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Refresh portfolio inventory whenever the page regains focus so quantities
+  // reflect purchases/retirements completed in other tabs or steps.
+  useEffect(() => {
+    if (!wallet?.isConnected) return;
+
+    const handleFocus = () => {
+      void refresh();
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [wallet?.isConnected, refresh]);
 
   const activeCredits = useMemo(
     () => credits.filter((credit) => credit.status === 'active'),
@@ -111,7 +163,7 @@ function RetireSelectionContent(): JSX.Element {
     const numeric = Number.parseFloat(quantityInput);
     if (Number.isNaN(numeric) || numeric <= 0 || quantityError) return null;
 
-    const projectMeta = mockCarbonProjects.find(
+    const projectMeta = projects.find(
       (project) => project.id.toLowerCase() === selectedCredit.projectId.toLowerCase()
     );
 
@@ -129,7 +181,7 @@ function RetireSelectionContent(): JSX.Element {
     };
 
     return selectionData;
-  }, [selectedCredit, quantityInput, quantityError]);
+  }, [selectedCredit, quantityInput, quantityError, projects]);
 
   const selectionParam = selection ? encodeURIComponent(JSON.stringify(selection)) : null;
 
@@ -195,6 +247,20 @@ function RetireSelectionContent(): JSX.Element {
           </div>
         )}
 
+        {projectsError && (
+          <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-4">
+            <Text variant="small" as="p" className="text-destructive">
+              {projectsError}
+            </Text>
+          </div>
+        )}
+
+        {projectsLoading && (
+          <Text variant="small" as="p" className="text-muted-foreground">
+            Loading project metadata...
+          </Text>
+        )}
+
         <div className="space-y-4">
           <div>
             <label htmlFor="credit-select" className="block mb-2">
@@ -213,7 +279,7 @@ function RetireSelectionContent(): JSX.Element {
               }}
               aria-label="Select credit holding"
               aria-required="true"
-              disabled={isLoading || activeCredits.length === 0}
+              disabled={isLoading || projectsLoading || activeCredits.length === 0}
             >
               <option value="">Select a holding...</option>
               {activeCredits.map((credit) => (
@@ -225,34 +291,46 @@ function RetireSelectionContent(): JSX.Element {
           </div>
 
           {selectedCredit && (
-            <Card className="border-stellar-blue/20 bg-stellar-blue/5">
-              <CardContent className="space-y-3 p-4">
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Available Balance
-                  </Text>
-                  <Text variant="small" as="span">
-                    {selectedCredit.quantity.toFixed(2)} tons CO₂
-                  </Text>
-                </div>
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Price per Ton
-                  </Text>
-                  <Text variant="small" as="span">
-                    ${selectedCredit.pricePerTon.toFixed(2)}
-                  </Text>
-                </div>
-                <div className="flex items-center justify-between">
-                  <Text variant="small" as="span" className="font-semibold">
-                    Asset Code
-                  </Text>
-                  <Text variant="small" as="span" className="font-mono">
-                    {selectedCredit.assetCode}
-                  </Text>
-                </div>
-              </CardContent>
-            </Card>
+            <>
+              <Card className="border-stellar-blue/20 bg-stellar-blue/5">
+                <CardContent className="space-y-3 p-4">
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Available Balance
+                    </Text>
+                    <Text variant="small" as="span">
+                      {selectedCredit.quantity.toFixed(2)} tons CO₂
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Price per Ton
+                    </Text>
+                    <Text variant="small" as="span">
+                      ${selectedCredit.pricePerTon.toFixed(2)}
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Issuance Vintage
+                    </Text>
+                    <Text variant="small" as="span" className="font-mono">
+                      {selectedCredit.vintage} (
+                      {getVintageAssessment(selectedCredit.vintage).remainingValidityLabel})
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="font-semibold">
+                      Asset Code
+                    </Text>
+                    <Text variant="small" as="span" className="font-mono">
+                      {selectedCredit.assetCode}
+                    </Text>
+                  </div>
+                </CardContent>
+              </Card>
+              <VintageComplianceNotice vintageYear={selectedCredit.vintage} />
+            </>
           )}
 
           <div>
@@ -293,7 +371,7 @@ function RetireSelectionContent(): JSX.Element {
             )}
           </div>
 
-          {activeCredits.length === 0 && !isLoading && (
+          {activeCredits.length === 0 && !isLoading && !error && (
             <div className="rounded-lg border border-muted bg-muted/30 p-4">
               <Text variant="small" as="p" className="text-muted-foreground">
                 No active credits available to retire. Purchase credits to get started.

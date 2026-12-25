@@ -3,10 +3,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   VOLUNTEER_ROLES,
+  type AttendanceRecord,
   type EventPhoto,
   type PlantingEvent,
+  type TreeTag,
   type Volunteer,
 } from '@/lib/volunteers/schema';
+import QRCodeScanner from '@/components/QRCodeScanner';
+import { QrCode } from '@/components/atoms/QrCode';
 
 const field = 'w-full rounded-lg border border-gray-300 bg-white p-3 text-gray-900';
 const button = 'rounded-lg bg-stellar-purple px-4 py-2 font-medium text-white disabled:opacity-50';
@@ -32,6 +36,8 @@ export function VolunteerCoordination() {
   const [selected, setSelected] = useState<PlantingEvent | null>(null);
   const [volunteers, setVolunteers] = useState<Volunteer[]>([]);
   const [photos, setPhotos] = useState<EventPhoto[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [treeTags, setTreeTags] = useState<TreeTag[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -69,6 +75,18 @@ export function VolunteerCoordination() {
     } catch {
       setPhotos([]);
     }
+    try {
+      const passes = await api<{ attendance: AttendanceRecord[] }>(`/${id}/attendance`);
+      setAttendance(passes.attendance ?? []);
+    } catch {
+      setAttendance([]);
+    }
+    try {
+      const tags = await api<{ treeTags: TreeTag[] }>(`/${id}/tree-tags`);
+      setTreeTags(tags.treeTags ?? []);
+    } catch {
+      setTreeTags([]);
+    }
   }
   async function signIn() {
     const { requestAccess, signMessage } = await import('@stellar/freighter-api');
@@ -97,8 +115,16 @@ export function VolunteerCoordination() {
   }
   const coordinator = Boolean(wallet && selected?.coordinator_wallet === wallet);
   const own = volunteers.find((volunteer) => volunteer.wallet === wallet);
+  const ownAttendance = attendance.find((record) => record.wallet === wallet);
+  const ownPass = own?.attendance_qr ?? ownAttendance?.qr_payload ?? null;
+  const ownCheckedIn = own?.checked_in_at ?? ownAttendance?.checked_in_at ?? null;
   const ended = Boolean(selected && new Date(selected.ends_at).getTime() <= Date.now());
   const started = Boolean(selected && new Date(selected.starts_at).getTime() <= Date.now());
+  const activityOpen = Boolean(
+    selected &&
+    Date.now() >= new Date(selected.starts_at).getTime() - 30 * 60 * 1000 &&
+    Date.now() <= new Date(selected.ends_at).getTime()
+  );
   const signedUpCount = selected?.volunteer_count ?? 0;
   const full = Boolean(selected && signedUpCount >= selected.capacity);
 
@@ -163,6 +189,82 @@ export function VolunteerCoordination() {
     await api(`/${selected.id}`, { method: 'PATCH', body: JSON.stringify(input) });
     await loadEvent(selected.id);
     setNotice('Volunteer record updated.');
+  }
+  function checkIn(code: string) {
+    if (!selected) return;
+    void act(async () => {
+      const data = await api<{ attendance: AttendanceRecord }>(`/${selected.id}/attendance`, {
+        method: 'POST',
+        body: JSON.stringify({ code }),
+      });
+      setAttendance((previous) => {
+        const index = previous.findIndex((record) => record.id === data.attendance.id);
+        if (index === -1) return [data.attendance, ...previous];
+        const next = [...previous];
+        next[index] = data.attendance;
+        return next;
+      });
+      setVolunteers((previous) =>
+        previous.map((volunteer) =>
+          volunteer.id === data.attendance.volunteer_id
+            ? { ...volunteer, checked_in_at: data.attendance.checked_in_at }
+            : volunteer
+        )
+      );
+      setNotice(`${data.attendance.name} checked in.`);
+    });
+  }
+  function tagTree(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    if (!selected) return;
+    const species = String(form.get('species') ?? '').trim();
+    const volunteerId = String(form.get('volunteerId') ?? '').trim();
+    const planterWallet = String(form.get('planterWallet') ?? '').trim();
+    const notes = String(form.get('notes') ?? '').trim();
+    const payload: Record<string, unknown> = { species };
+    if (volunteerId) payload.volunteerId = volunteerId;
+    else if (planterWallet) payload.planterWallet = planterWallet;
+    if (notes) payload.notes = notes;
+    void act(async () => {
+      const data = await api<{ treeTag: TreeTag }>(`/${selected.id}/tree-tags`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setTreeTags((previous) => [data.treeTag, ...previous]);
+      formElement.reset();
+      if (data.treeTag.chain_status === 'confirmed') {
+        setNotice(
+          `Tree ${data.treeTag.asset_id} tagged and registered on ${data.treeTag.chain_network}.`
+        );
+      } else {
+        setError(
+          `Tree ${data.treeTag.asset_id} was tagged, but on-chain registration failed: ${
+            data.treeTag.chain_error ?? 'please retry'
+          }`
+        );
+      }
+    });
+  }
+  function retryTreeTag(tagId: string) {
+    if (!selected) return;
+    void act(async () => {
+      const data = await api<{ treeTag: TreeTag }>(`/${selected.id}/tree-tags`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action: 'register', tagId }),
+      });
+      setTreeTags((previous) =>
+        previous.map((tag) => (tag.id === data.treeTag.id ? data.treeTag : tag))
+      );
+      if (data.treeTag.chain_status === 'confirmed') {
+        setNotice(`Tree ${data.treeTag.asset_id} registered on-chain.`);
+      } else {
+        setError(
+          `On-chain registration still failed: ${data.treeTag.chain_error ?? 'please try again'}`
+        );
+      }
+    });
   }
 
   return (
@@ -336,6 +438,36 @@ export function VolunteerCoordination() {
                 <h3 className="font-semibold">Planting-day briefing</h3>
                 <p className="whitespace-pre-wrap">{selected.briefing}</p>
               </div>
+              {own && ownPass && (
+                <div className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-bold">Your attendance pass</h3>
+                  <p className="text-sm text-gray-600">
+                    Show this QR code to the event coordinator when you arrive on site.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <QrCode value={ownPass} size={144} />
+                    <div className="min-w-0 space-y-1">
+                      <p className="break-all font-mono text-xs text-gray-600">{ownPass}</p>
+                      <p className="text-sm">
+                        {ownCheckedIn ? `Checked in ${date(ownCheckedIn)}` : 'Not checked in yet'}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+              {coordinator && activityOpen && (
+                <div className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-bold">QR attendance check-in</h3>
+                  <p className="text-sm text-gray-600">
+                    Scan a volunteer&apos;s attendance pass to record their arrival.
+                  </p>
+                  <QRCodeScanner
+                    autoStart={false}
+                    manualLabel="Attendance QR code or pass token"
+                    onResult={(result) => checkIn('url' in result ? result.url : result.address)}
+                  />
+                </div>
+              )}
               {!own && !started && !full && (
                 <form onSubmit={join} className="space-y-3">
                   <h3 className="font-bold">Join this event</h3>
@@ -407,6 +539,11 @@ export function VolunteerCoordination() {
                     <p>{roleLabel(volunteer.role)}</p>
                   )}
                   <p className="text-sm">
+                    {volunteer.checked_in_at
+                      ? `Checked in ${date(volunteer.checked_in_at)}`
+                      : 'Not checked in'}
+                  </p>
+                  <p className="text-sm">
                     {volunteer.confirmation_sent_at
                       ? 'Confirmation email sent'
                       : 'Confirmation email pending'}
@@ -464,6 +601,103 @@ export function VolunteerCoordination() {
                   )}
                 </div>
               ))}
+              {coordinator && activityOpen && (
+                <form onSubmit={tagTree} className="space-y-3 rounded-lg border p-4">
+                  <h3 className="font-bold">Tag planted trees</h3>
+                  <p className="text-sm text-gray-600">
+                    Generate a unique tree asset identifier and QR tag for each tree planted during
+                    this workday. Tags are registered with the Soroban tree registry.
+                  </p>
+                  <label className="block">
+                    Tree species
+                    <input className={field} name="species" required maxLength={100} />
+                  </label>
+                  <label className="block">
+                    Planted by volunteer (optional)
+                    <select className={field} name="volunteerId">
+                      <option value="">Coordinator or unregistered planter</option>
+                      {volunteers.map((volunteer) => (
+                        <option key={volunteer.id} value={volunteer.id}>
+                          {volunteer.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block">
+                    Planter wallet (optional)
+                    <input
+                      className={field}
+                      name="planterWallet"
+                      placeholder="G..."
+                      maxLength={56}
+                    />
+                  </label>
+                  <label className="block">
+                    Notes (optional)
+                    <textarea className={field} name="notes" maxLength={500} rows={2} />
+                  </label>
+                  <button disabled={busy} className={button}>
+                    Generate tree tag
+                  </button>
+                </form>
+              )}
+              {treeTags.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="font-bold">Tree tags ({treeTags.length})</h3>
+                  {treeTags.map((tag) => (
+                    <div
+                      key={tag.id}
+                      className="grid gap-3 rounded-lg border p-4 sm:grid-cols-[auto_1fr]"
+                    >
+                      <QrCode value={tag.qr_payload} size={112} />
+                      <div className="min-w-0 space-y-1">
+                        <p className="break-all font-semibold">{tag.asset_id}</p>
+                        <p className="text-sm">
+                          {tag.species} · Planter {tag.planter_wallet}
+                        </p>
+                        <p className="break-all font-mono text-xs text-gray-600">
+                          {tag.qr_payload}
+                        </p>
+                        <p className="text-sm">
+                          Chain: {tag.chain_network} ·{' '}
+                          {tag.chain_status === 'confirmed'
+                            ? 'Registered on-chain'
+                            : tag.chain_status === 'failed'
+                              ? 'Registration failed'
+                              : 'Registration pending'}
+                        </p>
+                        {tag.tree_registry_id !== null && (
+                          <p className="text-sm">Tree registry #{tag.tree_registry_id}</p>
+                        )}
+                        {tag.chain_tx_hash && (
+                          <a
+                            className="block break-all text-sm underline"
+                            href={`https://stellar.expert/explorer/${tag.chain_network}/tx/${tag.chain_tx_hash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            View transaction {tag.chain_tx_hash}
+                          </a>
+                        )}
+                        {tag.chain_error && (
+                          <p role="alert" className="text-sm text-red-700">
+                            {tag.chain_error}
+                          </p>
+                        )}
+                        {coordinator && tag.chain_status !== 'confirmed' && (
+                          <button
+                            disabled={busy}
+                            className={button}
+                            onClick={() => retryTreeTag(tag.id)}
+                          >
+                            Retry on-chain registration
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
               {coordinator && ended && (
                 <form onSubmit={uploadPhoto} className="space-y-3 rounded-lg border p-4">
                   <h3 className="font-bold">Post-event photos</h3>

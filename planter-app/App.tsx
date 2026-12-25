@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as Location from 'expo-location';
 import { StyleSheet, Text, View, Button, Image, Switch, ScrollView, TextInput } from 'react-native';
 import { useEffect, useState } from 'react';
+import SurvivalBadges from './SurvivalBadges';
 
 export default function App() {
   const [photoUri, setPhotoUri] = useState<string | null>(null);
@@ -88,13 +89,17 @@ export default function App() {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Photo Uploads</Text>
         <Button title="Take/Upload Photo" onPress={handleUploadPhoto} />
-        {photoUri && <Image source={{ uri: photoUri }} style={styles.image} />}
+        {photoUri && (
+          <Image source={{ uri: photoUri }} style={styles.image} alt="Uploaded planting photo" />
+        )}
       </View>
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Offline Progress Tracking</Text>
         <Button title="Force Sync Now" onPress={handleSyncProgress} disabled={isOffline} />
       </View>
+
+      <SurvivalBadges />
 
       <StatusBar style="auto" />
     </ScrollView>

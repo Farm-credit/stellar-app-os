@@ -13,7 +13,7 @@ use soroban_sdk::{
 };
 
 pub const MIN_CONTRIBUTION: i128 = 1;
-pub const MAX_MICRO_CONTRIBUTION: i128 = 100_000_000;
+pub const MAX_MICRO_CONTRIBUTION: i128 = 250_000_000;
 pub const MAX_BENEFACTORS: u32 = 100;
 pub const MAX_TOTAL_SHARES: i128 = 1_000_000_000;
 pub const REFUND_GRACE_SECONDS: u64 = 7 * 24 * 60 * 60;
@@ -202,6 +202,17 @@ pub struct SharesTransferred {
     #[topic]
     pub from: Address,
     pub to: Address,
+    pub shares: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CertificateRedeemed {
+    #[topic]
+    pub token_id: u64,
+    #[topic]
+    pub owner: Address,
+    pub plot_id: u32,
     pub shares: i128,
 }
 
@@ -638,6 +649,42 @@ impl ImpactCertificateFractionalization {
             shares,
         }
         .publish(&env);
+    }
+
+    /// Recombines a full set of fractional shares into the underlying NFT-style
+    /// certificate and burns the fractional position. Only the owner of a
+    /// certificate holding every share of its plot may redeem it.
+    pub fn redeem_certificate(env: Env, owner: Address, token_id: u64) -> ShareCertificate {
+        owner.require_auth();
+        let certificate = load_certificate(&env, token_id);
+        if certificate.owner != owner {
+            fail(&env, ImpactFractionError::NotCertificateOwner);
+        }
+        let plot = load_plot(&env, certificate.plot_id);
+        if certificate.shares < plot.total_shares {
+            fail(&env, ImpactFractionError::InsufficientShares);
+        }
+
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Certificate(token_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::CertificateOf(certificate.plot_id, owner.clone()));
+
+        CertificateRedeemed {
+            token_id,
+            owner,
+            plot_id: certificate.plot_id,
+            shares: certificate.shares,
+        }
+        .publish(&env);
+        certificate
+    }
+
+    /// Alias for [`Self::redeem_certificate`] used by marketplace clients.
+    pub fn recombine_fractions(env: Env, owner: Address, token_id: u64) -> ShareCertificate {
+        Self::redeem_certificate(env, owner, token_id)
     }
 
     pub fn get_plot(env: Env, plot_id: u32) -> Plot {

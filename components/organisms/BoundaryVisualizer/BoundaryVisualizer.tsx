@@ -76,10 +76,12 @@ export interface PerimeterVerificationPayload {
   perimeterMeters: number;
   inExpectedBoundary: boolean | null;
   parsedLog: ParsedFlightLog;
+  /** Original upload text, sent to the server for independent reparsing. */
+  sourceContent: string;
 }
 
 export interface PerimeterVerificationReceipt {
-  transactionHash?: string;
+  transactionHash: string;
   verifiedAt?: string;
   message?: string;
 }
@@ -379,6 +381,7 @@ function BoundaryVisualizerInner({
   const [isParsing, setIsParsing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [parsedLog, setParsedLog] = useState<ParsedFlightLog | null>(null);
+  const [sourceContent, setSourceContent] = useState<string | null>(null);
   const [parseError, setParseError] = useState<{ code?: string; message: string } | null>(null);
 
   const [zoom, setZoom] = useState(1);
@@ -391,7 +394,7 @@ function BoundaryVisualizerInner({
     labels: true,
   });
 
-  const [verifyStatus, setVerifyStatus] = useState<'idle' | 'verifying' | 'verified' | 'error'>(
+  const [verifyStatus, setVerifyStatus] = useState<'idle' | 'verifying' | 'prepared' | 'verified' | 'error'>(
     'idle'
   );
   const [verifyMessage, setVerifyMessage] = useState<string | null>(null);
@@ -400,6 +403,7 @@ function BoundaryVisualizerInner({
 
   const processRawContent = useCallback(
     (content: string, fileName?: string) => {
+      setSourceContent(content);
       setIsParsing(true);
       setParseError(null);
       setSelectedPoint(null);
@@ -512,6 +516,7 @@ function BoundaryVisualizerInner({
 
   const handleReset = (): void => {
     setParsedLog(null);
+    setSourceContent(null);
     setParseError(null);
     setSelectedPoint(null);
     setZoom(1);
@@ -562,20 +567,26 @@ function BoundaryVisualizerInner({
       perimeterMeters: parsedLog.metrics.totalPerimeterMeters,
       inExpectedBoundary: comparison ? comparison.status !== 'disjoint' : null,
       parsedLog,
+      sourceContent: sourceContent ?? '',
     };
 
     try {
       if (onVerifyPerimeter) {
         const receipt = await onVerifyPerimeter(payload);
+        if (!receipt.transactionHash || !/^[0-9a-f]{64}$/i.test(receipt.transactionHash)) {
+          throw new Error('Verifier did not return a confirmed Stellar transaction hash.');
+        }
         setVerifyStatus('verified');
-        setVerifyTxHash(receipt.transactionHash ?? null);
+        setVerifyTxHash(receipt.transactionHash);
         setVerifyMessage(
           receipt.message ?? 'Plot perimeter commitment verified against Stellar/Soroban.'
         );
       } else {
-        setVerifyStatus('verified');
+        // Preparing a payload is not an on-chain verification. Only the injected
+        // verifier callback can produce a verified state and transaction receipt.
+        setVerifyStatus('prepared');
         setVerifyMessage(
-          `Perimeter commitment ${parsedLog.perimeterCommitmentHash.slice(0, 12)}… prepared for Stellar ${network}.`
+          `Commitment prepared for Stellar ${network}; no Soroban verifier is connected, so no transaction was submitted.`
         );
       }
     } catch (err: unknown) {
@@ -641,7 +652,7 @@ function BoundaryVisualizerInner({
           </div>
           <p className="text-xs text-muted-foreground">
             Upload a KML or GeoJSON drone flight log to map plot perimeter polygons, inspect
-            telemetry, and generate a deterministic Soroban verification commitment.
+            telemetry, and generate a deterministic perimeter commitment for downstream verification.
           </p>
         </div>
 
@@ -1314,13 +1325,16 @@ function BoundaryVisualizerInner({
                   ) : (
                     <>
                       <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                      Verify Plot Perimeter on Stellar
+                      {onVerifyPerimeter ? 'Verify Plot Perimeter on Stellar' : 'Prepare Perimeter Commitment'}
                     </>
                   )}
                 </Button>
 
-                {verifyStatus === 'verified' && verifyMessage && (
-                  <p role="status" className="text-xs font-medium text-stellar-green">
+                {(verifyStatus === 'verified' || verifyStatus === 'prepared') && verifyMessage && (
+                  <p role="status" className={cn(
+                      'text-xs font-medium',
+                      verifyStatus === 'verified' ? 'text-stellar-green' : 'text-muted-foreground'
+                    )}>
                     {verifyMessage}
                     {verifyTxHash ? ` (Tx: ${verifyTxHash})` : ''}
                   </p>

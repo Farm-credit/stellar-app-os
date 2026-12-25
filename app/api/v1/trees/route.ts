@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
 import { MemoryRateLimiter } from '@/lib/rate-limit';
+import { enforceMeteredAccess, type MeteredResource } from '@/packages/x402-stellar/src';
 
 // Shared rate limiter for the public v1 API.
 // Keyed by API key / OAuth subject. Adjust limits per plan as needed.
@@ -7,6 +8,13 @@ const limiter = new MemoryRateLimiter({
   windowMs: 60_000,
   max: 120,
 });
+
+// x402 billing (Issue #2017): price of a single unauthenticated request to
+// this endpoint when settled with an X-PAYMENT Stellar proof.
+export const TREES_METERED_RESOURCE: MeteredResource = {
+  resource: 'GET /api/v1/trees',
+  priceXlm: '0.001',
+};
 
 export interface AuthContext {
   subject: string;
@@ -40,7 +48,7 @@ export function authenticate(req: NextRequest): AuthContext | null {
  * rate-limit response headers (RateLimit-* and Retry-After).
  */
 export function applyRateLimit(
-  ctx: AuthContext,
+  ctx: AuthContext
 ): { ok: true; headers: Record<string, string> } | { ok: false; headers: Record<string, string> } {
   const result = limiter.check(ctx.subject);
   const resetSeconds = Math.max(0, Math.ceil((result.resetAt - Date.now()) / 1000));
@@ -59,14 +67,55 @@ export function applyRateLimit(
 export function unauthorized(): NextResponse {
   return NextResponse.json(
     { error: 'unauthorized', message: 'Provide a valid OAuth2 bearer token or X-API-Key header.' },
-    { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } },
+    { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } }
   );
+}
+
+/** Whether the request presented any credential (even an invalid one). */
+export function hasCredentials(req: NextRequest): boolean {
+  return req.headers.has('x-api-key') || req.headers.has('authorization');
+}
+
+export interface MeteredAuthContext {
+  ctx: AuthContext;
+  /** Extra response headers (e.g. X-PAYMENT-RESPONSE receipt). */
+  headers: Record<string, string>;
+}
+
+/**
+ * Authenticate a request for a metered endpoint (Issue #2017).
+ *
+ * Resolution order:
+ *   1. valid API key / OAuth bearer token  -> authenticated as usual
+ *   2. credentials present but invalid     -> 401 unauthorized
+ *   3. no credentials                      -> x402 billing gate:
+ *      verified X-PAYMENT proof unlocks the endpoint (and logs settlement),
+ *      otherwise HTTP 402 with payment instructions.
+ */
+export async function authenticateMetered(
+  req: NextRequest,
+  metered: MeteredResource
+): Promise<MeteredAuthContext | NextResponse> {
+  const ctx = authenticate(req);
+  if (ctx) return { ctx, headers: {} };
+
+  if (hasCredentials(req)) return unauthorized();
+
+  const access = await enforceMeteredAccess(req.headers, metered);
+  if (!access.ok) {
+    return NextResponse.json(access.body, { status: access.status, headers: access.headers });
+  }
+
+  return {
+    ctx: { subject: `x402:${access.payment.payer}`, plan: 'pro' },
+    headers: access.headers,
+  };
 }
 
 export function rateLimited(headers: Record<string, string>): NextResponse {
   return NextResponse.json(
     { error: 'rate_limited', message: 'Quota exceeded. Retry later.' },
-    { status: 429, headers },
+    { status: 429, headers }
   );
 }
 
@@ -90,17 +139,18 @@ export interface PublicTreeRecord {
 }
 
 export async function GET(req: NextRequest): Promise<NextResponse> {
-  const ctx = authenticate(req);
-  if (!ctx) return unauthorized();
+  const auth = await authenticateMetered(req, TREES_METERED_RESOURCE);
+  if (auth instanceof NextResponse) return auth;
 
-  const rl = applyRateLimit(ctx);
-  if (!rl.ok) return rateLimited(rl.headers);
+  const rl = applyRateLimit(auth.ctx);
+  if (!rl.ok) return rateLimited({ ...rl.headers, ...auth.headers });
+  const headers = { ...rl.headers, ...auth.headers };
 
   const { searchParams } = new URL(req.url);
   const page = Math.max(1, Number.parseInt(searchParams.get('page') ?? '1', 10) || 1);
   const perPage = Math.min(
     100,
-    Math.max(1, Number.parseInt(searchParams.get('per_page') ?? '20', 10) || 20),
+    Math.max(1, Number.parseInt(searchParams.get('per_page') ?? '20', 10) || 20)
   );
   const species = searchParams.get('species');
   const project = searchParams.get('project');
@@ -153,6 +203,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
         total_pages: Math.max(1, Math.ceil(total / perPage)),
       },
     },
-    { status: 200, headers: rl.headers },
+    { status: 200, headers }
   );
 }

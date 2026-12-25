@@ -503,4 +503,376 @@ mod integration_tests {
 
         println!("\n✅ Oracle system working correctly");
     }
+
+    // =========================================================================
+    // Cross-contract integration tests: carbon-dex <-> tree-token
+    // =========================================================================
+
+    mod dex_flow {
+        use carbon_dex::{CarbonDex, CarbonDexClient, Error as DexError};
+        use soroban_sdk::{
+            testutils::Address as _,
+            token, Address, Env,
+        };
+        use tree_token::{TreeToken, TreeTokenClient};
+
+        const INITIAL_TREE_SUPPLY: i128 = 1_000_000_000_000;
+        const LIQUIDITY_XLM: i128 = 1_000_000;
+        const LIQUIDITY_TREE: i128 = 1_000_000;
+        const SWAP_IN: i128 = 10_000;
+        const FEE_BPS: u32 = 30; // 0.30%
+
+        struct DexTest {
+            env: Env,
+            admin: Address,
+            lp: Address,
+            trader: Address,
+            xlm: Address,
+            tree: Address,
+            dex: CarbonDexClient<'static>,
+            tree_token: TreeTokenClient<'static>,
+        }
+
+        impl DexTest {
+            fn setup() -> Self {
+                let env = Env::default();
+                env.mock_all_auths();
+
+                let admin = Address::generate(&env);
+                let lp = Address::generate(&env);
+                let trader = Address::generate(&env);
+
+                // Real tree-token contract
+                let tree_token_id = env.register_contract(None, TreeToken);
+                let tree_token = TreeTokenClient::new(&env, &tree_token_id);
+                tree_token.initialize(&admin, &INITIAL_TREE_SUPPLY);
+
+                // SAC asset used as the paired reserve
+                let xlm = env
+                    .register_stellar_asset_contract_v2(admin.clone())
+                    .address();
+
+                // Fund participants
+                token::StellarAssetClient::new(&env, &xlm)
+                    .mint(&lp, &(LIQUIDITY_XLM * 10));
+                token::StellarAssetClient::new(&env, &xlm)
+                    .mint(&trader, &(SWAP_IN * 10));
+                tree_token.mint(&lp, &(LIQUIDITY_TREE * 10));
+                tree_token.mint(&trader, &(SWAP_IN * 10));
+
+                // Deploy carbon-dex
+                let dex_id = env.register_contract(None, CarbonDex);
+                let dex = CarbonDexClient::new(&env, &dex_id);
+                dex.initialize(&admin, &FEE_BPS);
+
+                Self {
+                    env,
+                    admin,
+                    lp,
+                    trader,
+                    xlm,
+                    tree: tree_token_id,
+                    dex,
+                    tree_token,
+                }
+            }
+
+            fn reserves(&self) -> (i128, i128) {
+                self.dex.get_reserves(&self.xlm, &self.tree)
+            }
+        }
+
+        #[test]
+        fn test_add_liquidity_mints_lp_shares() {
+            let t = DexTest::setup();
+
+            let shares = t.dex.add_liquidity(
+                &t.lp,
+                &t.xlm,
+                &t.tree,
+                &LIQUIDITY_XLM,
+                &LIQUIDITY_TREE,
+            );
+
+            assert!(shares > 0, "LP shares must be minted");
+            assert_eq!(t.dex.lp_balance(&t.lp), shares);
+
+            let (rx, ry) = t.reserves();
+            assert_eq!(rx, LIQUIDITY_XLM);
+            assert_eq!(ry, LIQUIDITY_TREE);
+
+            // Real token balances moved into the pool
+            assert_eq!(
+                token::Client::new(&t.env, &t.xlm).balance(&t.dex.address),
+                LIQUIDITY_XLM
+            );
+            assert_eq!(
+                t.tree_token.balance(&t.dex.address),
+                LIQUIDITY_TREE
+            );
+        }
+
+        #[test]
+        fn test_swap_preserves_k_invariant_and_accrues_protocol_fee() {
+            let t = DexTest::setup();
+
+            t.dex.add_liquidity(
+                &t.lp,
+                &t.xlm,
+                &t.tree,
+                &LIQUIDITY_XLM,
+                &LIQUIDITY_TREE,
+            );
+
+            let (rx_before, ry_before) = t.reserves();
+            let k_before = rx_before * ry_before;
+
+            let trader_tree_before = t.tree_token.balance(&t.trader);
+            let amount_out = t.dex.swap(
+                &t.trader,
+                &t.xlm,
+                &t.tree,
+                &SWAP_IN,
+                &1, // permissive slippage bound
+            );
+
+            assert!(amount_out > 0, "swap must return a positive amount");
+            assert_eq!(
+                t.tree_token.balance(&t.trader) - trader_tree_before,
+                amount_out
+            );
+
+            let (rx_after, ry_after) = t.reserves();
+            assert_eq!(rx_after, rx_before + SWAP_IN);
+            assert_eq!(ry_after, ry_before - amount_out);
+
+            // Constant product invariant must never decrease
+            let k_after = rx_after * ry_after;
+            assert!(
+                k_after >= k_before,
+                "k invariant violated: {} < {}",
+                k_after,
+                k_before
+            );
+
+            // Protocol fee accrual is non-negative and bounded by the fee bps
+            let accrued = t.dex.protocol_fees(&t.xlm);
+            let max_fee = SWAP_IN * (FEE_BPS as i128) / 10_000;
+            assert!(accrued >= 0);
+            assert!(accrued <= max_fee);
+        }
+
+        #[test]
+        fn test_swap_rejects_slippage_violation() {
+            let t = DexTest::setup();
+
+            t.dex.add_liquidity(
+                &t.lp,
+                &t.xlm,
+                &t.tree,
+                &LIQUIDITY_XLM,
+                &LIQUIDITY_TREE,
+            );
+
+            let impossible_min = LIQUIDITY_TREE; // far above any achievable output
+            let err = t
+                .dex
+                .try_swap(&t.trader, &t.xlm, &t.tree, &SWAP_IN, &impossible_min)
+                .err()
+                .expect("swap must fail when min_amount_out cannot be met");
+
+            assert_eq!(err, Some(DexError::SlippageExceeded));
+
+            // Pool state untouched after a rejected swap
+            let (rx, ry) = t.reserves();
+            assert_eq!(rx, LIQUIDITY_XLM);
+            assert_eq!(ry, LIQUIDITY_TREE);
+        }
+
+        #[test]
+        fn test_swap_rejects_zero_liquidity_pool() {
+            let t = DexTest::setup();
+
+            // No liquidity added yet
+            let err = t
+                .dex
+                .try_swap(&t.trader, &t.xlm, &t.tree, &SWAP_IN, &1)
+                .err()
+                .expect("swap on empty pool must fail");
+
+            assert_eq!(err, Some(DexError::InsufficientLiquidity));
+        }
+
+        #[test]
+        fn test_remove_liquidity_returns_proportional_reserves() {
+            let t = DexTest::setup();
+
+            let shares = t.dex.add_liquidity(
+                &t.lp,
+                &t.xlm,
+                &t.tree,
+                &LIQUIDITY_XLM,
+                &LIQUIDITY_TREE,
+            );
+
+            // Swap first so reserves are asymmetric
+            t.dex.swap(&t.trader, &t.xlm, &t.tree, &SWAP_IN, &1);
+            let (rx, ry) = t.reserves();
+
+            let xlm_before = token::Client::new(&t.env, &t.xlm).balance(&t.lp);
+            let tree_before = t.tree_token.balance(&t.lp);
+
+            let (out_x, out_y) = t.dex.remove_liquidity(&t.lp, &shares);
+
+            // Full withdrawal returns the entire reserve proportionally
+            assert_eq!(out_x, rx);
+            assert_eq!(out_y, ry);
+            assert_eq!(
+                token::Client::new(&t.env, &t.xlm).balance(&t.lp) - xlm_before,
+                out_x
+            );
+            assert_eq!(t.tree_token.balance(&t.lp) - tree_before, out_y);
+            assert_eq!(t.dex.lp_balance(&t.lp), 0);
+        }
+    }
+
+    // =========================================================================
+    // Cross-contract integration tests: public-seal & sponsor-receipt
+    // =========================================================================
+
+    mod seal_and_receipt_flow {
+        use public_seal::{Error as SealError, PublicSeal, PublicSealClient};
+        use soroban_sdk::{
+            testutils::Address as _,
+            Address, BytesN, Env,
+        };
+        use sponsor_receipt::{
+            Error as ReceiptError, SponsorReceipt, SponsorReceiptClient,
+        };
+
+        fn hash(env: &Env, seed: u8) -> BytesN<32> {
+            BytesN::from_array(env, &[seed; 32])
+        }
+
+        #[test]
+        fn test_seal_issuance_lookup_and_revocation() {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let admin = Address::generate(&env);
+            let issuer = Address::generate(&env);
+            let holder = Address::generate(&env);
+
+            let seal_id = env.register_contract(None, PublicSeal);
+            let seal = PublicSealClient::new(&env, &seal_id);
+            seal.initialize(&admin);
+
+            let metadata = hash(&env, 0x11);
+            let issued = seal.issue_seal(&issuer, &holder, &metadata);
+            assert!(issued > 0);
+
+            // Verification lookup succeeds for the issued seal
+            let record = seal.get_seal(&issued).expect("seal must exist");
+            assert_eq!(record.metadata_hash, metadata);
+            assert_eq!(record.holder, holder);
+            assert!(!record.revoked);
+
+            assert!(seal.verify_seal(&issued, &metadata));
+
+            // Tampered metadata hash must fail verification
+            let tampered = hash(&env, 0x22);
+            assert!(!seal.verify_seal(&issued, &tampered));
+
+            // Revocation flips status and blocks verification
+            seal.revoke_seal(&issuer, &issued);
+            let revoked = seal.get_seal(&issued).expect("seal still exists");
+            assert!(revoked.revoked);
+            assert!(!seal.verify_seal(&issued, &metadata));
+
+            // Double revocation is rejected with an explicit error code
+            let err = seal
+                .try_revoke_seal(&issuer, &issued)
+                .err()
+                .expect("double revocation must fail");
+            assert_eq!(err, Some(SealError::AlreadyRevoked));
+        }
+
+        #[test]
+        fn test_seal_unknown_id_lookup_fails() {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let admin = Address::generate(&env);
+            let seal_id = env.register_contract(None, PublicSeal);
+            let seal = PublicSealClient::new(&env, &seal_id);
+            seal.initialize(&admin);
+
+            let err = seal
+                .try_get_seal(&999)
+                .err()
+                .expect("unknown seal lookup must fail");
+            assert_eq!(err, Some(SealError::NotFound));
+        }
+
+        #[test]
+        fn test_receipt_issuance_lookup_and_tamper_detection() {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let admin = Address::generate(&env);
+            let sponsor = Address::generate(&env);
+            let recipient = Address::generate(&env);
+
+            let receipt_id = env.register_contract(None, SponsorReceipt);
+            let receipts = SponsorReceiptClient::new(&env, &receipt_id);
+            receipts.initialize(&admin);
+
+            let payload = hash(&env, 0x33);
+            let receipt = receipts.issue_receipt(&sponsor, &recipient, &payload);
+            assert!(receipt > 0);
+
+            // Deterministic receipt hash: same inputs produce the same hash
+            let expected = receipts.compute_receipt_hash(&sponsor, &recipient, &payload);
+            let stored = receipts.get_receipt(&receipt).expect("receipt must exist");
+            assert_eq!(stored.receipt_hash, expected);
+            assert_eq!(stored.sponsor, sponsor);
+            assert_eq!(stored.recipient, recipient);
+
+            // Verification succeeds with the original payload
+            assert!(receipts.verify_receipt(&receipt, &payload));
+
+            // Tampered payload fails verification
+            let tampered = hash(&env, 0x44);
+            assert!(!receipts.verify_receipt(&receipt, &tampered));
+
+            // Revocation is recorded and blocks verification
+            receipts.revoke_receipt(&sponsor, &receipt);
+            let revoked = receipts.get_receipt(&receipt).expect("receipt still exists");
+            assert!(revoked.revoked);
+            assert!(!receipts.verify_receipt(&receipt, &payload));
+
+            let err = receipts
+                .try_revoke_receipt(&sponsor, &receipt)
+                .err()
+                .expect("double revocation must fail");
+            assert_eq!(err, Some(ReceiptError::AlreadyRevoked));
+        }
+
+        #[test]
+        fn test_receipt_unknown_id_lookup_fails() {
+            let env = Env::default();
+            env.mock_all_auths();
+
+            let admin = Address::generate(&env);
+            let receipt_id = env.register_contract(None, SponsorReceipt);
+            let receipts = SponsorReceiptClient::new(&env, &receipt_id);
+            receipts.initialize(&admin);
+
+            let err = receipts
+                .try_get_receipt(&999)
+                .err()
+                .expect("unknown receipt lookup must fail");
+            assert_eq!(err, Some(ReceiptError::NotFound));
+        }
+    }
 }

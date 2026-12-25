@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { useWalletContext } from '@/contexts/WalletContext';
+import { authenticateFreighter } from '@/lib/auth/authenticateFreighter';
 import { Send, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/atoms/Button';
 import { Text } from '@/components/atoms/Text';
@@ -30,6 +32,8 @@ export function ReviewForm({ planterId, planterName, onReviewSubmitted }: Review
   const [comment, setComment] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { wallet } = useWalletContext();
 
   const handleCategoryChange = (category: ReviewCategory, value: number) => {
     setCategoryRatings((prev) => ({ ...prev, [category]: value }));
@@ -37,30 +41,57 @@ export function ReviewForm({ planterId, planterName, onReviewSubmitted }: Review
 
   const canSubmit = overallRating > 0 && comment.trim().length >= 10;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!canSubmit) {
       setError('Please provide a rating and at least 10 characters of feedback.');
       return;
     }
-
-    // Validate all categories have ratings
     const missingCategories = CATEGORIES.filter((cat) => categoryRatings[cat] === 0);
     if (missingCategories.length > 0) {
       setError('Please rate all categories before submitting.');
       return;
     }
+    if (!wallet?.publicKey || wallet.type !== 'freighter') {
+      setError('Connect a Freighter wallet to verify your identity before reviewing.');
+      return;
+    }
 
     setError('');
-    addPlanterReview({
-      planterId,
-      sponsorName: 'You',
-      rating: overallRating,
-      categoryRatings,
-      comment: comment.trim(),
-    });
+    setIsSubmitting(true);
+    try {
+      const token = await authenticateFreighter(wallet.publicKey);
+      const response = await fetch('/api/planters/reviews', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          planterId,
+          rating: overallRating,
+          quality: categoryRatings.quality,
+          responsiveness: categoryRatings.responsiveness,
+          treeHealth: categoryRatings.treeHealth,
+          comment: comment.trim(),
+        }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? 'Unable to submit your review.');
 
-    setSubmitted(true);
-    onReviewSubmitted?.();
+      addPlanterReview({
+        planterId,
+        sponsorName: 'You',
+        rating: overallRating,
+        categoryRatings,
+        comment: comment.trim(),
+      });
+      setSubmitted(true);
+      onReviewSubmitted?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to submit your review.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   if (submitted) {
@@ -149,12 +180,12 @@ export function ReviewForm({ planterId, planterName, onReviewSubmitted }: Review
         type="button"
         stellar="primary"
         onClick={handleSubmit}
-        disabled={!canSubmit}
+        disabled={!canSubmit || isSubmitting}
         className="gap-2"
         size="sm"
       >
         <Send className="h-4 w-4" aria-hidden />
-        Submit Review
+        {isSubmitting ? 'Verifying and submitting…' : 'Submit Review'}
       </Button>
     </div>
   );

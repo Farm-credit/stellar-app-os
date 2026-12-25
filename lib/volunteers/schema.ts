@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const VOLUNTEER_ROLES = ['digger', 'photographer', 'team-lead'] as const;
+export const STELLAR_WALLET_PATTERN = /^G[A-Z2-7]{55}$/;
 export const eventIdSchema = z.uuid();
 export const eventSchema = z
   .object({
@@ -35,6 +36,25 @@ export const updateSchema = z.discriminatedUnion('action', [
     minutes: z.number().int().min(1).max(1440),
   }),
 ]);
+export const attendanceCheckInSchema = z.object({
+  code: z.string().trim().min(16).max(300),
+});
+export const treeTagSchema = z.object({
+  species: z.string().trim().min(1).max(100),
+  volunteerId: z.uuid().optional(),
+  planterWallet: z
+    .string()
+    .trim()
+    .regex(STELLAR_WALLET_PATTERN, 'Enter a valid Stellar wallet address')
+    .optional(),
+  latitude: z.number().finite().min(-90).max(90).optional(),
+  longitude: z.number().finite().min(-180).max(180).optional(),
+  notes: z.string().trim().max(500).optional(),
+});
+export const treeTagActionSchema = z.object({
+  action: z.literal('register'),
+  tagId: z.uuid(),
+});
 
 export interface PlantingEvent {
   id: string;
@@ -61,6 +81,41 @@ export interface Volunteer {
   minutes: number | null;
   briefing_sent_at: string | null;
   confirmation_sent_at: string | null;
+  attendance_token?: string | null;
+  attendance_qr?: string | null;
+  checked_in_at?: string | null;
+}
+export interface AttendanceRecord {
+  id: string;
+  event_id: string;
+  volunteer_id: string;
+  wallet: string;
+  name: string;
+  role: (typeof VOLUNTEER_ROLES)[number];
+  qr_token: string;
+  qr_payload: string;
+  checked_in_at: string | null;
+  checked_in_by: string | null;
+  created_at: string;
+}
+export interface TreeTag {
+  id: string;
+  event_id: string;
+  asset_id: string;
+  species: string;
+  qr_payload: string;
+  volunteer_id: string | null;
+  planter_wallet: string;
+  latitude: number | null;
+  longitude: number | null;
+  notes: string | null;
+  created_by_wallet: string;
+  chain_network: 'testnet' | 'mainnet';
+  chain_status: 'pending' | 'confirmed' | 'failed';
+  tree_registry_id: number | null;
+  chain_tx_hash: string | null;
+  chain_error: string | null;
+  created_at: string;
 }
 export interface EventPhoto {
   id: string;

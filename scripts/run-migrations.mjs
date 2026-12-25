@@ -192,26 +192,34 @@ async function verifyMigrationChecksum(client, migrationFile, currentChecksum) {
  */
 function validateMigrations() {
   const migrationFiles = getMigrationFiles();
-  
   log('\n=== Validating Migration Files ===', colors.blue);
-  info(`Found ${migrationFiles.length} migration files`);
-  
-  let valid = true;
+  info(`Found ${migrationFiles.length} forward migration files (lexical filename order)`);
+  let valid = migrationFiles.length > 0;
+  const checksums = new Map();
+  const prefixes = new Map();
   for (const file of migrationFiles) {
     const filePath = path.join(MIGRATIONS_DIR, file);
     try {
+      if (!/^\d{3}[-_].+\.sql$/i.test(file)) throw new Error('expected a three-digit prefix and descriptive name');
       const content = fs.readFileSync(filePath, 'utf8');
-      const checksum = calculateChecksum(filePath);
+      if (!content.trim()) throw new Error('migration file is empty');
+      const checksum = crypto.createHash('sha256').update(content).digest('hex');
+      const earlier = checksums.get(checksum);
+      if (earlier) throw new Error(`duplicate SQL content also appears in ${earlier}`);
+      checksums.set(checksum, file);
+      const prefix = file.match(/^\d{3}/)?.[0];
+      if (prefix) prefixes.set(prefix, [...(prefixes.get(prefix) ?? []), file]);
       success(`${file} (${checksum.substring(0, 8)}...)`);
     } catch (err) {
       error(`${file}: ${err.message}`);
       valid = false;
     }
   }
-  
-  if (valid) {
-    success('All migration files are valid');
-  } else {
+  for (const [prefix, files] of prefixes) {
+    if (files.length > 1) warn(`Duplicate numeric prefix ${prefix}; deterministic order: ${files.join(', ')}`);
+  }
+  if (valid) success('Migration files are structurally valid; execution is covered by db:migrate:verify');
+  else {
     error('Some migration files are invalid');
     process.exit(1);
   }

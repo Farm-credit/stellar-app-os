@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { getPool } from '@/lib/db/client';
 import { RpcHealthMonitor } from '@/lib/monitor/rpc-health';
 import { networkConfig } from '@/lib/config/network';
+import { withObservability } from '@/lib/observability';
+import logger from '@/lib/logger';
 
 const HORIZON_PING_TIMEOUT_MS = 5_000;
 
@@ -78,19 +80,25 @@ async function checkRpcNodes(): Promise<{
   }
 }
 
-export async function GET() {
-  const [db, rpc, horizon] = await Promise.all([checkDb(), checkRpcNodes(), checkHorizon()]);
+export async function GET(request: Request) {
+  return withObservability(
+    { method: 'GET', route: '/api/healthz', headers: request.headers },
+    async () => {
+      const [db, rpc, horizon] = await Promise.all([checkDb(), checkRpcNodes(), checkHorizon()]);
 
-  const allOk = db.ok && rpc.ok && horizon.ok;
-  const status = allOk ? 200 : 503;
+      const allOk = db.ok && rpc.ok && horizon.ok;
+      const status = allOk ? 200 : 503;
 
-  return NextResponse.json(
-    {
-      status: allOk ? 'ok' : 'degraded',
-      timestamp: new Date().toISOString(),
-      checks: { db, rpc, horizon },
+      return NextResponse.json(
+        {
+          status: allOk ? 'ok' : 'degraded',
+          timestamp: new Date().toISOString(),
+          checks: { db, rpc, horizon },
+        },
+        { status }
+      );
     },
-    { status }
+    { logger }
   );
 }
 

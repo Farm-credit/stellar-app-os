@@ -95,7 +95,7 @@ export async function logPaymentOnChain(
   if (getRes.status === 'NOT_FOUND') {
     throw new Error(
       `log_payment confirmation timed out after ${attempts} getTransaction attempt(s) ` +
-        `(maxAttempts=\( {maxAttempts}, timeoutMs= \){timeoutMs}, hash=${sendRes.hash})`
+        `(maxAttempts=${maxAttempts}, timeoutMs=${timeoutMs}, hash=${sendRes.hash})`
     );
   }
 

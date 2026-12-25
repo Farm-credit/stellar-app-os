@@ -1,3 +1,4 @@
+import { StrKey } from '@stellar/stellar-sdk';
 import type {
   BenefactorLandingConfig,
   BenefactorLandingPageData,
@@ -23,6 +24,25 @@ export function slugifyBrand(name: string): string {
  */
 export function isValidBrandSlug(slug: string): boolean {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length >= 2 && slug.length <= 50;
+}
+
+/**
+ * Validates a 6-digit hex color string (e.g. #10B981).
+ */
+export function isValidHexColor(color: string): boolean {
+  return /^#[0-9a-fA-F]{6}$/.test(color.trim());
+}
+
+/**
+ * Validates that a non-empty URL uses http or https protocol.
+ */
+export function isValidHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 // In-memory registry of benefactor landing configurations, initialized with default seeds
@@ -215,11 +235,15 @@ export function getBenefactorLandingPage(
   );
 
   if (!config) {
+    console.warn(`[BenefactorLanding] No configuration found for brand slug "${normalizedSlug}".`);
     return null;
   }
 
   // Publication check
   if (options.requirePublished !== false && !config.isPublished) {
+    console.warn(
+      `[BenefactorLanding] Brand slug "${normalizedSlug}" is currently in draft status.`
+    );
     return null;
   }
 
@@ -273,7 +297,14 @@ export function saveBenefactorConfig(
   updates: Partial<BenefactorLandingConfig>
 ): { success: boolean; config?: BenefactorLandingConfig; error?: string } {
   if (!walletAddress || walletAddress.trim().length === 0) {
+    console.warn('[BenefactorLanding] Rejected save: missing wallet address.');
     return { success: false, error: 'Unauthorized: Wallet address is required.' };
+  }
+
+  if (!StrKey.isValidEd25519PublicKey(walletAddress.trim())) {
+    console.warn(
+      `[BenefactorLanding] Wallet address "${walletAddress}" is not a standard Stellar Ed25519 public key.`
+    );
   }
 
   const existing = benefactorsByWallet.get(walletAddress) ?? {
@@ -320,11 +351,43 @@ export function saveBenefactorConfig(
     return { success: false, error: 'Brand name cannot be empty.' };
   }
 
+  // Primary color validation
+  if (updates.primaryColor !== undefined && updates.primaryColor.trim().length > 0) {
+    if (!isValidHexColor(updates.primaryColor)) {
+      console.warn(`[BenefactorLanding] Rejected invalid primaryColor "${updates.primaryColor}".`);
+      return {
+        success: false,
+        error: 'Invalid brand accent color. Please provide a 6-digit hex color (e.g. #10B981).',
+      };
+    }
+  }
+
+  // Optional URL validations
+  const urlFields: Array<{ key: 'logoUrl' | 'coverImageUrl' | 'websiteUrl'; label: string }> = [
+    { key: 'logoUrl', label: 'Logo URL' },
+    { key: 'coverImageUrl', label: 'Cover banner URL' },
+    { key: 'websiteUrl', label: 'Website URL' },
+  ];
+  for (const field of urlFields) {
+    const val = updates[field.key];
+    if (val !== undefined && val.trim().length > 0 && !isValidHttpUrl(val)) {
+      console.warn(`[BenefactorLanding] Rejected invalid ${field.label}: "${val}".`);
+      return {
+        success: false,
+        error: `Invalid ${field.label}. URLs must start with http:// or https://.`,
+      };
+    }
+  }
+
   const updatedConfig: BenefactorLandingConfig = {
     ...existing,
     ...updates,
     brandSlug: nextSlug,
     brandName: updates.brandName !== undefined ? updates.brandName.trim() : existing.brandName,
+    primaryColor:
+      updates.primaryColor !== undefined && updates.primaryColor.trim().length > 0
+        ? updates.primaryColor.trim()
+        : existing.primaryColor,
     updatedAt: new Date().toISOString(),
   };
 

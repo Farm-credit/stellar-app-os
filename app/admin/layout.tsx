@@ -44,6 +44,11 @@ const adminNavItems: AdminNavItem[] = [
     description:
       'Review planter blacklist appeals and reinstate or uphold flags with on-chain transaction proof.',
   },
+  {
+    href: '/admin/webhooks',
+    label: 'Webhooks',
+    description: 'Manage external webhook subscriptions, signing secrets, and delivery logs.',
+  },
 ];
 
 export default async function AdminLayout({ children }: AdminLayoutProps) {

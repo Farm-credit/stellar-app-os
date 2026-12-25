@@ -4,10 +4,15 @@ import { resolve } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  checkInAttendance,
   createEvent,
+  createTreeTag,
   getEvent,
+  listAttendance,
   listEventPhotos,
   listEvents,
+  listTreeTags,
+  retryTreeTagRegistration,
   signup,
   updateVolunteer,
   uploadEventPhoto,
@@ -34,6 +39,9 @@ describe.skipIf(!database)('volunteer coordination with PostgreSQL', () => {
     );
     await pool.query(
       readFileSync(resolve('db/migrations/034_planting_event_rsvp_photos.sql'), 'utf8')
+    );
+    await pool.query(
+      readFileSync(resolve('db/migrations/042_planting_event_attendance_tree_tags.sql'), 'utf8')
     );
   });
   afterAll(async () => {
@@ -292,6 +300,182 @@ describe.skipIf(!database)('volunteer coordination with PostgreSQL', () => {
       "UPDATE planting_event_volunteers SET briefing_retry_at = now() - interval '1 minute'"
     );
     expect(await processBriefings(pool, send)).toEqual({ sent: 1, failed: 0 });
+  });
+  it('issues an attendance pass with signup and allows one coordinator QR check-in', async () => {
+    const record = await signup(pool, id, volunteer, input, confirm);
+    expect(record.attendance_token).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+    expect(record.attendance_qr).toContain(record.attendance_token);
+    await pool.query(
+      "UPDATE planting_events SET starts_at = now() - interval '10 minutes', ends_at = now() + interval '2 hours' WHERE id = $1",
+      [id]
+    );
+    const ownPasses = await listAttendance(pool, id, volunteer);
+    expect(ownPasses).toHaveLength(1);
+    expect(ownPasses[0]).toMatchObject({
+      volunteer_id: record.id,
+      wallet: volunteer,
+      checked_in_at: null,
+    });
+    await expect(
+      checkInAttendance(pool, id, volunteer, { code: ownPasses[0].qr_payload })
+    ).rejects.toMatchObject({ status: 403 });
+    await expect(
+      checkInAttendance(pool, id, coordinator, {
+        code: `farmcredit://attendance/${randomUUID()}/${ownPasses[0].qr_token}`,
+      })
+    ).rejects.toMatchObject({ status: 400 });
+    const checkedIn = await checkInAttendance(pool, id, coordinator, {
+      code: ownPasses[0].qr_payload,
+    });
+    expect(checkedIn.checked_in_at).not.toBeNull();
+    expect(checkedIn.checked_in_by).toBe(coordinator);
+    await expect(
+      checkInAttendance(pool, id, coordinator, { code: ownPasses[0].qr_token })
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await getEvent(pool, id, coordinator)).volunteers[0].checked_in_at).not.toBeNull();
+    expect(await listAttendance(pool, id, coordinator)).toHaveLength(1);
+  });
+
+  it('creates unique tree tags and retries failed Soroban registrations', async () => {
+    const owner = 'G' + 'A'.repeat(55);
+    const planter = 'G' + 'B'.repeat(55);
+    const treeEvent = await createEvent(pool, owner, {
+      title: 'Community planting',
+      location: 'North gate',
+      briefing: 'Bring water and sturdy shoes.',
+      capacity: 25,
+      requirements: 'Bring water, gloves, and sturdy shoes.',
+      startsAt: new Date(Date.now() + 3600000).toISOString(),
+      endsAt: new Date(Date.now() + 10800000).toISOString(),
+    });
+    const signingUp = await signup(
+      pool,
+      treeEvent.id,
+      planter,
+      { ...input, email: 'planter@example.test' },
+      confirm
+    );
+    await pool.query(
+      "UPDATE planting_events SET starts_at = now() - interval '10 minutes', ends_at = now() + interval '2 hours' WHERE id = $1",
+      [treeEvent.id]
+    );
+    const register = vi.fn().mockResolvedValue({
+      treeRegistryId: 42,
+      txHash: 'tx-hash',
+      network: 'testnet',
+    });
+    await expect(
+      createTreeTag(pool, treeEvent.id, planter, { species: 'Oak' }, register)
+    ).rejects.toMatchObject({ status: 403 });
+    const tag = await createTreeTag(
+      pool,
+      treeEvent.id,
+      owner,
+      { species: 'Oak', volunteerId: signingUp.id, notes: 'Near the path' },
+      register
+    );
+    expect(tag).toMatchObject({
+      event_id: treeEvent.id,
+      species: 'Oak',
+      volunteer_id: signingUp.id,
+      planter_wallet: planter,
+      created_by_wallet: owner,
+      chain_network: 'testnet',
+      chain_status: 'confirmed',
+      tree_registry_id: 42,
+      chain_tx_hash: 'tx-hash',
+      chain_error: null,
+    });
+    expect(tag.asset_id).toMatch(/^FC-/);
+    expect(tag.qr_payload).toBe(
+      `farmcredit://tree-tag/${tag.asset_id}?event=${treeEvent.id}&network=testnet`
+    );
+    expect(register).toHaveBeenCalledWith({
+      eventId: treeEvent.id,
+      assetId: tag.asset_id,
+      species: 'Oak',
+      region: 'North gate',
+      sponsor: owner,
+      planter,
+      network: 'testnet',
+    });
+    await expect(
+      createTreeTag(pool, treeEvent.id, owner, { species: 'Oak', planterWallet: 'bad' }, register)
+    ).rejects.toMatchObject({ status: 400 });
+
+    const failing = vi.fn().mockRejectedValue(new Error('RPC down'));
+    const failed = await createTreeTag(
+      pool,
+      treeEvent.id,
+      owner,
+      { species: 'Maple', planterWallet: owner },
+      failing
+    );
+    expect(failed).toMatchObject({ chain_status: 'failed', chain_error: 'RPC down' });
+    const retried = await retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, register);
+    expect(retried).toMatchObject({ chain_status: 'confirmed', chain_tx_hash: 'tx-hash' });
+    await expect(
+      retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, register)
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await listTreeTags(pool, treeEvent.id)).toHaveLength(2);
+  });
+
+  it('serialises concurrent tree tag retries so only one registration runs', async () => {
+    const owner = 'G' + 'A'.repeat(55);
+    const treeEvent = await createEvent(pool, owner, {
+      title: 'Concurrent planting',
+      location: 'South gate',
+      briefing: 'Bring water.',
+      capacity: 10,
+      requirements: 'Bring gloves.',
+      startsAt: new Date(Date.now() + 3600000).toISOString(),
+      endsAt: new Date(Date.now() + 7200000).toISOString(),
+    });
+    await pool.query(
+      "UPDATE planting_events SET starts_at = now() - interval '10 minutes', ends_at = now() + interval '2 hours' WHERE id = $1",
+      [treeEvent.id]
+    );
+    const failed = await createTreeTag(
+      pool,
+      treeEvent.id,
+      owner,
+      { species: 'Oak', planterWallet: owner },
+      vi.fn().mockRejectedValue(new Error('RPC down'))
+    );
+
+    let releaseRegistration!: () => void;
+    const registrationGate = new Promise<void>((resolve) => {
+      releaseRegistration = resolve;
+    });
+    let markStarted!: () => void;
+    const registrationStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const slowRegister = vi.fn(async () => {
+      markStarted();
+      await registrationGate;
+      return { treeRegistryId: 7, txHash: 'tx-hash-7', network: 'testnet' as const };
+    });
+
+    const first = retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, slowRegister);
+    await registrationStarted;
+    const second = retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, slowRegister);
+    const settled = Promise.allSettled([first, second]);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(slowRegister).toHaveBeenCalledTimes(1);
+    releaseRegistration();
+
+    const [firstResult, secondResult] = await settled;
+    expect(firstResult).toMatchObject({
+      status: 'fulfilled',
+      value: { chain_status: 'confirmed', tree_registry_id: 7 },
+    });
+    expect(secondResult.status).toBe('rejected');
+    if (secondResult.status === 'rejected') {
+      expect(secondResult.reason).toMatchObject({ status: 409 });
+    }
+    expect(slowRegister).toHaveBeenCalledTimes(1);
   });
 });
 

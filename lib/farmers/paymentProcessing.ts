@@ -675,3 +675,112 @@ export function getPayoutSupportActions(id: string): {
     escalated: Boolean(record.escalated),
   };
 }
+
+/**
+ * Finds a payout by anchor transaction id (SEP-24 / SEP-31).
+ */
+export function getFarmerPayoutByAnchorTransactionId(
+  anchorTransactionId: string
+): FarmerPayoutRecord | undefined {
+  for (const payout of payoutsStore.values()) {
+    if (payout.anchorTransactionId === anchorTransactionId) return payout;
+  }
+  return undefined;
+}
+
+/**
+ * Apply an anchor callback status to the in-memory payout record matching the
+ * anchor transaction id. No-op when no matching payout exists (DB remains the
+ * source of truth for callback persistence).
+ */
+export function applyAnchorStatusToMatchingPayout(
+  anchorTransactionId: string,
+  status: OffRampTrackerStatus,
+  options: {
+    message?: string;
+    externalTransactionId?: string;
+    rawStatus?: string;
+  } = {}
+): FarmerPayoutRecord | undefined {
+  const record = getFarmerPayoutByAnchorTransactionId(anchorTransactionId);
+  if (!record) return undefined;
+  return updateFarmerPayoutStatus(record.id, status, {
+    ...options,
+    anchorTransactionId,
+  });
+}
+
+/**
+ * Register or update an in-memory off-ramp payout record for a SEP-24/SEP-31
+ * anchor transaction so the UI can poll live status by payout id.
+ */
+export function registerAnchorOffRampPayout(params: {
+  payoutId: string;
+  farmerId: string;
+  farmerName: string;
+  sourceAmount: number;
+  targetCurrency: PayoutCurrency;
+  destination: PayoutDestination;
+  anchorTransactionId: string;
+  initialStatus: OffRampTrackerStatus;
+  statusMessage?: string;
+  narration?: string;
+}): FarmerPayoutRecord {
+  const now = new Date().toISOString();
+  const existing = payoutsStore.get(params.payoutId);
+  if (existing) {
+    existing.anchorTransactionId = params.anchorTransactionId;
+    existing.offrampStatus = params.initialStatus;
+    existing.statusMessage = params.statusMessage ?? existing.statusMessage;
+    return existing;
+  }
+
+  const quote = calculatePayoutQuote({
+    farmerId: params.farmerId,
+    sourceCurrency: 'USDC',
+    sourceAmount: params.sourceAmount,
+    targetCurrency: params.targetCurrency,
+    channel: params.destination.channel,
+  });
+
+  const record: FarmerPayoutRecord = {
+    id: params.payoutId,
+    farmerId: params.farmerId,
+    farmerName: params.farmerName,
+    status:
+      params.initialStatus === 'settled'
+        ? 'completed'
+        : params.initialStatus === 'failed'
+          ? 'failed'
+          : params.initialStatus === 'refunded'
+            ? 'refunded'
+            : params.initialStatus === 'pending_kyc'
+              ? 'pending'
+              : 'processing',
+    sourceCurrency: 'USDC',
+    sourceAmount: params.sourceAmount,
+    targetCurrency: params.targetCurrency,
+    targetAmount: quote.estimatedTargetAmount,
+    exchangeRate: quote.exchangeRate,
+    feeAmountSource: quote.feeAmountSource,
+    channel: params.destination.channel,
+    destinationSummary:
+      params.destination.channel === 'crypto_wallet'
+        ? `Stellar (${params.destination.crypto?.stellarAddress ?? 'wallet'})`
+        : params.destination.channel === 'bank_transfer'
+          ? `${params.destination.bank?.bankName ?? 'Bank'} (${params.destination.bank?.accountNumber?.slice(-4) ?? '****'})`
+          : `${params.destination.paymentApp?.provider ?? 'app'} (${params.destination.paymentApp?.accountIdentifier ?? ''})`,
+    destination: params.destination,
+    narration: params.narration || `Off-ramp payout to ${params.farmerName}`,
+    createdAt: now,
+    anchorTransactionId: params.anchorTransactionId,
+    offrampStatus: params.initialStatus,
+    statusMessage: params.statusMessage,
+    statusHistory: [
+      { status: params.initialStatus, message: params.statusMessage, timestamp: now },
+    ],
+  };
+  payoutsStore.set(record.id, record);
+  return record;
+}
+

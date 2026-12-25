@@ -204,15 +204,19 @@ function emptyTimeline(tree: Tree): TreeGrowthTimeline {
 
 /**
  * Builds the full growth story for a tree. Returns an "awaiting planting"
- * timeline when the tree has no planting date yet.
+ * timeline when the tree has no planting date yet. `throughMs` bounds the
+ * story (defaults to the shared timeline anchor).
  */
-export function buildTreeGrowthTimeline(tree: Tree): TreeGrowthTimeline {
+export function buildTreeGrowthTimeline(
+  tree: Tree,
+  throughMs: number = GROWTH_TIMELINE_ANCHOR_MS
+): TreeGrowthTimeline {
   if (!tree.plantedAt) return emptyTimeline(tree);
 
   const plantedAtMs = new Date(tree.plantedAt).getTime();
   if (!Number.isFinite(plantedAtMs)) return emptyTimeline(tree);
 
-  const points = buildMonthlyGrowthSeries(tree.species, plantedAtMs, tree.id);
+  const points = buildMonthlyGrowthSeries(tree.species, plantedAtMs, tree.id, throughMs);
   if (points.length === 0) return emptyTimeline(tree);
 
   const milestones = buildMilestones(points, tree);
