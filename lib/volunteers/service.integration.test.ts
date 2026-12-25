@@ -419,6 +419,64 @@ describe.skipIf(!database)('volunteer coordination with PostgreSQL', () => {
     ).rejects.toMatchObject({ status: 409 });
     expect(await listTreeTags(pool, treeEvent.id)).toHaveLength(2);
   });
+
+  it('serialises concurrent tree tag retries so only one registration runs', async () => {
+    const owner = 'G' + 'A'.repeat(55);
+    const treeEvent = await createEvent(pool, owner, {
+      title: 'Concurrent planting',
+      location: 'South gate',
+      briefing: 'Bring water.',
+      capacity: 10,
+      requirements: 'Bring gloves.',
+      startsAt: new Date(Date.now() + 3600000).toISOString(),
+      endsAt: new Date(Date.now() + 7200000).toISOString(),
+    });
+    await pool.query(
+      "UPDATE planting_events SET starts_at = now() - interval '10 minutes', ends_at = now() + interval '2 hours' WHERE id = $1",
+      [treeEvent.id]
+    );
+    const failed = await createTreeTag(
+      pool,
+      treeEvent.id,
+      owner,
+      { species: 'Oak', planterWallet: owner },
+      vi.fn().mockRejectedValue(new Error('RPC down'))
+    );
+
+    let releaseRegistration!: () => void;
+    const registrationGate = new Promise<void>((resolve) => {
+      releaseRegistration = resolve;
+    });
+    let markStarted!: () => void;
+    const registrationStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const slowRegister = vi.fn(async () => {
+      markStarted();
+      await registrationGate;
+      return { treeRegistryId: 7, txHash: 'tx-hash-7', network: 'testnet' as const };
+    });
+
+    const first = retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, slowRegister);
+    await registrationStarted;
+    const second = retryTreeTagRegistration(pool, treeEvent.id, owner, failed.id, slowRegister);
+    const settled = Promise.allSettled([first, second]);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(slowRegister).toHaveBeenCalledTimes(1);
+    releaseRegistration();
+
+    const [firstResult, secondResult] = await settled;
+    expect(firstResult).toMatchObject({
+      status: 'fulfilled',
+      value: { chain_status: 'confirmed', tree_registry_id: 7 },
+    });
+    expect(secondResult.status).toBe('rejected');
+    if (secondResult.status === 'rejected') {
+      expect(secondResult.reason).toMatchObject({ status: 409 });
+    }
+    expect(slowRegister).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('volunteer input validation', () => {

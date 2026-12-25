@@ -93,6 +93,14 @@ describe('tree tag QR helpers', () => {
     expect(parseTreeTagQrPayload(`${payload}&extra=1`)).toBeNull();
     expect(parseTreeTagQrPayload(`${payload}&network=testnet`)).toBeNull();
     expect(parseTreeTagQrPayload(`${payload}#fragment`)).toBeNull();
+    expect(
+      parseTreeTagQrPayload(
+        `farmcredit://user@tree-tag/${assetId}?event=${eventId}&network=testnet`
+      )
+    ).toBeNull();
+    expect(
+      parseTreeTagQrPayload(`farmcredit://tree-tag:443/${assetId}?event=${eventId}&network=testnet`)
+    ).toBeNull();
     expect(parseTreeTagQrPayload(payload.replace('?event=', '?event=bad&event='))).toBeNull();
   });
 
