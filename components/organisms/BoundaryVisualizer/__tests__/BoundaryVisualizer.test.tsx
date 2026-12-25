@@ -220,6 +220,16 @@ describe('BoundaryVisualizer', () => {
     );
   });
 
+  it('does not report an on-chain verification when no Soroban verifier is connected', async () => {
+    const user = userEvent.setup();
+    render(<BoundaryVisualizer initialContent={VALID_GEOJSON} />);
+
+    await user.click(screen.getByRole('button', { name: /prepare perimeter commitment/i }));
+
+    expect(screen.getByRole('status')).toHaveTextContent(/no soroban verifier is connected/i);
+    expect(screen.queryByText(/verified on stellar/i)).not.toBeInTheDocument();
+  });
+
   it('handles Stellar/Soroban perimeter verification loading, success, and failure states', async () => {
     const user = userEvent.setup();
     let resolveVerify!: (value: { transactionHash: string; message: string }) => void;
@@ -254,12 +264,12 @@ describe('BoundaryVisualizer', () => {
     );
 
     resolveVerify({
-      transactionHash: '0xstellar_tx_999',
+      transactionHash: 'a'.repeat(64),
       message: 'Verified on Soroban testnet',
     });
 
     expect(await screen.findByText(/verified on soroban testnet/i)).toBeInTheDocument();
-    expect(screen.getByText(/0xstellar_tx_999/i)).toBeInTheDocument();
+    expect(screen.getByText(/a{64}/i)).toBeInTheDocument();
 
     // Test failure state
     const failingVerifier = vi.fn().mockRejectedValue(new Error('Soroban RPC simulation failed'));

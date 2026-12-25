@@ -23,7 +23,6 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/molecules/Card';
-import { mockVerificationComments, mockVerificationQueue } from '@/lib/api/mock/verificationQueue';
 import { requestNotificationPermission, showNotification } from '@/lib/notifications';
 import type {
   VerificationComment,
@@ -81,10 +80,6 @@ function buildDecisionMessage(
   return `Project ${project.projectName} has been ${decision}.`;
 }
 
-function nextCommentId(comments: VerificationComment[]): string {
-  return `comment-${comments.length + 1}-${Date.now()}`;
-}
-
 function nextNotificationId(notifications: NotificationEvent[]): string {
   return `notification-${notifications.length + 1}-${Date.now()}`;
 }
@@ -94,9 +89,11 @@ function isLargeDocument(document: VerificationDocument): boolean {
 }
 
 export default function VerificationQueuePage(): React.ReactNode {
-  const [projects, setProjects] = useState<VerificationProject[]>(mockVerificationQueue);
-  const [comments, setComments] = useState<VerificationComment[]>(mockVerificationComments);
+  const [projects, setProjects] = useState<VerificationProject[]>([]);
+  const [comments, setComments] = useState<VerificationComment[]>([]);
   const [notifications, setNotifications] = useState<NotificationEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const sortedPendingProjects = useMemo(() => sortPendingProjects(projects), [projects]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() =>
     sortedPendingProjects[0] ? sortedPendingProjects[0].id : ''
@@ -109,6 +106,30 @@ export default function VerificationQueuePage(): React.ReactNode {
 
   useEffect(() => {
     void requestNotificationPermission();
+    const loadQueue = async (): Promise<void> => {
+      setLoading(true);
+      setLoadError('');
+      try {
+        const [queueResponse, commentsResponse] = await Promise.all([
+          fetch('/api/admin/verification'),
+          fetch('/api/admin/verification/comments'),
+        ]);
+        if (!queueResponse.ok || !commentsResponse.ok) {
+          throw new Error('Unable to load the live verification queue.');
+        }
+        const [queueData, commentsData] = await Promise.all([
+          queueResponse.json(),
+          commentsResponse.json(),
+        ]);
+        setProjects(queueData.projects as VerificationProject[]);
+        setComments(commentsData.comments as VerificationComment[]);
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : 'Unable to load verification data.');
+      } finally {
+        setLoading(false);
+      }
+    };
+    void loadQueue();
   }, []);
 
   const effectiveSelectedProjectId = useMemo(() => {
@@ -203,7 +224,7 @@ export default function VerificationQueuePage(): React.ReactNode {
     };
   }, [sortedPendingProjects]);
 
-  const handleDecision = (decision: VerificationDecision): void => {
+  const handleDecision = async (decision: VerificationDecision): Promise<void> => {
     if (!selectedProject) {
       return;
     }
@@ -219,45 +240,36 @@ export default function VerificationQueuePage(): React.ReactNode {
       return;
     }
 
-    const nowIso = new Date().toISOString();
-
-    setProjects((previousProjects) =>
-      previousProjects.map((project) =>
-        project.id === selectedProject.id
-          ? {
-              ...project,
-              queueStatus: decision,
-              decisionHistory: [
-                ...project.decisionHistory,
-                {
-                  decision,
-                  reason: trimmedReason,
-                  decidedBy: CURRENT_REVIEWER,
-                  decidedAt: nowIso,
-                },
-              ],
-            }
-          : project
-      )
-    );
-
-    const message = buildDecisionMessage(selectedProject, decision);
-    showNotification('Verification decision submitted', { body: message });
-    setNotifications((previousNotifications) => [
-      {
-        id: nextNotificationId(previousNotifications),
-        projectId: selectedProject.id,
-        message,
-        createdAt: nowIso,
-      },
-      ...previousNotifications,
-    ]);
+    try {
+      const response = await fetch('/api/admin/verification', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: selectedProject.id,
+          decision,
+          reason: trimmedReason,
+        }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? 'Unable to save decision.');
+      const nowIso = new Date().toISOString();
+      const message = buildDecisionMessage(selectedProject, decision);
+      setProjects((current) => current.filter((project) => project.id !== selectedProject.id));
+      showNotification('Verification decision submitted', { body: message });
+      setNotifications((current) => [
+        { id: nextNotificationId(current), projectId: selectedProject.id, message, createdAt: nowIso },
+        ...current,
+      ]);
+    } catch (error) {
+      setDecisionError(error instanceof Error ? error.message : 'Unable to save decision.');
+      return;
+    }
 
     setDecisionReason('');
     setDecisionError('');
   };
 
-  const addComment = (content: string, parentId: string | null): void => {
+  const addComment = async (content: string, parentId: string | null): Promise<void> => {
     if (!selectedProject) {
       return;
     }
@@ -267,27 +279,28 @@ export default function VerificationQueuePage(): React.ReactNode {
       return;
     }
 
-    setComments((previousComments) => [
-      ...previousComments,
-      {
-        id: nextCommentId(previousComments),
-        projectId: selectedProject.id,
-        parentId,
-        author: CURRENT_REVIEWER,
-        content: trimmedContent,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
+    try {
+      const response = await fetch('/api/admin/verification/comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectId: selectedProject.id, parentId, content: trimmedContent }),
+      });
+      const result = (await response.json()) as { comment?: VerificationComment; error?: string };
+      if (!response.ok || !result.comment) throw new Error(result.error ?? 'Unable to save comment.');
+      setComments((current) => [...current, result.comment!]);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to save comment.');
+    }
   };
 
-  const handleCreateComment = (): void => {
-    addComment(newComment, null);
+  const handleCreateComment = async (): Promise<void> => {
+    await addComment(newComment, null);
     setNewComment('');
   };
 
-  const handleCreateReply = (parentId: string): void => {
+  const handleCreateReply = async (parentId: string): Promise<void> => {
     const draft = replyDrafts[parentId] ?? '';
-    addComment(draft, parentId);
+    await addComment(draft, parentId);
     setReplyDrafts((currentDrafts) => ({ ...currentDrafts, [parentId]: '' }));
   };
 
@@ -301,6 +314,9 @@ export default function VerificationQueuePage(): React.ReactNode {
           Review submitted projects, annotate findings, and make final verification decisions.
         </Text>
       </header>
+
+      {loading ? <p role="status" className="mb-4 text-sm text-muted-foreground">Loading verification queue…</p> : null}
+      {loadError ? <p role="alert" className="mb-4 text-sm text-destructive">{loadError}</p> : null}
 
       <section aria-label="Queue summary" className="mb-6 grid gap-4 sm:grid-cols-3">
         <Card>
@@ -333,7 +349,11 @@ export default function VerificationQueuePage(): React.ReactNode {
           </CardHeader>
           <CardContent>
             <ul aria-label="Pending verification projects" className="space-y-3">
-              {sortedPendingProjects.length === 0 ? (
+              {loading ? (
+                <li className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Loading live queue…</li>
+              ) : loadError ? (
+                <li className="rounded-lg border border-dashed p-4 text-sm text-destructive">Queue could not be loaded.</li>
+              ) : sortedPendingProjects.length === 0 ? (
                 <li className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
                   No pending projects in queue.
                 </li>

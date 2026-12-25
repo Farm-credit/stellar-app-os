@@ -64,6 +64,14 @@ const MAX_CHAIN_LEN: u32 = 32;
 
 /// Domain separator included in every signed bridge attestation digest.
 const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XLM_BRIDGE_V1";
+/// Consumed bridge nonces are persisted replay-protection records. Bump their
+/// TTL once consumed so they cannot silently expire and reopen a replay window.
+const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
+const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
+/// Maximum lifetime an attestation may be signed for. Keeping this well below
+/// the consumed-nonce retention window guarantees the replay record still
+/// exists for the entire time the attestation is redeemable.
+const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
@@ -118,6 +126,12 @@ pub enum XlmBridgeError {
     NonceAlreadyUsed = 3_538_964,
     /// The attestation payload hash does not match this bridge lock.
     AttestationPayloadMismatch = 3_538_965,
+    /// The attestation expiry is further in the future than the allowed window.
+    AttestationValidityTooLong = 3_538_966,
+    /// The configured attestor must be a Stellar Ed25519 account address.
+    InvalidAttestor = 3_538_967,
+    /// Minimum finality confirmations must be strictly positive.
+    InvalidConfirmations = 3_538_968,
 }
 
 // Checked against the workspace allocation at compile time: shared variants must
@@ -162,6 +176,12 @@ const _: () = {
         XlmBridgeError::AttestationPayloadMismatch as u32
             == standard::global_code(CRATE_INDEX, 21)
     );
+    assert!(
+        XlmBridgeError::AttestationValidityTooLong as u32
+            == standard::global_code(CRATE_INDEX, 22)
+    );
+    assert!(XlmBridgeError::InvalidAttestor as u32 == standard::global_code(CRATE_INDEX, 23));
+    assert!(XlmBridgeError::InvalidConfirmations as u32 == standard::global_code(CRATE_INDEX, 24));
 };
 
 /// Every variant of [`XlmBridgeError`], in declaration order.
@@ -186,6 +206,9 @@ pub const ALL_ERRORS: &[XlmBridgeError] = &[
     XlmBridgeError::AttestationDestinationMismatch,
     XlmBridgeError::NonceAlreadyUsed,
     XlmBridgeError::AttestationPayloadMismatch,
+    XlmBridgeError::AttestationValidityTooLong,
+    XlmBridgeError::InvalidAttestor,
+    XlmBridgeError::InvalidConfirmations,
 ];
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -362,6 +385,9 @@ impl XlmBridge {
             panic_with_error!(&env, XlmBridgeError::Unauthorized);
         }
 
+        if min_confirmations == 0 {
+            panic_with_error!(&env, XlmBridgeError::InvalidConfirmations);
+        }
         let attestor_pubkey = Self::extract_ed25519_pubkey(&env, &attestor);
         let cfg = AttestationConfig {
             attestor_pubkey,
@@ -799,8 +825,12 @@ impl XlmBridge {
         {
             panic_with_error!(env, XlmBridgeError::AttestationNotFinalized);
         }
-        if env.ledger().timestamp() > att.expires_at {
+        let now = env.ledger().timestamp();
+        if now >= att.expires_at {
             panic_with_error!(env, XlmBridgeError::AttestationExpired);
+        }
+        if att.expires_at - now > MAX_ATTESTATION_VALIDITY_SECS {
+            panic_with_error!(env, XlmBridgeError::AttestationValidityTooLong);
         }
 
         let digest = Self::attestation_digest_internal(env, att);
@@ -820,10 +850,26 @@ impl XlmBridge {
         env.storage()
             .persistent()
             .set(&key, &env.ledger().timestamp());
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, NONCE_TTL_THRESHOLD, NONCE_TTL_EXTEND_TO);
     }
 
     fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
         let xdr = addr.clone().to_xdr(env);
+        // ScVal::Address -> ScAddress::Account -> PublicKey::Ed25519 encodes
+        // three 4-byte discriminants followed by the 32-byte raw public key.
+        // Reject contract and other non-account addresses instead of slicing
+        // arbitrary payload bytes into a silently corrupted key.
+        const ACCOUNT_ADDRESS_TAG: [u8; 12] = [0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0];
+        if xdr.len() != 44 {
+            panic_with_error!(env, XlmBridgeError::InvalidAttestor);
+        }
+        for (index, expected) in ACCOUNT_ADDRESS_TAG.iter().enumerate() {
+            if xdr.get(index as u32) != Some(*expected) {
+                panic_with_error!(env, XlmBridgeError::InvalidAttestor);
+            }
+        }
         let mut raw = [0u8; 32];
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = xdr.get(12 + i as u32).unwrap_or(0);
@@ -848,7 +894,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{
-        testutils::{Address as _, Ledger as _},
+        testutils::{storage::Persistent as _, Address as _, Ledger as _},
         token, Env,
     };
 
@@ -1269,6 +1315,13 @@ mod tests {
         assert_eq!(token::Client::new(&env, &xlm).balance(&escrow_id), 9_950);
         assert_eq!(token::Client::new(&env, &xlm).balance(&client.address), 0);
         assert!(client.is_nonce_consumed(&SOURCE_CHAIN_ID, &42));
+        let nonce_ttl = env.as_contract(&client.address, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::ConsumedNonce(SOURCE_CHAIN_ID, 42))
+        });
+        assert!(nonce_ttl >= NONCE_TTL_THRESHOLD);
+        assert!(nonce_ttl <= NONCE_TTL_EXTEND_TO);
     }
 
     #[test]
@@ -1466,6 +1519,139 @@ mod tests {
             10_000,
         );
         let (att, sig) = signed_attestation(&env, &client, &sk, lock_id, 6);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #3538966)")]
+    fn execute_with_overlong_attestation_validity_is_rejected() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 8);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 1;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+    }
+
+    #[test]
+    fn execute_with_overlong_attestation_leaves_lock_and_nonce_untouched() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 9);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 86_400;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+
+        let result = client.try_execute_with_attestation(&submitter, &lock_id, &att, &sig);
+        assert!(result.is_err());
+        assert!(!client.is_nonce_consumed(&SOURCE_CHAIN_ID, &9));
+        assert_eq!(
+            client.get_lock(&lock_id).unwrap().status,
+            LockStatus::Locked
+        );
+    }
+
+    #[test]
+    fn execute_at_max_attestation_validity_boundary_succeeds() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 10);
+        att.expires_at = env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS;
+        let sig = sign_attestation(&env, &client, &sk, &att);
+        let submitter = Address::generate(&env);
+        client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
+        assert!(client.is_nonce_consumed(&SOURCE_CHAIN_ID, &10));
+        assert_eq!(
+            client.get_lock(&lock_id).unwrap().status,
+            LockStatus::Executed
+        );
+    }
+
+    #[test]
+    fn configure_attestation_rejects_zero_confirmations() {
+        let (env, admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let attestor = keyed_address(&env, &sk);
+
+        let result = client.try_configure_attestation(&admin, &attestor, &SOURCE_CHAIN_ID, &0);
+        let error: soroban_sdk::Error = result
+            .expect_err("zero confirmations must not disable finality checks")
+            .unwrap();
+        assert_eq!(error, XlmBridgeError::InvalidConfirmations.into());
+        assert!(client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    fn configure_attestation_rejects_non_account_attestor() {
+        let (_env, admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
+
+        let result = client.try_configure_attestation(
+            &admin,
+            &client.address,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+        let error: soroban_sdk::Error = result
+            .expect_err("contract addresses cannot be used as Ed25519 attestors")
+            .unwrap();
+        assert_eq!(error, XlmBridgeError::InvalidAttestor.into());
+        assert!(client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #3538961)")]
+    fn execute_at_exact_expiry_is_rejected() {
+        let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[11u8; 32]);
+        configure_attestor(&env, &admin, &client, &sk);
+
+        let sender = Address::generate(&env);
+        token::StellarAssetClient::new(&env, &xlm).mint(&sender, &10_000);
+        let lock_id = lock(
+            &client,
+            &sender,
+            &Address::generate(&env),
+            &Address::generate(&env),
+            10_000,
+        );
+        let (mut att, _) = signed_attestation(&env, &client, &sk, lock_id, 11);
+        att.expires_at = env.ledger().timestamp();
+        let sig = sign_attestation(&env, &client, &sk, &att);
         let submitter = Address::generate(&env);
         client.execute_with_attestation(&submitter, &lock_id, &att, &sig);
     }

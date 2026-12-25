@@ -1,4 +1,5 @@
 import type { MarketplaceListing as Listing } from '../types/marketplace';
+import type { NetworkType } from '@/lib/types/wallet';
 
 export type ListingStatus = 'pending' | 'published' | 'archived';
 
@@ -43,6 +44,8 @@ export interface MarketplaceListingRecord extends Listing {
   species?: string;
   /** Carbon methodology identifier (migration 025). */
   methodology?: string;
+  /** Hash of the most recent confirmed purchase settlement for this listing. */
+  lastPurchaseTxHash?: string;
 }
 
 export interface PublishedListingFilters {
@@ -1131,6 +1134,188 @@ export function mergePublishedListings(
   return [...byId.values()];
 }
 
+export interface MarketplacePurchasePayload {
+  listingId: string;
+  buyerId: string;
+  quantity: number;
+  /** Optional client-supplied idempotency key to prevent duplicate purchases. */
+  idempotencyKey?: string;
+}
+
+export interface MarketplacePurchaseReceipt {
+  purchaseId: string;
+  listingId: string;
+  buyerId: string;
+  sellerId: string;
+  quantity: number;
+  pricePerTon: number;
+  grossAmount: number;
+  /** 1% protocol fee routed on-chain to the treasury contract. */
+  protocolFee: number;
+  /** Net proceeds transferred to the seller (grossAmount - protocolFee). */
+  sellerProceeds: number;
+  /** Confirmed Stellar transaction hash for the settlement. */
+  txHash: string;
+  /** Ledger sequence the settlement was confirmed in, when available. */
+  ledger?: number;
+  /** Remaining inventory on the listing after the purchase. */
+  remainingQuantity: number;
+  purchasedAt: string;
+}
+
+export const PROTOCOL_FEE_BPS = 100; // 1%
+
+/**
+ * Splits a gross purchase amount into the 1% protocol fee and the net
+ * proceeds owed to the seller. Uses integer base units to avoid floating
+ * point drift on the fee calculation.
+ */
+export function calculateProtocolFeeSplit(grossAmount: number): {
+  protocolFee: number;
+  sellerProceeds: number;
+} {
+  if (!Number.isFinite(grossAmount) || grossAmount < 0) {
+    throw new Error('Gross amount must be a non-negative number');
+  }
+  const grossBaseUnits = Math.round(grossAmount * 10_000_000);
+  const feeBaseUnits = Math.floor((grossBaseUnits * PROTOCOL_FEE_BPS) / 10_000);
+  const sellerBaseUnits = grossBaseUnits - feeBaseUnits;
+  return {
+    protocolFee: feeBaseUnits / 10_000_000,
+    sellerProceeds: sellerBaseUnits / 10_000_000,
+  };
+}
+
+export interface PurchaseExecutionDeps {
+  /** Signs and submits the settlement transaction via the connected wallet. */
+  signAndSubmit: (params: {
+    listingId: string;
+    buyerId: string;
+    sellerId: string;
+    quantity: number;
+    grossAmount: number;
+    protocolFee: number;
+    sellerProceeds: number;
+  }) => Promise<{ txHash: string; ledger?: number }>;
+  /** Persists the confirmed purchase and decrements listing inventory. */
+  persistPurchase: (params: {
+    listingId: string;
+    buyerId: string;
+    quantity: number;
+    pricePerTon: number;
+    grossAmount: number;
+    protocolFee: number;
+    sellerProceeds: number;
+    txHash: string;
+    ledger?: number;
+    idempotencyKey?: string;
+  }) => Promise<{ purchaseId: string; remainingQuantity: number; purchasedAt: string }>;
+}
+
+/**
+ * Executes a marketplace purchase end-to-end: validates the listing and
+ * requested quantity, computes the 1% protocol fee split, submits the
+ * on-chain settlement (fee -> treasury contract, net -> seller), and records
+ * the confirmed transaction hash while updating inventory.
+ */
+export async function executeMarketplacePurchase(
+  payload: MarketplacePurchasePayload,
+  deps: PurchaseExecutionDeps,
+): Promise<MarketplacePurchaseReceipt> {
+  if (!payload.listingId || !payload.listingId.trim()) {
+    throw new Error('Listing ID is required');
+  }
+  if (!payload.buyerId || !payload.buyerId.trim()) {
+    throw new Error('Buyer wallet address is required');
+  }
+  if (!Number.isFinite(payload.quantity) || payload.quantity <= 0) {
+    throw new Error('Purchase quantity must be greater than zero');
+  }
+
+  const listing = await getListingById(payload.listingId);
+  if (!listing) {
+    throw new Error(`Listing ${payload.listingId} not found`);
+  }
+  if (listing.status && listing.status !== 'published') {
+    throw new Error(`Listing ${payload.listingId} is not available for purchase`);
+  }
+  if (listing.sellerId === payload.buyerId) {
+    throw new Error('Sellers cannot purchase their own listings');
+  }
+  if (listing.quantity < payload.quantity) {
+    throw new Error(
+      `Requested quantity ${payload.quantity} exceeds available inventory ${listing.quantity}`,
+    );
+  }
+
+  const grossAmount = payload.quantity * listing.pricePerTon;
+  const { protocolFee, sellerProceeds } = calculateProtocolFeeSplit(grossAmount);
+
+  const { txHash, ledger } = await deps.signAndSubmit({
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    sellerId: listing.sellerId,
+    quantity: payload.quantity,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+  });
+  if (!txHash || !txHash.trim()) {
+    throw new Error('Settlement transaction did not return a confirmed hash');
+  }
+
+  const persisted = await deps.persistPurchase({
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    quantity: payload.quantity,
+    pricePerTon: listing.pricePerTon,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+    txHash,
+    ledger,
+    idempotencyKey: payload.idempotencyKey,
+  });
+
+  return {
+    purchaseId: persisted.purchaseId,
+    listingId: listing.id,
+    buyerId: payload.buyerId,
+    sellerId: listing.sellerId,
+    quantity: payload.quantity,
+    pricePerTon: listing.pricePerTon,
+    grossAmount,
+    protocolFee,
+    sellerProceeds,
+    txHash,
+    ledger,
+    remainingQuantity: persisted.remainingQuantity,
+    purchasedAt: persisted.purchasedAt,
+  };
+}
+
+/**
+ * Applies a confirmed purchase to the in-memory listing inventory so the
+ * detail page reflects updated availability immediately after settlement.
+ */
+export function applyPurchaseToInventory(
+  listingId: string,
+  quantity: number,
+  txHash: string,
+): MarketplaceListingRecord | null {
+  const record = MOCK_LISTING_RECORDS[listingId];
+  if (!record) return null;
+  record.quantity = Math.max(0, record.quantity - quantity);
+  record.totalPrice = record.quantity * record.pricePerTon;
+  record.lastPurchaseTxHash = txHash;
+  if (record.quantity === 0) {
+    record.isActive = false;
+  }
+  syncLegacyListing(record);
+  invalidateCache('listings:');
+  return record;
+}
+
 export async function getListingById(id: string): Promise<Listing | null> {
   await new Promise((resolve) => setTimeout(resolve, 500));
   return MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id] ?? null;
@@ -1164,6 +1349,11 @@ export const FRACTIONAL_SHARES_PER_CERTIFICATE = 100;
 
 export type FractionalContractKind = 'impact-certificate' | 'carbon';
 
+export type FractionalWalletSigner = (
+  transactionXdr: string,
+  networkPassphrase: string
+) => Promise<string>;
+
 export interface FractionalSharePlot {
   /** On-chain certificate / plot identifier. */
   certificateId: string;
@@ -1172,6 +1362,8 @@ export interface FractionalSharePlot {
   projectType: string;
   region?: string;
   species?: string;
+  /** Numeric plot/project id stored in the Soroban contract. */
+  onChainId?: string;
   /** Total number of fractional shares issued for the underlying certificate. */
   totalShares: number;
   /** Shares still available for purchase. */
@@ -1243,6 +1435,12 @@ export interface PurchaseMicroSharesPayload {
   /** Optional Stellar wallet public key used to sign the purchase. */
   walletAddress?: string;
   contract?: FractionalContractKind;
+  /** Network used when submitting the Stellar contract transaction. */
+  network?: NetworkType;
+  /** Wallet signing callback from `useWalletContext`. */
+  signTransaction?: FractionalWalletSigner;
+  /** Optional pre-submitted transaction hash (useful for server or tests). */
+  txHash?: string;
 }
 
 export interface PurchaseMicroSharesResult {
@@ -1265,6 +1463,11 @@ export interface RecombineFractionsPayload {
   certificates?: number;
   walletAddress?: string;
   contract?: FractionalContractKind;
+  network?: NetworkType;
+  signTransaction?: FractionalWalletSigner;
+  /** Optional on-chain certificate token id when known by the caller. */
+  tokenId?: number;
+  txHash?: string;
 }
 
 export interface RecombineFractionsResult {
@@ -1293,6 +1496,7 @@ const MOCK_FRACTIONAL_PLOTS: Record<string, FractionalSharePlot> = {
     projectType: 'Reforestation',
     region: 'South America',
     species: 'Ceiba pentandra',
+    onChainId: '0',
     totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
     availableShares: 64,
     pricePerShareUsd: 12.5,
@@ -1309,6 +1513,7 @@ const MOCK_FRACTIONAL_PLOTS: Record<string, FractionalSharePlot> = {
     projectName: 'Sahara Solar Farm Expansion',
     projectType: 'Renewable Energy',
     region: 'Africa',
+    onChainId: '0',
     totalShares: FRACTIONAL_SHARES_PER_CERTIFICATE,
     availableShares: 100,
     pricePerShareUsd: 15.0,
@@ -1395,6 +1600,33 @@ export async function getFractionalPlot(
   return MOCK_FRACTIONAL_PLOTS[certificateId] ?? null;
 }
 
+function parseOnChainFractionalId(plot: FractionalSharePlot): number {
+  const raw = plot.onChainId;
+  if (raw === undefined) {
+    throw new Error(
+      `Fractional certificate ${plot.certificateId} is missing an on-chain identifier`,
+    );
+  }
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) {
+    throw new Error(
+      `Fractional certificate ${plot.certificateId} has an invalid on-chain identifier`,
+    );
+  }
+  return parsed;
+}
+
+function hasWalletSubmission(payload: {
+  walletAddress?: string;
+  signTransaction?: FractionalWalletSigner;
+}): boolean {
+  if (!payload.signTransaction) return false;
+  if (!payload.walletAddress) {
+    throw new Error('A Stellar wallet address is required to submit this transaction');
+  }
+  return true;
+}
+
 /**
  * Purchase fractional shares of a certificate through the buyer's Stellar
  * wallet. Enforces the $5–$25 retail micro-sponsorship window.
@@ -1418,6 +1650,38 @@ export async function purchaseMicroShares(
   const totalUsd = payload.shares * plot.pricePerShareUsd;
   validateMicroShareTicket(totalUsd);
 
+  let txHash: string;
+  if (payload.txHash) {
+    txHash = payload.txHash;
+  } else if (hasWalletSubmission(payload)) {
+    const network = payload.network ?? 'testnet';
+    const walletAddress = payload.walletAddress!;
+    const signTransaction = payload.signTransaction!;
+    const onChainId = parseOnChainFractionalId(plot);
+    const kind = payload.contract ?? plot.contract;
+    const fractional = await import('@/lib/stellar/fractional-marketplace');
+    if (kind === 'carbon') {
+      txHash = await fractional.buyCarbonShares({
+        buyer: walletAddress,
+        projectId: onChainId,
+        tonnes: BigInt(payload.shares),
+        network,
+        signTransaction,
+      });
+    } else {
+      const amount = BigInt(Math.round(totalUsd * 10_000_000));
+      txHash = await fractional.buyImpactShares({
+        buyer: walletAddress,
+        plotId: onChainId,
+        amount,
+        network,
+        signTransaction,
+      });
+    }
+  } else {
+    txHash = generateFractionalTxHash('micro');
+  }
+
   plot.availableShares -= payload.shares;
   const purchasedAt = new Date().toISOString();
   MOCK_FRACTIONAL_LEDGER.push({
@@ -1433,7 +1697,7 @@ export async function purchaseMicroShares(
     shares: payload.shares,
     pricePerShareUsd: plot.pricePerShareUsd,
     totalUsd,
-    txHash: generateFractionalTxHash('micro'),
+    txHash,
     purchasedAt,
     ownedShares: ownedSharesFor(plot.certificateId, payload.buyerId),
   };
@@ -1515,14 +1779,59 @@ export async function recombineFractions(
   }
   const plot = resolveFractionalPlot(payload.certificateId);
   const sharesRequired = certificates * plot.totalShares;
-  const owned = ownedSharesFor(plot.certificateId, payload.holderId);
-  if (owned < sharesRequired) {
-    throw new Error(
-      `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
-    );
+
+  let txHash: string;
+  let nftTokenId: string;
+
+  if (payload.txHash) {
+    txHash = payload.txHash;
+    nftTokenId =
+      payload.tokenId !== undefined
+        ? String(payload.tokenId)
+        : `nft-${plot.certificateId}-${Date.now()}`;
+  } else if (hasWalletSubmission(payload)) {
+    const kind = payload.contract ?? plot.contract;
+    if (kind === 'carbon') {
+      throw new Error(
+        'Carbon fractional positions do not back an NFT certificate and cannot be recombined',
+      );
+    }
+    if (certificates !== 1) {
+      throw new Error('One certificate can be recombined per transaction');
+    }
+    const network = payload.network ?? 'testnet';
+    const walletAddress = payload.walletAddress!;
+    const signTransaction = payload.signTransaction!;
+    const plotId = parseOnChainFractionalId(plot);
+    const fractional = await import('@/lib/stellar/fractional-marketplace');
+    const tokenId =
+      payload.tokenId ?? (await fractional.getImpactCertificateOf(plotId, walletAddress, network));
+    if (tokenId === null) {
+      throw new Error('No fractional certificate was found for this wallet and plot');
+    }
+    const redeemed = await fractional.redeemImpactCertificate({
+      holder: walletAddress,
+      tokenId,
+      network,
+      signTransaction,
+    });
+    txHash = redeemed.txHash;
+    nftTokenId = String(redeemed.tokenId);
+  } else {
+    const owned = ownedSharesFor(plot.certificateId, payload.holderId);
+    if (owned < sharesRequired) {
+      throw new Error(
+        `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
+      );
+    }
+    txHash = generateFractionalTxHash('recombine');
+    nftTokenId = `nft-${plot.certificateId}-${Date.now()}`;
   }
 
-  let remaining = sharesRequired;
+  let remaining = Math.min(
+    sharesRequired,
+    ownedSharesFor(plot.certificateId, payload.holderId),
+  );
   for (const entry of MOCK_FRACTIONAL_LEDGER) {
     if (remaining <= 0) break;
     if (entry.certificateId !== plot.certificateId || entry.holderId !== payload.holderId) {
@@ -1536,15 +1845,15 @@ export async function recombineFractions(
     if (MOCK_FRACTIONAL_LEDGER[i].shares <= 0) MOCK_FRACTIONAL_LEDGER.splice(i, 1);
   }
 
-  plot.availableShares += sharesRequired;
+  plot.availableShares = Math.min(plot.totalShares, plot.availableShares + sharesRequired);
 
   return {
     certificateId: plot.certificateId,
     holderId: payload.holderId,
     certificatesRedeemed: certificates,
     sharesBurned: sharesRequired,
-    nftTokenId: `nft-${plot.certificateId}-${Date.now()}`,
-    txHash: generateFractionalTxHash('recombine'),
+    nftTokenId,
+    txHash,
     redeemedAt: new Date().toISOString(),
   };
 }

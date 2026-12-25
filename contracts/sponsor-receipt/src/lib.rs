@@ -46,7 +46,7 @@
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    Address, Env, String, Symbol, Vec,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, String, Symbol, Vec,
 };
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -124,27 +124,20 @@ impl SponsorReceipt {
     /// change to `receipt_id`, `sponsor`, `tree_id`, `species`, `region`,
     /// `minted_at`, `co2_estimate_scaled`, or `planter` produces a different
     /// digest. Used for tamper detection and off-chain receipt verification.
-    pub fn metadata_hash(&self, env: &Env) -> [u8; 32] {
-        let mut buf = soroban_sdk::Bytes::new(env);
-        buf.extend_from_slice(b"sponsor-receipt:v1");
-        buf.extend_from_slice(&self.receipt_id.to_be_bytes());
-        buf.extend_from_slice(self.sponsor.to_string().as_bytes());
-        buf.extend_from_slice(&self.tree_id.to_be_bytes());
-        buf.extend_from_slice(self.species.to_string().as_bytes());
-        buf.extend_from_slice(self.region.to_string().as_bytes());
-        buf.extend_from_slice(&self.minted_at.to_be_bytes());
-        buf.extend_from_slice(&self.co2_estimate_scaled.to_be_bytes());
-        match &self.planter {
-            OptAddress::Some(addr) => {
-                buf.extend_from_slice(b"1");
-                buf.extend_from_slice(addr.to_string().as_bytes());
-            }
-            OptAddress::None => buf.extend_from_slice(b"0"),
-        }
-        env.crypto().sha256(&buf).to_array()
+    pub fn metadata_hash(&self, env: &Env) -> BytesN<32> {
+        let mut buf: Bytes = Bytes::new(env);
+        buf.append(&Bytes::from_slice(env, b"sponsor-receipt:v1"));
+        buf.append(&self.receipt_id.to_xdr(env));
+        buf.append(&self.sponsor.clone().to_xdr(env));
+        buf.append(&self.tree_id.to_xdr(env));
+        buf.append(&self.species.clone().to_xdr(env));
+        buf.append(&self.region.clone().to_xdr(env));
+        buf.append(&self.minted_at.to_xdr(env));
+        buf.append(&self.co2_estimate_scaled.to_xdr(env));
+        buf.append(&self.planter.clone().to_xdr(env));
+        env.crypto().sha256(&buf).to_bytes()
     }
 }
-=======
 
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
@@ -170,7 +163,6 @@ pub enum DataKey {
     /// Revocation flag for a receipt id (persistent).
     Revoked(u64),
 }
-=======
 
 // ── Contract ──────────────────────────────────────────────────────────────────
 
@@ -343,7 +335,7 @@ impl SponsorReceiptContract {
 
     /// Return the deterministic metadata digest for a stored receipt.
     /// Panics with `ReceiptNotFound` when the receipt does not exist.
-    pub fn receipt_hash(env: Env, receipt_id: u64) -> [u8; 32] {
+    pub fn receipt_hash(env: Env, receipt_id: u64) -> BytesN<32> {
         let receipt: SponsorReceipt = env
             .storage()
             .persistent()
@@ -355,7 +347,7 @@ impl SponsorReceiptContract {
     /// Verify that `expected_hash` matches the stored receipt's metadata
     /// digest. Returns `false` when the receipt is missing, revoked, or the
     /// digest does not match (tampered metadata).
-    pub fn verify_receipt(env: Env, receipt_id: u64, expected_hash: [u8; 32]) -> bool {
+    pub fn verify_receipt(env: Env, receipt_id: u64, expected_hash: BytesN<32>) -> bool {
         let receipt: SponsorReceipt = match env
             .storage()
             .persistent()
@@ -364,7 +356,7 @@ impl SponsorReceiptContract {
             Some(r) => r,
             None => return false,
         };
-        if Self::is_revoked(&env, receipt_id) {
+        if Self::receipt_is_revoked(&env, receipt_id) {
             return false;
         }
         receipt.metadata_hash(&env) == expected_hash
@@ -372,9 +364,8 @@ impl SponsorReceiptContract {
 
     /// Returns `true` when the receipt has been revoked by the admin.
     pub fn is_revoked(env: Env, receipt_id: u64) -> bool {
-        Self::is_revoked(&env, receipt_id)
+        Self::receipt_is_revoked(&env, receipt_id)
     }
-=======
 
     // ── Soulbound enforcement ─────────────────────────────────────────────────
 
@@ -534,7 +525,6 @@ impl SponsorReceiptContract {
         env.storage()
             .persistent()
             .set(&DataKey::Revoked(receipt_id), &true);
-=======
 
         env.events().publish(
             (symbol_short!("RecvRev"), receipt.sponsor),
@@ -688,14 +678,13 @@ impl SponsorReceiptContract {
             .unwrap_or(false)
     }
 
-    fn is_revoked(env: &Env, receipt_id: u64) -> bool {
+    fn receipt_is_revoked(env: &Env, receipt_id: u64) -> bool {
         env.storage()
             .persistent()
             .get(&DataKey::Revoked(receipt_id))
             .unwrap_or(false)
     }
 }
-=======
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
@@ -704,7 +693,6 @@ mod test;
 
 #[cfg(test)]
 mod tests {
-=======
     use super::*;
     use soroban_sdk::{testutils::{Address as _, Ledger as _}, vec, Address, Env, String, Symbol};
 

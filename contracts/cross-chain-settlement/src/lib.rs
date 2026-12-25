@@ -70,6 +70,14 @@ const REMOTE_GRACE_SECS: u64 = 6 * 60 * 60;
 const SUPPORTED_CHAINS: [&str; 4] = ["polygon", "ethereum", "solana", "cosmos"];
 /// Domain separator included in every signed bridge attestation digest.
 const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XCHAIN_SETTLE_V1";
+/// Consumed bridge nonces are persisted replay-protection records. Bump their
+/// TTL once consumed so they cannot silently expire and reopen a replay window.
+const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
+const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
+/// Maximum lifetime an attestation may be signed for. Keeping this well below
+/// the consumed-nonce retention window guarantees the replay record still
+/// exists for the entire time the attestation is redeemable.
+const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -211,6 +219,12 @@ pub enum SwapError {
     NonceAlreadyUsed = 17,
     /// The attestation payload hash does not match this settlement action.
     AttestationPayloadMismatch = 18,
+    /// The attestation expiry is further in the future than the allowed window.
+    AttestationValidityTooLong = 19,
+    /// The configured attestor must be a Stellar Ed25519 account address.
+    InvalidAttestor = 20,
+    /// Minimum finality confirmations must be strictly positive.
+    InvalidConfirmations = 21,
 }
 
 // ── Contract ─────────────────────────────────────────────────────────────────
@@ -279,6 +293,9 @@ impl CrossChainSettlement {
         admin.require_auth();
         Self::require_admin(&env, &admin);
 
+        if min_confirmations == 0 {
+            panic_with_error!(&env, SwapError::InvalidConfirmations);
+        }
         let attestor_pubkey = Self::extract_ed25519_pubkey(&env, &attestor);
         let cfg = AttestationConfig {
             attestor_pubkey,
@@ -664,8 +681,12 @@ impl CrossChainSettlement {
         {
             panic_with_error!(env, SwapError::AttestationNotFinalized);
         }
-        if env.ledger().timestamp() > att.expires_at {
+        let now = env.ledger().timestamp();
+        if now >= att.expires_at {
             panic_with_error!(env, SwapError::AttestationExpired);
+        }
+        if att.expires_at - now > MAX_ATTESTATION_VALIDITY_SECS {
+            panic_with_error!(env, SwapError::AttestationValidityTooLong);
         }
 
         let digest = Self::attestation_digest_internal(env, att);
@@ -685,10 +706,26 @@ impl CrossChainSettlement {
         env.storage()
             .persistent()
             .set(&key, &env.ledger().timestamp());
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, NONCE_TTL_THRESHOLD, NONCE_TTL_EXTEND_TO);
     }
 
     fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
         let xdr = addr.clone().to_xdr(env);
+        // ScVal::Address -> ScAddress::Account -> PublicKey::Ed25519 encodes
+        // three 4-byte discriminants followed by the 32-byte raw public key.
+        // Reject contract and other non-account addresses instead of slicing
+        // arbitrary payload bytes into a silently corrupted key.
+        const ACCOUNT_ADDRESS_TAG: [u8; 12] = [0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0];
+        if xdr.len() != 44 {
+            panic_with_error!(env, SwapError::InvalidAttestor);
+        }
+        for (index, expected) in ACCOUNT_ADDRESS_TAG.iter().enumerate() {
+            if xdr.get(index as u32) != Some(*expected) {
+                panic_with_error!(env, SwapError::InvalidAttestor);
+            }
+        }
         let mut raw = [0u8; 32];
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = xdr.get(12 + i as u32).unwrap_or(0);
@@ -741,7 +778,7 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{
-        testutils::{Address as _, Ledger},
+        testutils::{storage::Persistent as _, Address as _, Ledger},
         Env,
     };
 
@@ -1200,6 +1237,14 @@ mod tests {
             SwapStatus::Claimed
         );
         assert!(ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &42));
+        let nonce_ttl = ctx.env.as_contract(&ctx.client.address, || {
+            ctx.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::ConsumedNonce(SOURCE_CHAIN_ID, 42))
+        });
+        assert!(nonce_ttl >= NONCE_TTL_THRESHOLD);
+        assert!(nonce_ttl <= NONCE_TTL_EXTEND_TO);
         assert!(!ctx.client.is_claimable(&hash));
     }
 
@@ -1331,6 +1376,110 @@ mod tests {
 
         let (secret, hash) = open_swap(&ctx, 19, 24 * 60 * 60);
         let (att, sig) = signed_attestation(&ctx, &sk, &hash, 6);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #19)")]
+    fn claim_with_overlong_attestation_validity_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 20, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 8);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 1;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    fn claim_with_overlong_attestation_leaves_swap_and_nonce_untouched() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 21, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 9);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 86_400;
+        let sig = sign_attestation(&ctx, &sk, &att);
+
+        let result =
+            ctx.client
+                .try_claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(result.is_err());
+        assert!(!ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &9));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Initiated
+        );
+    }
+
+    #[test]
+    fn claim_at_max_attestation_validity_boundary_succeeds() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 22, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 10);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &10));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Claimed
+        );
+    }
+
+    #[test]
+    fn configure_attestation_rejects_zero_confirmations() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let attestor = keyed_address(&ctx.env, &sk);
+
+        let result =
+            ctx.client
+                .try_configure_attestation(&ctx.admin, &attestor, &SOURCE_CHAIN_ID, &0);
+        let error: soroban_sdk::Error = result
+            .expect_err("zero confirmations must not disable finality checks")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidConfirmations.into());
+        assert!(ctx.client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    fn configure_attestation_rejects_non_account_attestor() {
+        let ctx = setup();
+
+        let result = ctx.client.try_configure_attestation(
+            &ctx.admin,
+            &ctx.client.address,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+        let error: soroban_sdk::Error = result
+            .expect_err("contract addresses cannot be used as Ed25519 attestors")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidAttestor.into());
+        assert!(ctx.client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #14)")]
+    fn claim_at_exact_expiry_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 23, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 11);
+        att.expires_at = ctx.env.ledger().timestamp();
+        let sig = sign_attestation(&ctx, &sk, &att);
         ctx.client
             .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
     }

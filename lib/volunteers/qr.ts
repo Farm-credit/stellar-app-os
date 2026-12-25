@@ -4,8 +4,13 @@ import type { NetworkType } from '@/lib/types/wallet';
 export const ATTENDANCE_QR_PREFIX = 'farmcredit://attendance/';
 export const TREE_TAG_QR_PREFIX = 'farmcredit://tree-tag/';
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+const UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const TOKEN_SOURCE = '[A-Za-z0-9_-]{16,128}';
+const UUID_PATTERN = new RegExp(`^${UUID_SOURCE}$`, 'i');
+const TOKEN_PATTERN = new RegExp(`^${TOKEN_SOURCE}$`);
+const ATTENDANCE_PATH_PATTERN = new RegExp(`^/(${UUID_SOURCE})/(${TOKEN_SOURCE})$`, 'i');
+// Matches the database CHECK (length(asset_id) BETWEEN 8 AND 120).
+const TREE_ASSET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{7,119}$/;
 
 export interface AttendanceQrPayload {
   eventId: string;
@@ -46,9 +51,11 @@ export function parseAttendanceQrPayload(value: string): AttendanceQrPayload | n
     return null;
   }
   if (url.protocol !== 'farmcredit:' || url.hostname !== 'attendance') return null;
-  const segments = url.pathname.split('/').filter(Boolean);
-  if (segments.length !== 2) return null;
-  const [eventId, token] = segments;
+  if (url.username || url.password || url.port || url.search || url.hash) return null;
+  if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return null;
+  const match = ATTENDANCE_PATH_PATTERN.exec(url.pathname);
+  if (!match) return null;
+  const [, eventId, token] = match;
   if (!UUID_PATTERN.test(eventId) || !TOKEN_PATTERN.test(token)) return null;
   return { eventId: eventId.toLowerCase(), token };
 }
@@ -85,16 +92,24 @@ export function parseTreeTagQrPayload(value: string): TreeTagQrPayload | null {
   const trimmed = value.trim();
   if (!trimmed.startsWith(TREE_TAG_QR_PREFIX)) return null;
   let url: URL;
+  let assetId: string;
   try {
     url = new URL(trimmed);
+    if (url.protocol !== 'farmcredit:' || url.hostname !== 'tree-tag') return null;
+    if (url.username || url.password || url.port || url.hash) return null;
+    if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return null;
+    assetId = decodeURIComponent(url.pathname.slice(1));
   } catch {
     return null;
   }
-  if (url.protocol !== 'farmcredit:' || url.hostname !== 'tree-tag') return null;
-  const assetId = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
-  const eventId = url.searchParams.get('event');
-  const network = url.searchParams.get('network');
-  if (!assetId || assetId.length > 120 || !eventId || !UUID_PATTERN.test(eventId)) return null;
+  if (!TREE_ASSET_ID_PATTERN.test(assetId)) return null;
+  const params = url.searchParams;
+  const extraParam = [...params.keys()].some((key) => key !== 'event' && key !== 'network');
+  if (extraParam) return null;
+  if (params.getAll('event').length !== 1 || params.getAll('network').length !== 1) return null;
+  const eventId = params.get('event');
+  const network = params.get('network');
+  if (!eventId || !UUID_PATTERN.test(eventId)) return null;
   if (network !== 'testnet' && network !== 'mainnet') return null;
   return { assetId, eventId: eventId.toLowerCase(), network };
 }

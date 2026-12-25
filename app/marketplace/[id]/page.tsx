@@ -1,13 +1,15 @@
 'use client';
 
-import { use, useEffect } from 'react';
+import { use, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/atoms/Button';
 import { Badge } from '@/components/atoms/Badge';
 import { Text } from '@/components/atoms/Text';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/molecules/Card';
-import { getMockMarketplaceListings } from '@/lib/api/mock/marketplaceListings';
+import { getMarketplaceListing, type MarketplaceListing } from '@/lib/api/marketplace';
 import { findCreditTrace } from '@/lib/marketplace/supplyChainTrace';
+import { useWallet } from '@/lib/stellar/wallet';
+import { purchaseMarketplaceListing } from '@/lib/stellar/transaction';
 import {
   ArrowLeft,
   User,
@@ -17,6 +19,10 @@ import {
   Package,
   MessageCircle,
   Route,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  X,
 } from 'lucide-react';
 
 /**
@@ -52,6 +58,17 @@ interface MarketplaceDetailPageProps {
 /** Mirrors PROTOCOL_FEE_BPS in contracts/carbon-marketplace/src/lib.rs. */
 const PROTOCOL_FEE_BPS = 100;
 
+type CheckoutStatus = 'idle' | 'signing' | 'submitting' | 'confirmed' | 'error';
+
+interface PurchaseReceipt {
+  txHash: string;
+  quantity: number;
+  totalPrice: number;
+  protocolFee: number;
+  sellerProceeds: number;
+  remainingQuantity: number;
+}
+
 /**
  * Marketplace listing detail page
  *
@@ -67,6 +84,31 @@ const PROTOCOL_FEE_BPS = 100;
 export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageProps) {
   const router = useRouter();
   const { id } = use(params);
+  const { address, isConnected, connect, signTransaction } = useWallet();
+
+  const [listing, setListing] = useState<MarketplaceListing | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [checkoutStatus, setCheckoutStatus] = useState<CheckoutStatus>('idle');
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<PurchaseReceipt | null>(null);
+
+  const loadListing = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const result = await getMarketplaceListing(id);
+      setListing(result);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Failed to load listing');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void loadListing();
+  }, [loadListing]);
 
   useEffect(() => {
     if (!process.env.NEXT_PUBLIC_CARBON_MARKETPLACE_TREASURY) {
@@ -78,10 +120,96 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
     }
   }, []);
 
-  // Fetch all listings and find the specific one
-  // In a real app, this would be a dedicated API endpoint
-  const allListings = getMockMarketplaceListings({}).listings;
-  const listing = allListings.find((l) => l.id === id);
+  const handlePurchase = async () => {
+    if (!listing || checkoutStatus === 'signing' || checkoutStatus === 'submitting') {
+      return;
+    }
+
+    setCheckoutError(null);
+
+    if (!isConnected || !address) {
+      try {
+        await connect();
+      } catch (err) {
+        setCheckoutError(
+          err instanceof Error ? err.message : 'Unable to connect your Stellar wallet.'
+        );
+        setCheckoutStatus('error');
+        return;
+      }
+      return;
+    }
+
+    if (listing.quantity <= 0) {
+      setCheckoutError('This listing is sold out.');
+      setCheckoutStatus('error');
+      return;
+    }
+
+    try {
+      setCheckoutStatus('signing');
+      const result = await purchaseMarketplaceListing({
+        listingId: listing.id,
+        buyer: address,
+        quantity: listing.quantity,
+        pricePerTon: listing.pricePerTon,
+        signTransaction,
+      });
+
+      setCheckoutStatus('submitting');
+      setReceipt({
+        txHash: result.txHash,
+        quantity: listing.quantity,
+        totalPrice: listing.totalPrice,
+        protocolFee: result.protocolFee,
+        sellerProceeds: result.sellerProceeds,
+        remainingQuantity: result.remainingQuantity,
+      });
+      setCheckoutStatus('confirmed');
+
+      // Refresh inventory from the live API after confirmation.
+      await loadListing();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Purchase failed';
+      if (/cancel|reject|denied/i.test(message)) {
+        setCheckoutError('Transaction was cancelled in your wallet.');
+      } else {
+        setCheckoutError(message);
+      }
+      setCheckoutStatus('error');
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <main className="container mx-auto px-4 py-8 max-w-4xl">
+        <div className="flex items-center justify-center py-12 gap-3">
+          <Loader2 className="h-5 w-5 animate-spin text-stellar-blue" />
+          <Text variant="muted" as="p">
+            Loading listing…
+          </Text>
+        </div>
+      </main>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <main className="container mx-auto px-4 py-8 max-w-4xl">
+        <div className="text-center py-12">
+          <Text variant="h2" as="h1" className="mb-4">
+            Unable to Load Listing
+          </Text>
+          <Text variant="muted" as="p" className="mb-6">
+            {loadError}
+          </Text>
+          <Button onClick={() => void loadListing()} stellar="primary">
+            Retry
+          </Button>
+        </div>
+      </main>
+    );
+  }
 
   if (!listing) {
     return (
@@ -102,16 +230,9 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
     );
   }
 
-  const handlePurchase = () => {
-    // TODO: Implement purchase flow. The on-chain call must settle the 1 %
-    // protocol fee through CarbonMarketplace so the treasury ledger stays in
-    // sync with the actual token transfer.
-    console.warn(
-      '[marketplace] Purchase flow is not connected to CarbonMarketplace yet. ' +
-        'When wiring it up, verify the treasury is configured before enabling secondary trades.'
-    );
-    alert('Purchase flow not yet implemented');
-  };
+  const isBusy = checkoutStatus === 'signing' || checkoutStatus === 'submitting';
+  const isSoldOut = listing.quantity <= 0;
+=======
 
   return (
     <main className="container mx-auto px-4 py-8 max-w-4xl">
@@ -295,15 +416,38 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
                 post-royalty payment. It is routed to the Community Maintenance Treasury.
               </div>
 
+              {checkoutError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                >
+                  <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>{checkoutError}</span>
+                </div>
+              )}
+
               <Button
-                onClick={handlePurchase}
+                onClick={() => void handlePurchase()}
                 stellar="primary"
                 width="full"
                 size="lg"
                 className="mt-6"
+                disabled={isBusy || isSoldOut}
+                aria-busy={isBusy}
                 aria-label={`Purchase ${listing.quantity} tons of carbon credits for ${formatPrice(listing.totalPrice)}`}
               >
-                Purchase Credits
+                {isBusy ? (
+                  <>
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    {checkoutStatus === 'signing' ? 'Awaiting wallet signature…' : 'Submitting…'}
+                  </>
+                ) : isSoldOut ? (
+                  'Sold Out'
+                ) : isConnected ? (
+                  'Purchase Credits'
+                ) : (
+                  'Connect Wallet to Purchase'
+                )}
               </Button>
 
               <Button
@@ -327,6 +471,92 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
           </Card>
         </div>
       </div>
+
+      {receipt && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purchase-receipt-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <Card className="w-full max-w-md">
+            <CardHeader>
+              <div className="flex items-center justify-between">
+                <CardTitle id="purchase-receipt-title" className="flex items-center gap-2">
+                  <CheckCircle2 className="h-5 w-5 text-stellar-green" />
+                  Purchase Confirmed
+                </CardTitle>
+                <button
+                  type="button"
+                  onClick={() => setReceipt(null)}
+                  aria-label="Close receipt"
+                  className="rounded-md p-1 hover:bg-muted"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Quantity
+                </Text>
+                <Text variant="body" as="span" className="font-semibold">
+                  {receipt.quantity.toFixed(2)} tons CO₂
+                </Text>
+              </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Total paid
+                </Text>
+                <Text variant="body" as="span" className="font-semibold">
+                  {formatPrice(receipt.totalPrice)}
+                </Text>
+              </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Protocol fee ({PROTOCOL_FEE_BPS / 100}%)
+                </Text>
+                <Text variant="body" as="span">
+                  {formatPrice(receipt.protocolFee)}
+                </Text>
+              </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Seller proceeds
+                </Text>
+                <Text variant="body" as="span">
+                  {formatPrice(receipt.sellerProceeds)}
+                </Text>
+              </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Remaining inventory
+                </Text>
+                <Text variant="body" as="span" className="font-semibold">
+                  {receipt.remainingQuantity.toFixed(2)} tons CO₂
+                </Text>
+              </div>
+              <div className="pt-3 border-t border-border">
+                <Text variant="small" as="p" className="text-muted-foreground mb-1">
+                  Stellar transaction hash
+                </Text>
+                <Text variant="body" as="p" className="font-mono text-xs break-all">
+                  {receipt.txHash}
+                </Text>
+              </div>
+              <Button
+                onClick={() => setReceipt(null)}
+                stellar="primary"
+                width="full"
+                className="mt-2"
+              >
+                Done
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
     </main>
   );
 }

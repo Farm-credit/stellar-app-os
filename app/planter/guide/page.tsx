@@ -218,6 +218,22 @@ export default function PlanterGuidePage() {
           </div>
         </section>
 
+        {/* Community planter onboarding (issue #1912) */}
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-6 text-center">
+          <h3 className="text-lg font-semibold text-foreground">
+            Urban gardener, school or youth group?
+          </h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Use the community planter onboarding to register an urban planting site for your group.
+          </p>
+          <Link
+            href="/planter/community/onboarding"
+            className="mt-4 inline-flex items-center rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-600/90"
+          >
+            Start community onboarding &rarr;
+          </Link>
+        </div>
+
         {/* Planting handbook (issue #1920) */}
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-6 text-center">
           <h3 className="text-lg font-semibold text-foreground">Planting a new species?</h3>

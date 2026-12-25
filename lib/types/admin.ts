@@ -103,6 +103,3 @@ export interface AdminDashboardResponse {
   recentUsers: AdminUser[];
   generatedAt: string;
 }
-</｜｜DSML｜｜ parameter>
-</｜｜DSML｜｜ invoke>
-</｜｜DSML｜｜ calls>

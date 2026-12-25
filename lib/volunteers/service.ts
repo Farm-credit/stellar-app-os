@@ -437,7 +437,7 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 async function confirmTreeTag(
-  pool: Pool,
+  client: Pool | PoolClient,
   tag: TreeTag,
   region: string,
   register: TreeRegistrar
@@ -452,7 +452,7 @@ async function confirmTreeTag(
       planter: tag.planter_wallet,
       network: tag.chain_network,
     });
-    const updated = await pool.query<TreeTag>(
+    const updated = await client.query<TreeTag>(
       `UPDATE planting_event_tree_tags
        SET chain_status = 'confirmed', tree_registry_id = $2, chain_tx_hash = $3, chain_error = NULL
        WHERE id = $1 RETURNING *`,
@@ -471,7 +471,7 @@ async function confirmTreeTag(
     const message = (
       error instanceof Error ? error.message : 'Tree registry registration failed'
     ).slice(0, 500);
-    const updated = await pool.query<TreeTag>(
+    const updated = await client.query<TreeTag>(
       `UPDATE planting_event_tree_tags
        SET chain_status = 'failed', chain_error = $2
        WHERE id = $1 RETURNING *`,
@@ -582,24 +582,37 @@ export async function retryTreeTagRegistration(
   tagId: string,
   register: TreeRegistrar = registerTreeOnSoroban
 ): Promise<TreeTag> {
-  const event = await findEvent(pool, id);
-  if (event.coordinator_wallet !== wallet) {
-    throw new VolunteerError('Only the event coordinator can register tree tags', 403);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const event = await findEvent(client, id);
+    if (event.coordinator_wallet !== wallet) {
+      throw new VolunteerError('Only the event coordinator can register tree tags', 403);
+    }
+    const result = await client.query<TreeTag>(
+      'SELECT * FROM planting_event_tree_tags WHERE event_id = $1 AND id = $2 FOR UPDATE',
+      [id, tagId]
+    );
+    const current = result.rows[0];
+    if (!current) throw new VolunteerError('Tree tag not found', 404);
+    if (current.chain_status === 'confirmed') {
+      throw new VolunteerError('Tree tag is already confirmed on-chain', 409);
+    }
+    const claimed = await client.query<TreeTag>(
+      `UPDATE planting_event_tree_tags
+       SET chain_status = 'pending', chain_error = NULL
+       WHERE id = $1 AND chain_status <> 'confirmed'
+       RETURNING *`,
+      [current.id]
+    );
+    const tag = claimed.rows[0] ?? { ...current, chain_status: 'pending', chain_error: null };
+    const confirmed = await confirmTreeTag(client, tag, event.location, register);
+    await client.query('COMMIT');
+    return confirmed;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
   }
-  const result = await pool.query<TreeTag>(
-    'SELECT * FROM planting_event_tree_tags WHERE event_id = $1 AND id = $2',
-    [id, tagId]
-  );
-  const tag = result.rows[0];
-  if (!tag) throw new VolunteerError('Tree tag not found', 404);
-  if (tag.chain_status === 'confirmed') {
-    throw new VolunteerError('Tree tag is already confirmed on-chain', 409);
-  }
-  await pool.query(
-    `UPDATE planting_event_tree_tags
-     SET chain_status = 'pending', chain_error = NULL
-     WHERE id = $1 AND chain_status <> 'confirmed'`,
-    [tag.id]
-  );
-  return confirmTreeTag(pool, tag, event.location, register);
 }

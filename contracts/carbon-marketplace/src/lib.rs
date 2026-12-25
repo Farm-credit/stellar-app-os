@@ -238,6 +238,8 @@ pub struct Order {
     pub escrowed: i128,
     pub status: OrderStatus,
     pub created_at: u64,
+    /// Last ledger in which this order can match; u32::MAX means no expiry.
+    pub expiry_ledger: u32,
 }
 
 // ── AMM / TWAP types ──────────────────────────────────────────────────────────
@@ -943,6 +945,7 @@ impl CarbonMarketplace {
             escrowed: escrow_total,
             status: OrderStatus::Open,
             created_at: env.ledger().timestamp(),
+            expiry_ledger: u32::MAX,
         };
 
         let mut eligible = Self::open_sell_orders(&env, &payment_token, max_price_per_token);
@@ -1053,6 +1056,38 @@ impl CarbonMarketplace {
         order_id
     }
 
+    /// Place a buy limit order with a mandatory last-valid ledger.
+    pub fn place_buy_order_with_expiry(
+        env: Env,
+        buyer: Address,
+        payment_token: Address,
+        amount: i128,
+        max_price_per_token: i128,
+        expiry_ledger: u32,
+    ) -> u64 {
+        if expiry_ledger <= env.ledger().sequence() {
+            panic_with_error!(&env, MarketplaceError::InvalidDuration);
+        }
+        let id = Self::place_buy_order(
+            env.clone(),
+            buyer,
+            payment_token,
+            amount,
+            max_price_per_token,
+        );
+        if let Some(mut order) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Order>(&DataKey::Order(id))
+        {
+            if order.status == OrderStatus::Open {
+                order.expiry_ledger = expiry_ledger;
+                env.storage().instance().set(&DataKey::Order(id), &order);
+            }
+        }
+        id
+    }
+
     /// Place a sell order and immediately match it against existing buy orders.
     ///
     /// TREE tokens are escrowed. Buy orders are matched in descending price
@@ -1097,6 +1132,7 @@ impl CarbonMarketplace {
             escrowed: 0,
             status: OrderStatus::Open,
             created_at: env.ledger().timestamp(),
+            expiry_ledger: u32::MAX,
         };
 
         let mut eligible = Self::open_buy_orders(&env, &payment_token, min_price_per_token);
@@ -1190,6 +1226,97 @@ impl CarbonMarketplace {
         );
 
         order_id
+    }
+
+    /// Place a sell limit order with a mandatory last-valid ledger.
+    pub fn place_sell_order_with_expiry(
+        env: Env,
+        seller: Address,
+        planter: Address,
+        payment_token: Address,
+        amount: i128,
+        min_price_per_token: i128,
+        expiry_ledger: u32,
+    ) -> u64 {
+        if expiry_ledger <= env.ledger().sequence() {
+            panic_with_error!(&env, MarketplaceError::InvalidDuration);
+        }
+        let id = Self::place_sell_order(
+            env.clone(),
+            seller,
+            planter,
+            payment_token,
+            amount,
+            min_price_per_token,
+        );
+        if let Some(mut order) = env
+            .storage()
+            .instance()
+            .get::<DataKey, Order>(&DataKey::Order(id))
+        {
+            if order.status == OrderStatus::Open {
+                order.expiry_ledger = expiry_ledger;
+                env.storage().instance().set(&DataKey::Order(id), &order);
+            }
+        }
+        id
+    }
+
+    /// Permissionlessly close an expired open order and return all remaining escrow.
+    pub fn expire_order(env: Env, order_id: u64) {
+        let mut order: Order = env
+            .storage()
+            .instance()
+            .get(&DataKey::Order(order_id))
+            .unwrap_or_else(|| panic_with_error!(&env, MarketplaceError::OrderNotFound));
+        if order.status != OrderStatus::Open || env.ledger().sequence() <= order.expiry_ledger {
+            panic_with_error!(&env, MarketplaceError::OrderNotOpen);
+        }
+        if order.side == OrderSide::Sell && order.remaining > 0 {
+            token::Client::new(&env, &order.tree_token).transfer(
+                &env.current_contract_address(),
+                &order.owner,
+                &order.remaining,
+            );
+        } else if order.side == OrderSide::Buy && order.escrowed > 0 {
+            token::Client::new(&env, &order.payment_token).transfer(
+                &env.current_contract_address(),
+                &order.owner,
+                &order.escrowed,
+            );
+            order.escrowed = 0;
+        }
+        order.status = OrderStatus::Cancelled;
+        env.storage()
+            .instance()
+            .set(&DataKey::Order(order_id), &order);
+        match order.side {
+            OrderSide::Buy => Self::compact_buy_index(&env),
+            OrderSide::Sell => Self::compact_sell_index(&env),
+        }
+        env.events().publish((symbol_short!("ord_expr"),), order_id);
+    }
+
+    /// Open, non-expired orders owned by `owner` (bounded by the contract's order index).
+    pub fn get_open_orders(env: Env, owner: Address) -> Vec<Order> {
+        let mut result = Vec::new(&env);
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextOrderId)
+            .unwrap_or(0);
+        for id in 1..=count {
+            if let Some(order) = env
+                .storage()
+                .instance()
+                .get::<DataKey, Order>(&DataKey::Order(id))
+            {
+                if order.owner == owner && order.status == OrderStatus::Open {
+                    result.push_back(order);
+                }
+            }
+        }
+        result
     }
 
     /// Cancel an open order. Sell orders reclaim their escrowed TREE tokens.
@@ -1639,7 +1766,9 @@ impl CarbonMarketplace {
             .get(&DataKey::NextRetirementId)
             .unwrap_or(0u64)
             + 1;
-        env.storage().instance().set(&DataKey::NextRetirementId, &id);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextRetirementId, &id);
 
         // Update lifetime retired supply.
         let total_retired: i128 = env
@@ -1701,10 +1830,8 @@ impl CarbonMarketplace {
             .instance()
             .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 
-        env.events().publish(
-            (symbol_short!("retire"), buyer),
-            (id, amount, reason),
-        );
+        env.events()
+            .publish((symbol_short!("retire"), buyer), (id, amount, reason));
 
         id
     }
@@ -2046,6 +2173,7 @@ impl CarbonMarketplace {
                 .get::<DataKey, Order>(&DataKey::Order(id))
             {
                 if o.status == OrderStatus::Open
+                    && env.ledger().sequence() <= o.expiry_ledger
                     && o.payment_token == *payment_token
                     && o.price_limit <= max_price
                     && o.remaining > 0
@@ -2072,6 +2200,7 @@ impl CarbonMarketplace {
                 .get::<DataKey, Order>(&DataKey::Order(id))
             {
                 if o.status == OrderStatus::Open
+                    && env.ledger().sequence() <= o.expiry_ledger
                     && o.payment_token == *payment_token
                     && o.price_limit >= min_price
                     && o.remaining > 0
@@ -2347,6 +2476,7 @@ mod tests {
 
         let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
         let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let buyer_before = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
 
         ctx.client.buy(&ctx.buyer, &id, &200);
 
@@ -2360,6 +2490,16 @@ mod tests {
             bal(&ctx.env, &ctx.payment_token, &ctx.seller),
             seller_before + 19_800
         );
+        // Buyer is debited exactly the gross payment.
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            buyer_before - 20_000
+        );
+        // Credits are delivered to the buyer and the listing inventory updates.
+        assert_eq!(bal(&ctx.env, &ctx.tree_token, &ctx.buyer), 200);
+        let listing = ctx.client.get_listing(&id).unwrap();
+        assert_eq!(listing.filled, 200);
+        assert_eq!(listing.amount - listing.filled, 800);
         assert_eq!(
             treasury::TreasuryClient::new(&ctx.env, &ctx.treasury)
                 .protocol_fees(&ctx.payment_token),
@@ -2367,6 +2507,97 @@ mod tests {
         );
         assert_eq!(ctx.client.get_total_fees_siphoned(), expected_fee);
         assert_eq!(ctx.client.get_accrued_fees(&ctx.payment_token), 0);
+    }
+
+    #[test]
+    fn test_checkout_fee_and_net_proceeds_are_conserved() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &37, &ctx.payment_token);
+
+        let buyer_before = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
+
+        let qty = 123i128;
+        ctx.client.buy(&ctx.buyer, &id, &qty);
+
+        let gross = qty * 37;
+        let fee = gross / 100;
+        let net = gross - fee;
+
+        assert_eq!(fee, 45);
+        assert_eq!(
+            buyer_before - bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            gross
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            net
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.treasury) - treasury_before,
+            fee
+        );
+        // Nothing is stranded in the marketplace contract.
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.client.address),
+            0
+        );
+        assert_eq!(ctx.client.get_accrued_fees(&ctx.payment_token), 0);
+        assert_eq!(ctx.client.get_total_fees_siphoned(), fee);
+    }
+
+    #[test]
+    fn test_checkout_with_royalty_routes_fee_and_net_proceeds() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&500); // 5 %
+
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &1_000, &100, &ctx.payment_token);
+
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        let treasury_before = bal(&ctx.env, &ctx.payment_token, &ctx.treasury);
+
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        // gross 20_000, royalty 1_000, post-royalty 19_000, fee 190, seller 18_810
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.planter), 1_000);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.treasury) - treasury_before,
+            190
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            18_810
+        );
+        assert_eq!(ctx.client.get_total_fees_siphoned(), 190);
+    }
+
+    #[test]
+    fn test_checkout_self_seller_planter_pays_no_royalty() {
+        let ctx = setup();
+        ctx.client.set_treasury(&ctx.treasury);
+        ctx.client.set_royalty(&1_000); // 10 %
+
+        // Seller is also the planter: no royalty, only the 1 % fee applies.
+        let id = ctx
+            .client
+            .list(&ctx.seller, &ctx.seller, &1_000, &100, &ctx.payment_token);
+
+        let seller_before = bal(&ctx.env, &ctx.payment_token, &ctx.seller);
+        ctx.client.buy(&ctx.buyer, &id, &200);
+
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.seller) - seller_before,
+            19_800
+        );
+        assert_eq!(bal(&ctx.env, &ctx.payment_token, &ctx.treasury), 200);
     }
 
     #[test]
@@ -2808,6 +3039,65 @@ mod tests {
     }
 
     #[test]
+    fn test_expired_buy_order_refunds_escrow_and_leaves_open_book() {
+        let ctx = setup();
+        let expiry = ctx.env.ledger().sequence() + 5;
+        let before = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
+        let id = ctx.client.place_buy_order_with_expiry(
+            &ctx.buyer,
+            &ctx.payment_token,
+            &100,
+            &20,
+            &expiry,
+        );
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            before - 2_000
+        );
+        assert_eq!(ctx.client.get_open_orders(&ctx.buyer).len(), 1);
+        ctx.env
+            .ledger()
+            .with_mut(|ledger| ledger.sequence_number = expiry + 1);
+        assert_eq!(ctx.client.get_open_orders(&ctx.buyer).len(), 1);
+        let seller = Address::generate(&ctx.env);
+        token::StellarAssetClient::new(&ctx.env, &ctx.tree_token).mint(&seller, &100);
+        // The expired bid cannot match; sell order rests separately.
+        let sell_id =
+            ctx.client
+                .place_sell_order(&seller, &ctx.planter, &ctx.payment_token, &100, &10);
+        assert_eq!(ctx.client.get_order(&id).unwrap().remaining, 100);
+        let before_refund = bal(&ctx.env, &ctx.payment_token, &ctx.buyer);
+        ctx.client.expire_order(&id);
+        assert_eq!(
+            bal(&ctx.env, &ctx.payment_token, &ctx.buyer),
+            before_refund + 2_000
+        );
+        assert_eq!(
+            ctx.client.get_order(&id).unwrap().status,
+            OrderStatus::Cancelled
+        );
+        assert_eq!(
+            ctx.client.get_order(&sell_id).unwrap().status,
+            OrderStatus::Open
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_expiry_must_be_in_the_future() {
+        let ctx = setup();
+        let current = ctx.env.ledger().sequence();
+        ctx.client.place_sell_order_with_expiry(
+            &ctx.seller,
+            &ctx.planter,
+            &ctx.payment_token,
+            &1,
+            &10,
+            &current,
+        );
+    }
+
+    #[test]
     fn test_cancel_sell_order_refunds_escrow() {
         let ctx = setup();
         let before = bal(&ctx.env, &ctx.tree_token, &ctx.seller);
@@ -2882,9 +3172,9 @@ mod tests {
     #[test]
     fn test_retire_credits_burns_from_circulation_and_records_immutably() {
         let ctx = setup();
-        let listing_id =
-            ctx.client
-                .list(&ctx.seller, &ctx.planter, &500, &10, &ctx.payment_token);
+        let listing_id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &500, &10, &ctx.payment_token);
         ctx.client.buy(&ctx.buyer, &listing_id, &500);
 
         let tree_client = token::Client::new(&ctx.env, &ctx.tree_token);
@@ -2929,9 +3219,9 @@ mod tests {
     #[should_panic]
     fn test_retire_credits_prevents_double_selling() {
         let ctx = setup();
-        let listing_id =
-            ctx.client
-                .list(&ctx.seller, &ctx.planter, &400, &10, &ctx.payment_token);
+        let listing_id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &400, &10, &ctx.payment_token);
         ctx.client.buy(&ctx.buyer, &listing_id, &400);
 
         // Permanently burn all 400 credits.
@@ -2947,9 +3237,9 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #302)")]
     fn test_retire_credits_prevents_double_retirement() {
         let ctx = setup();
-        let listing_id =
-            ctx.client
-                .list(&ctx.seller, &ctx.planter, &250, &10, &ctx.payment_token);
+        let listing_id = ctx
+            .client
+            .list(&ctx.seller, &ctx.planter, &250, &10, &ctx.payment_token);
         ctx.client.buy(&ctx.buyer, &listing_id, &250);
 
         ctx.client

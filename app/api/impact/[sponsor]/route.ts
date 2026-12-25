@@ -26,10 +26,20 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import { isValidStellarAddress, listBySponsor } from '@/lib/api/carbon-impact';
+import { settleCarbonCredits } from '@/lib/stellar/carbon-credits-client';
+import {
+  getSettlementByKey,
+  recordSettlement,
+  enqueueSettlementRetry,
+} from '@/lib/db/settlements';
 
 export const runtime = 'nodejs';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_placeholder');
+
+function deriveSettlementKey(paymentIntentId: string, sponsor: string): string {
+  return `carbon-credits:${sponsor}:${paymentIntentId}`;
+}
 
 interface Tree {
   species?: string;
@@ -242,23 +252,100 @@ export async function POST(
       },
     });
 
-    // TODO: After successful payment, settle the CarbonCredits contract
-    // with the XLM amount. This is a stub for the integration.
-    console.log(
-      `Payment ${paymentIntent.id} for sponsor ${sponsor} succeeded. ` +
-        `Would send ${xlmAmount.toFixed(7)} XLM to contract.`
-    );
+    const settlementKey = deriveSettlementKey(paymentIntent.id, sponsor);
 
-    return NextResponse.json(
-      {
-        success: true,
-        paymentIntentId: paymentIntent.id,
+    // Idempotency: if this payment was already settled, return the recorded result.
+    const existing = await getSettlementByKey(settlementKey);
+    if (existing && existing.status === 'settled') {
+      return NextResponse.json(
+        {
+          success: true,
+          idempotent: true,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          settlementKey,
+          txHash: existing.txHash,
+          status: existing.status,
+        },
+        { status: 200 }
+      );
+    }
+
+    try {
+      const settlement = await settleCarbonCredits({
         sponsor,
         xlmAmount,
-        xlmPriceUsd,
-      },
-      { status: 201 }
-    );
+        idempotencyKey: settlementKey,
+        paymentIntentId: paymentIntent.id,
+      });
+
+      await recordSettlement({
+        settlementKey,
+        sponsor,
+        paymentIntentId: paymentIntent.id,
+        xlmAmount,
+        txHash: settlement.txHash,
+        status: 'settled',
+      });
+
+      return NextResponse.json(
+        {
+          success: true,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          settlementKey,
+          txHash: settlement.txHash,
+          status: 'settled',
+        },
+        { status: 201 }
+      );
+    } catch (settlementError) {
+      const reason =
+        settlementError instanceof Error ? settlementError.message : 'Contract settlement failed';
+
+      console.error(
+        `[api/impact/:sponsor] settlement failed for payment ${paymentIntent.id} (sponsor ${sponsor}):`,
+        settlementError
+      );
+
+      // Compensating status: record the failure and queue a retry instead of
+      // reporting success to the caller.
+      await recordSettlement({
+        settlementKey,
+        sponsor,
+        paymentIntentId: paymentIntent.id,
+        xlmAmount,
+        txHash: null,
+        status: 'settlement_failed',
+        error: reason,
+      });
+
+      await enqueueSettlementRetry({
+        settlementKey,
+        sponsor,
+        paymentIntentId: paymentIntent.id,
+        xlmAmount,
+        error: reason,
+      });
+
+      return NextResponse.json(
+        {
+          success: false,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          settlementKey,
+          status: 'settlement_failed',
+          error: `Payment succeeded but on-chain settlement failed: ${reason}`,
+        },
+        { status: 502 }
+      );
+    }
   } catch (error) {
     console.error('[api/impact/:sponsor] payment error:', error);
     return NextResponse.json(

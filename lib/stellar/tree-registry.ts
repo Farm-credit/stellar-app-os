@@ -143,6 +143,9 @@ export const registerTreeOnSoroban: TreeRegistrar = async (input) => {
       `Tree registry submission failed: ${sent.errorResult?.toXDR('base64') ?? 'unknown'}`
     );
   }
+  if (sent.status === 'TRY_AGAIN_LATER') {
+    throw new Error('Tree registry RPC is busy; retry registration shortly');
+  }
   const confirmedTreeId = await pollForConfirmation(server, sent.hash);
   return { treeRegistryId: confirmedTreeId ?? simulatedTreeId, txHash: sent.hash, network };
 };

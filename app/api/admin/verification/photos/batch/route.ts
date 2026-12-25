@@ -87,6 +87,14 @@ export async function POST(request: Request) {
 
       const photosToProcess: VerificationPhoto[] = [];
       for (const treePhotos of selectedByTree.values()) {
+        // Rejection is photo-specific: every selected submission should be
+        // rejected, even when several photos belong to the same tree. Duplicate
+        // resolution only applies when approving a tree.
+        if (action === 'reject') {
+          photosToProcess.push(...treePhotos);
+          continue;
+        }
+
         if (treePhotos.length > 1 && resolveConflicts === 'manual') {
           conflicts.push({
             photoId: treePhotos[0].id,

@@ -6,13 +6,15 @@
 //! a 5% secondary-market royalty and non-transferable impact badges for
 //! verified stewards (issue #1815).
 //!
-//! # Royalty (#762)
+//! # Royalty (#762, #1973)
 //!
-//! Every secondary-market `trade` pays exactly 5% of the trade price to the
-//! **original tree planter** recorded at mint time. The royalty is enforced
-//! at the smart-contract level and cannot be bypassed. When the original
-//! planter is the seller, no royalty is deducted (self-sale). The original
-//! planter address is immutable for the lifetime of the certificate.
+//! Every secondary-market `trade` pays the configured royalty (default 5%,
+//! stored in basis points and adjustable by the admin via
+//! [`Self::set_royalty_bps`]) to the **original steward** recorded at mint
+//! time. The royalty is enforced at the smart-contract level and cannot be
+//! bypassed. When the steward is the seller, no royalty is deducted
+//! (primary/self-sale). The steward address is immutable for the lifetime of
+//! the certificate and survives merges and splits.
 //!
 //! # Soulbound impact badges (#1815)
 //!
@@ -51,8 +53,8 @@
 
 use harvesta_errors::{HarvestaError, NftError};
 use soroban_sdk::{
-    contract, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Env,
-    String, Symbol, Vec,
+    contract, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Bytes,
+    Env, String, Symbol, Vec,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -402,11 +404,13 @@ impl NftCertificate {
 
         // Encode species and GPS coordinates into the region descriptor so the
         // metadata is carried on-chain without changing the Token ABI.
-        let mut region = species.clone();
-        region.append(&String::from_str(&env, "|"));
-        region.append(&gps_lat);
-        region.append(&String::from_str(&env, ","));
-        region.append(&gps_lng);
+        let mut region_bytes = Bytes::new(&env);
+        region_bytes.append(&species.to_bytes());
+        region_bytes.append(&Bytes::from_slice(&env, b"|"));
+        region_bytes.append(&gps_lat.to_bytes());
+        region_bytes.append(&Bytes::from_slice(&env, b","));
+        region_bytes.append(&gps_lng.to_bytes());
+        let region: String = region_bytes.into();
 
         let metadata = CertificateMetadata {
             tree_count: 1,
@@ -750,12 +754,12 @@ impl NftCertificate {
     /// Bound certificates are rejected with `NftError::TokenIsSoulbound`
     /// **before** any payment is moved or ownership is changed.
     ///
-    /// # Royalty (5 %)
+    /// # Royalty
     ///
-    /// 5 % of `price` is automatically transferred to the **original tree
-    /// planter** recorded at mint time. The remaining 95 % is transferred to
-    /// the seller. When the seller is the original planter, no royalty is
-    /// deducted (self-sale).
+    /// The configured royalty (default 5%, see [`Self::royalty_bps`]) of
+    /// `price` is automatically transferred to the steward recorded at mint
+    /// time. The remainder is transferred to the seller. When the seller is
+    /// the steward, no royalty is deducted (primary/self-sale).
     ///
     /// # Panics
     ///
@@ -1434,7 +1438,10 @@ impl NftCertificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{testutils::Address as _, token};
+    use soroban_sdk::{
+        testutils::{Address as _, Events},
+        token, IntoVal, TryFromVal, Val,
+    };
 
     struct Ctx {
         env: Env,
@@ -1520,6 +1527,34 @@ mod tests {
         assert_eq!(token.original_planter, to);
         assert_eq!(token.metadata.tree_count, 100);
         assert_eq!(ctx.client.total_supply(), 1);
+    }
+
+    #[test]
+    fn test_mint_sponsor_nft_encodes_metadata_and_steward() {
+        let ctx = setup();
+        let sponsor = Address::generate(&ctx.env);
+        let planter = Address::generate(&ctx.env);
+
+        let token_id = ctx.client.mint_sponsor_nft(
+            &ctx.issuer,
+            &sponsor,
+            &planter,
+            &String::from_str(&ctx.env, "Acacia"),
+            &String::from_str(&ctx.env, "9.082"),
+            &String::from_str(&ctx.env, "8.675"),
+            &String::from_str(&ctx.env, "2025-01-01"),
+        );
+
+        assert_eq!(token_id, 1);
+        let token = ctx.client.get_token(&token_id).unwrap();
+        assert_eq!(token.owner, sponsor);
+        assert_eq!(token.original_planter, planter);
+        assert!(!token.soulbound);
+        assert_eq!(
+            token.metadata.region,
+            String::from_str(&ctx.env, "Acacia|9.082,8.675")
+        );
+        assert_eq!(ctx.client.steward_of(&token_id).unwrap(), planter);
     }
 
     #[test]
@@ -2488,6 +2523,116 @@ mod tests {
     }
 
     #[test]
+    fn test_split_preserves_steward_for_secondary_royalty() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        ctx.client.split(
+            &steward,
+            &1,
+            &2,
+            &3,
+            &metadata(&ctx.env, 40, 1920),
+            &metadata(&ctx.env, 60, 2880),
+        );
+        assert_eq!(ctx.client.steward_of(&2).unwrap(), steward);
+        assert_eq!(ctx.client.steward_of(&3).unwrap(), steward);
+
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &2, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &2, &payment_token, &2_000i128);
+
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            100i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            1_900i128
+        );
+        assert_eq!(ctx.client.steward_of(&2).unwrap(), steward);
+    }
+
+    #[test]
+    fn test_merge_preserves_steward_for_secondary_royalty() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 40, 1920));
+        ctx.client
+            .mint(&ctx.issuer, &steward, &2, &metadata(&ctx.env, 60, 2880));
+        let ids = Vec::from_array(&ctx.env, [1, 2]);
+        ctx.client
+            .merge(&steward, &ids, &3, &metadata(&ctx.env, 100, 4800));
+        assert_eq!(ctx.client.steward_of(&3).unwrap(), steward);
+
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &3, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &3, &payment_token, &2_000i128);
+
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            100i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            1_900i128
+        );
+    }
+
+    #[test]
+    fn test_royalty_rounds_down_on_fractional_bps() {
+        let ctx = setup();
+        let steward = Address::generate(&ctx.env);
+        let buyer1 = Address::generate(&ctx.env);
+        let buyer2 = Address::generate(&ctx.env);
+        let payment_token = deploy_token(&ctx.env, &ctx.admin);
+
+        ctx.client
+            .mint(&ctx.issuer, &steward, &1, &metadata(&ctx.env, 100, 4800));
+        mint_token(&ctx.env, &payment_token, &buyer1, 1_000_000);
+        mint_token(&ctx.env, &payment_token, &buyer2, 1_000_000);
+        ctx.client
+            .trade(&steward, &buyer1, &1, &payment_token, &1_000i128);
+
+        let steward_before = balance(&ctx.env, &payment_token, &steward);
+        let seller_before = balance(&ctx.env, &payment_token, &buyer1);
+        ctx.client
+            .trade(&buyer1, &buyer2, &1, &payment_token, &199i128);
+
+        // floor(199 * 500 / 10_000) = 9
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &steward) - steward_before,
+            9i128
+        );
+        assert_eq!(
+            balance(&ctx.env, &payment_token, &buyer1) - seller_before,
+            190i128
+        );
+    }
+
+    #[test]
     fn test_royalty_event_emitted_on_secondary_transfer() {
         let ctx = setup();
         let steward = Address::generate(&ctx.env);
@@ -2507,17 +2652,18 @@ mod tests {
 
         let events = ctx.env.events().all();
         let mut found = false;
-        for i in 0..events.len() {
-            let (contract, topics, data) = events.get(i).unwrap();
-            if contract != ctx.client.address {
+        for event in events.events() {
+            let soroban_sdk::xdr::ContractEventBody::V0(body) = &event.body;
+            if body.topics.len() != 2 {
                 continue;
             }
-            if topics.len() == 2
-                && topics.get(0).unwrap() == symbol_short!("royalty").into_val(&ctx.env)
-                && topics.get(1).unwrap() == 1u64.into_val(&ctx.env)
-            {
+            let topic0 = Symbol::try_from_val(&ctx.env, &body.topics[0]).unwrap();
+            let topic1_val = Val::try_from_val(&ctx.env, &body.topics[1]).unwrap();
+            let topic1 = u64::try_from_val(&ctx.env, &topic1_val).unwrap();
+            if topic0 == symbol_short!("royalty") && topic1 == 1u64 {
+                let data = Val::try_from_val(&ctx.env, &body.data).unwrap();
                 let payload: (Address, Address, i128, i128) =
-                    soroban_sdk::TryFromVal::try_from_val(&ctx.env, &data).unwrap();
+                    TryFromVal::try_from_val(&ctx.env, &data).unwrap();
                 assert_eq!(payload.0, buyer1);
                 assert_eq!(payload.1, steward);
                 assert_eq!(payload.2, 2_000i128);

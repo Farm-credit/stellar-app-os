@@ -349,6 +349,7 @@ let documentCounter = 0;
 const providerAdapters: Record<CertificationProvider, CertificationProviderAdapter> = {
   verra: {
     provider: 'verra',
+    // eslint-disable-next-line require-await
     async fetchProject(providerProjectId) {
       return {
         providerProjectId,
@@ -364,6 +365,7 @@ const providerAdapters: Record<CertificationProvider, CertificationProviderAdapt
         validUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
       };
     },
+    // eslint-disable-next-line require-await
     async verifyCredit(_providerProjectId, serialNumber) {
       if (!serialNumber.trim()) {
         return { valid: false, reason: 'Serial number is required' };
@@ -373,6 +375,7 @@ const providerAdapters: Record<CertificationProvider, CertificationProviderAdapt
   },
   gold_standard: {
     provider: 'gold_standard',
+    // eslint-disable-next-line require-await
     async fetchProject(providerProjectId) {
       return {
         providerProjectId,
@@ -388,6 +391,7 @@ const providerAdapters: Record<CertificationProvider, CertificationProviderAdapt
         validUntil: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
       };
     },
+    // eslint-disable-next-line require-await
     async verifyCredit(_providerProjectId, serialNumber) {
       if (!serialNumber.trim()) {
         return { valid: false, reason: 'Serial number is required' };
@@ -479,6 +483,7 @@ export async function syncCertificationProject(
 }
 
 /** Verifies a credit serial number against the provider registry. */
+// eslint-disable-next-line require-await
 export async function verifyCredit(
   provider: CertificationProvider,
   providerProjectId: string,
@@ -496,11 +501,15 @@ export function addRenewalDocument(
   now: Date = new Date()
 ): RenewalDocument {
   findRecord(recordId);
+  const documentUrl = nonEmptyString(url, 'url');
+  if (!/^https?:\/\//.test(documentUrl)) {
+    throw new PartnerCertificationError('url must be an http(s) URL');
+  }
   const document: RenewalDocument = {
     id: `cdoc-${++documentCounter}`,
     recordId,
     name: nonEmptyString(name, 'name'),
-    url: nonEmptyString(url, 'url'),
+    url: documentUrl,
     uploadedAt: now.toISOString(),
   };
   renewalDocuments.push(document);
@@ -547,9 +556,7 @@ export function getCertificationStatus(
   const reminders = getRenewalReminders(now).filter((r) => r.partnerId === partnerId);
   const certified =
     isPartnerCertified(partnerId, now) ||
-    records.some(
-      (r) => r.status === 'active' && Date.parse(r.validUntil) > now.getTime()
-    );
+    records.some((r) => r.status === 'active' && Date.parse(r.validUntil) > now.getTime());
   return { partnerId, certified, records, reminders };
 }
 
@@ -655,8 +662,7 @@ export function submitPartnerApplication(
   now: Date = new Date()
 ): PartnerApplication {
   const open = partnerApplications.find(
-    (a) =>
-      a.registrationNumber === input.registrationNumber && a.status === 'in_progress'
+    (a) => a.registrationNumber === input.registrationNumber && a.status === 'in_progress'
   );
   if (open) {
     throw new PartnerApplicationError(
@@ -693,10 +699,7 @@ export function getPartnerApplication(id: string): PartnerApplication | undefine
  * Moves an application to the next onboarding step. Advancing past the final
  * step completes onboarding and enables the partnership portal.
  */
-export function advanceOnboardingStep(
-  id: string,
-  now: Date = new Date()
-): PartnerApplication {
+export function advanceOnboardingStep(id: string, now: Date = new Date()): PartnerApplication {
   const application = getPartnerApplication(id);
   if (!application) throw new PartnerApplicationError('Application not found', 404);
   if (application.status !== 'in_progress') {
