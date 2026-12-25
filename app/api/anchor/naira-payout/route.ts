@@ -24,6 +24,8 @@ import type { Sep31PayoutRequest } from '@/lib/stellar/anchor-payout';
 import { buildTrackerFromAnchorStatus, normalizeAnchorStatus } from '@/lib/stellar/offramp-tracker';
 import { registerAnchorOffRampPayout } from '@/lib/farmers/paymentProcessing';
 import { FUNDABLE_HOME_DOMAIN } from '@/lib/config/fundable';
+import { PlanterBlacklistedError } from '@/lib/planter-blacklist/errors';
+import { assertAddressAllowedForEscrow } from '@/lib/planter-blacklist/service';
 import Stripe from 'stripe';
 
 const requestSchema = z.object({
@@ -101,6 +103,24 @@ export async function POST(request: Request) {
         { error: 'bankAccountNumber and bankCode are required for bank_transfer off-ramp' },
         { status: 400 }
       );
+    }
+
+    // ── Blacklist guard (Issue #2022) ────────────────────────────────────────
+    // Blacklisted addresses are blocked from new escrow disbursements/payouts.
+    try {
+      await assertAddressAllowedForEscrow(farmerPublicKey);
+    } catch (error) {
+      if (error instanceof PlanterBlacklistedError) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: error.message,
+            code: 'PLANTER_BLACKLISTED',
+          },
+          { status: 403 }
+        );
+      }
+      throw error;
     }
 
     console.log(
@@ -296,6 +316,17 @@ export async function POST(request: Request) {
       tracker: buildTrackerFromAnchorStatus(result.status, { currency }),
     });
   } catch (error) {
+    if (error instanceof PlanterBlacklistedError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          code: error.code,
+          reasonCode: error.reasonCode,
+          blacklisted: true,
+        },
+        { status: 403 }
+      );
+    }
     console.error('[naira-payout] error:', error);
     console.log(
       '[AUDIT] naira_payout failed',

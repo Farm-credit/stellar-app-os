@@ -39,6 +39,12 @@ const adminNavItems: AdminNavItem[] = [
       'Match sponsor tree planting region preferences to available planting zones and notify sponsors.',
   },
   {
+    href: '/admin/blacklist-appeals',
+    label: 'Blacklist Appeals',
+    description:
+      'Review planter blacklist appeals and reinstate or uphold flags with on-chain transaction proof.',
+  },
+  {
     href: '/admin/webhooks',
     label: 'Webhooks',
     description: 'Manage external webhook subscriptions, signing secrets, and delivery logs.',
