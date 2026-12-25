@@ -22,6 +22,32 @@ export interface SponsorableTree {
   climateZone: ClimateZone;
 }
 
+export interface ConservationAssessment {
+  status: 'Critically Endangered' | 'Endangered';
+  redListUrl: string;
+  explanation: string;
+}
+
+// Global IUCN species assessments. Gua, Pedersen & Barstow (2022), Tectona grandis.
+const CONSERVATION_ASSESSMENTS: Readonly<Record<string, ConservationAssessment>> = {
+  'Tectona grandis': {
+    status: 'Endangered',
+    redListUrl: 'https://www.iucnredlist.org/species/62019830/62019832',
+    explanation:
+      'Wild teak populations in South and Southeast Asia are declining through timber exploitation and habitat loss. Priority conservation funding can support native-range habitat restoration, protection and regeneration.',
+  },
+};
+
+export function conservationAssessment(tree: SponsorableTree): ConservationAssessment | undefined {
+  return CONSERVATION_ASSESSMENTS[tree.scientificName.trim()];
+}
+
+export function prioritizeEndangeredTrees(trees: SponsorableTree[]): SponsorableTree[] {
+  const rank = (tree: SponsorableTree) =>
+    conservationAssessment(tree)?.status === 'Critically Endangered' ? 0 : 1;
+  return trees.filter((tree) => conservationAssessment(tree)).sort((a, b) => rank(a) - rank(b));
+}
+
 export interface TreeBrowseFilters {
   search: string;
   species: TreeSpecies[];
