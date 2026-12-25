@@ -55,6 +55,7 @@ pub enum FuturesError {
     StaleOraclePrice = 22,
     ContractNotExpired = 23,
     InvalidCurrentYear = 24,
+    ContractExpired = 25,
 }
 
 /// Mirrors `carbon_price_oracle::PriceUpdate`.
@@ -327,6 +328,20 @@ impl CarbonFutures {
         next_id
     }
 
+    /// Matches an open forward contract against a buyer.
+    ///
+    /// The contract must still be open and its delivery year must not have
+    /// passed. `years_to_delivery` is recomputed from the live ledger year so
+    /// a contract opened in an earlier year reports the remaining carry years
+    /// instead of the year recorded at open time.
+    ///
+    /// # Panics
+    ///
+    /// Panics with [`FuturesError::ContractExpired`] when the ledger clock has
+    /// reached the delivery year, [`FuturesError::ContractNotFound`] when the
+    /// contract does not exist, [`FuturesError::SellerCannotMatchOwnContract`]
+    /// when the seller tries to match it, or [`FuturesError::ContractNotOpen`]
+    /// when it was already matched or cancelled.
     pub fn match_contract(env: Env, buyer: Address, contract_id: u64) -> FuturesQuote {
         buyer.require_auth();
         let mut contract: ForwardContract = env
@@ -341,6 +356,10 @@ impl CarbonFutures {
         if contract.status != ContractStatus::Open {
             panic_with_error!(&env, FuturesError::ContractNotOpen);
         }
+        let current_year = Self::ledger_year(&env);
+        if current_year >= contract.delivery_year {
+            panic_with_error!(&env, FuturesError::ContractExpired);
+        }
 
         contract.buyer = Some(buyer.clone());
         contract.status = ContractStatus::Matched;
@@ -349,7 +368,7 @@ impl CarbonFutures {
             .set(&DataKey::Contract(contract_id), &contract);
         Self::remove_open_contract_id(&env, contract_id);
 
-        let years_to_delivery = contract.delivery_year.saturating_sub(contract.current_year);
+        let years_to_delivery = contract.delivery_year - current_year;
         let notional_value = contract
             .strike_price_per_ton
             .checked_mul(contract.quantity_tonnes)
@@ -1020,6 +1039,56 @@ mod tests {
         let contract = client.get_contract(&id);
         assert_eq!(contract.status, ContractStatus::Matched);
         assert_eq!(contract.buyer, Some(buyer));
+    }
+
+    #[test]
+    fn match_contract_reports_live_years_to_delivery() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let buyer = Address::generate(&env);
+
+        let id = client.open_contract(
+            &seller,
+            &Symbol::new(&env, "proj_001"),
+            &100,
+            &45_50,
+            &2028,
+            &2026,
+        );
+
+        env.ledger().set_timestamp(DELIVERY_2028 - 86_400);
+        let quote = client.match_contract(&buyer, &id);
+        assert_eq!(quote.delivery_year, 2028);
+        assert_eq!(quote.years_to_delivery, 1);
+        assert_eq!(quote.locked_price_per_ton, 50_05);
+        assert_eq!(quote.notional_value, 500_500);
+    }
+
+    #[test]
+    fn match_contract_rejects_expired_contract_without_mutating_state() {
+        let (env, _admin, client) = setup();
+        let seller = Address::generate(&env);
+        let buyer = Address::generate(&env);
+
+        let id = client.open_contract(
+            &seller,
+            &Symbol::new(&env, "proj_001"),
+            &100,
+            &45_50,
+            &2028,
+            &2026,
+        );
+        env.ledger().set_timestamp(DELIVERY_2028);
+
+        let error: soroban_sdk::Error = client
+            .try_match_contract(&buyer, &id)
+            .expect_err("expired contract must not be matchable")
+            .unwrap();
+        assert_eq!(error, FuturesError::ContractExpired.into());
+        let contract = client.get_contract(&id);
+        assert_eq!(contract.status, ContractStatus::Open);
+        assert_eq!(contract.buyer, None);
+        assert!(client.get_open_contracts().contains(id));
     }
 
     #[test]
