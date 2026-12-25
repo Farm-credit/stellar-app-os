@@ -215,7 +215,8 @@ export async function buildDonationTransaction(
   treeCount = 1,
   asset: DonationAsset = 'USDC',
   slippageTolerance: number = DEFAULT_CONVERSION_SLIPPAGE,
-  regionId?: string
+  regionId?: string,
+  partnerAddress?: string
 ): Promise<DonationTransactionResult> {
   const normalizedAsset = asset.toUpperCase() as DonationAsset;
   const normalizedRegionId = regionId?.trim() || undefined;
@@ -241,7 +242,9 @@ export async function buildDonationTransaction(
   });
 
   let estimatedSourceAmount: string;
-  const regionPlanterAddresses = getRegionPlanterAddresses(normalizedRegionId);
+  const regionPlanterAddresses = partnerAddress
+    ? [partnerAddress]
+    : getRegionPlanterAddresses(normalizedRegionId);
 
   if (normalizedAsset !== 'XLM') {
     const paymentAsset = getDonationPaymentAsset(normalizedAsset, network);

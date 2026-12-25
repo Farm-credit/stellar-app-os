@@ -4,6 +4,8 @@ import { calculateDonationAllocation } from '@/lib/constants/donation';
 import type { BuildDonationTransactionRequest } from '@/lib/types/donation-payment';
 import { withWalletLock } from '@/lib/cache/redlock';
 import logger from '@/lib/logger';
+import { getPartnerFundingAddress } from '@/lib/planting-partner-profile';
+import { networkConfig } from '@/lib/config/network';
 
 export const runtime = 'nodejs';
 
@@ -24,6 +26,7 @@ export async function POST(request: Request) {
       asset = 'USDC',
       slippageTolerance,
       regionId,
+      partnerSlug,
     } = body;
 
     if (!amount || amount <= 0) {
@@ -48,6 +51,28 @@ export async function POST(request: Request) {
       );
     }
 
+    let partnerAddress: string | undefined;
+    if (partnerSlug !== undefined) {
+      if (
+        typeof partnerSlug !== 'string' ||
+        regionId ||
+        network !== networkConfig.network ||
+        amount !== 1 ||
+        !Number.isInteger(treeCount)
+      ) {
+        return NextResponse.json(
+          { error: 'Invalid partner sponsorship parameters' },
+          { status: 400 }
+        );
+      }
+      partnerAddress = (await getPartnerFundingAddress(partnerSlug, network)) ?? undefined;
+      if (!partnerAddress)
+        return NextResponse.json(
+          { error: 'Partner funding is unavailable on this network' },
+          { status: 409 }
+        );
+    }
+
     // Serialize per-wallet transaction building to prevent sequence/nonce collisions
     const result = await withWalletLock(
       walletPublicKey,
@@ -60,7 +85,8 @@ export async function POST(request: Request) {
           treeCount,
           asset,
           slippageTolerance,
-          regionId
+          regionId,
+          partnerAddress
         ),
       { ttlMs: 15_000, retryCount: 15, retryDelayMs: 100 }
     );
