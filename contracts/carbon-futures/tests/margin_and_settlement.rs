@@ -422,7 +422,7 @@ fn position_settlement_requires_the_owner_and_their_signature() {
 #[test]
 fn forward_contract_match_uses_live_ledger_year() {
     let m = Market::new();
-    let (id, seller) = m.open_forward();
+    let (id, _seller) = m.open_forward();
     let buyer = Address::generate(&m.env);
 
     // The contract was opened as a two-year forward in 2026, but matching in
