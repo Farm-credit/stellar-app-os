@@ -39,6 +39,7 @@
 //! = the cross-chain user's chosen Stellar recipient), which creates the
 //! on-chain escrow record and mints the sponsorship receipts.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
@@ -74,56 +75,141 @@ const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Errors ───────────────────────────────────────────────────────────────────
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 53;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum XlmBridgeError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     /// The contract has already been initialized.
     AlreadyInitialized = 1,
     /// The contract has not been initialized yet.
     NotInitialized = 2,
     /// Amount must be strictly positive.
-    AmountMustBePositive = 3,
+    AmountMustBePositive = 9,
     /// Tree count must be strictly positive.
-    TreeCountMustBePositive = 4,
-    /// Planting area must be strictly positive.
-    AreaMustBePositive = 5,
-    /// The referenced lock does not exist.
-    LockNotFound = 6,
-    /// The lock is not in the `Locked` state for this operation.
-    LockNotActive = 7,
+    TreeCountMustBePositive = 10,
     /// Only the admin (bridge operator) can call this.
-    Unauthorized = 8,
+    Unauthorized = 3,
+
+    // Contract-specific codes live in this crate's block (namespace 54,
+    // base 0x360000); local codes keep their pre-standardisation values.
+    /// Planting area must be strictly positive.
+    AreaMustBePositive = 3_538_949,
+    /// The referenced lock does not exist.
+    LockNotFound = 3_538_950,
+    /// The lock is not in the `Locked` state for this operation.
+    LockNotActive = 3_538_951,
     /// A cross-chain address string exceeds the length limit.
-    AddressTooLong = 9,
+    AddressTooLong = 3_538_953,
     /// The source-chain identifier exceeds the length limit.
-    ChainIdTooLong = 10,
+    ChainIdTooLong = 3_538_954,
     /// A configured fee exceeds the allowed ceiling.
-    FeeExceedsCeiling = 11,
+    FeeExceedsCeiling = 3_538_955,
     /// The tree-escrow cross-contract purchase call failed.
-    EscrowCallFailed = 13,
+    EscrowCallFailed = 3_538_957,
     /// The contract is currently paused.
-    Paused = 14,
+    Paused = 3_538_958,
     /// No attestor/finality configuration has been set by the admin.
-    AttestationNotConfigured = 15,
+    AttestationNotConfigured = 3_538_959,
     /// The source block has not reached the required finality depth.
-    AttestationNotFinalized = 16,
+    AttestationNotFinalized = 3_538_960,
     /// The attestation expiry timestamp has passed.
-    AttestationExpired = 17,
+    AttestationExpired = 3_538_961,
     /// The attestation's source chain id does not match configuration.
-    AttestationChainMismatch = 18,
+    AttestationChainMismatch = 3_538_962,
     /// The attestation targets a different destination contract.
-    AttestationDestinationMismatch = 19,
+    AttestationDestinationMismatch = 3_538_963,
     /// This `(source_chain_id, nonce)` has already been consumed.
-    NonceAlreadyUsed = 20,
+    NonceAlreadyUsed = 3_538_964,
     /// The attestation payload hash does not match this bridge lock.
-    AttestationPayloadMismatch = 21,
+    AttestationPayloadMismatch = 3_538_965,
     /// The attestation expiry is further in the future than the allowed window.
-    AttestationValidityTooLong = 22,
+    AttestationValidityTooLong = 3_538_966,
     /// The configured attestor must be a Stellar Ed25519 account address.
-    InvalidAttestor = 23,
+    InvalidAttestor = 3_538_967,
     /// Minimum finality confirmations must be strictly positive.
-    InvalidConfirmations = 24,
+    InvalidConfirmations = 3_538_968,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(XlmBridgeError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(XlmBridgeError::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(
+        XlmBridgeError::AmountMustBePositive as u32 == HarvestaError::AmountMustBePositive as u32
+    );
+    assert!(
+        XlmBridgeError::TreeCountMustBePositive as u32
+            == HarvestaError::TreeCountMustBePositive as u32
+    );
+    assert!(XlmBridgeError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+
+    assert!(XlmBridgeError::AreaMustBePositive as u32 == standard::global_code(CRATE_INDEX, 5));
+    assert!(XlmBridgeError::LockNotFound as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(XlmBridgeError::LockNotActive as u32 == standard::global_code(CRATE_INDEX, 7));
+    assert!(XlmBridgeError::AddressTooLong as u32 == standard::global_code(CRATE_INDEX, 9));
+    assert!(XlmBridgeError::ChainIdTooLong as u32 == standard::global_code(CRATE_INDEX, 10));
+    assert!(XlmBridgeError::FeeExceedsCeiling as u32 == standard::global_code(CRATE_INDEX, 11));
+    assert!(XlmBridgeError::EscrowCallFailed as u32 == standard::global_code(CRATE_INDEX, 13));
+    assert!(XlmBridgeError::Paused as u32 == standard::global_code(CRATE_INDEX, 14));
+    assert!(
+        XlmBridgeError::AttestationNotConfigured as u32 == standard::global_code(CRATE_INDEX, 15)
+    );
+    assert!(
+        XlmBridgeError::AttestationNotFinalized as u32 == standard::global_code(CRATE_INDEX, 16)
+    );
+    assert!(XlmBridgeError::AttestationExpired as u32 == standard::global_code(CRATE_INDEX, 17));
+    assert!(
+        XlmBridgeError::AttestationChainMismatch as u32 == standard::global_code(CRATE_INDEX, 18)
+    );
+    assert!(
+        XlmBridgeError::AttestationDestinationMismatch as u32
+            == standard::global_code(CRATE_INDEX, 19)
+    );
+    assert!(XlmBridgeError::NonceAlreadyUsed as u32 == standard::global_code(CRATE_INDEX, 20));
+    assert!(
+        XlmBridgeError::AttestationPayloadMismatch as u32
+            == standard::global_code(CRATE_INDEX, 21)
+    );
+    assert!(
+        XlmBridgeError::AttestationValidityTooLong as u32
+            == standard::global_code(CRATE_INDEX, 22)
+    );
+    assert!(XlmBridgeError::InvalidAttestor as u32 == standard::global_code(CRATE_INDEX, 23));
+    assert!(XlmBridgeError::InvalidConfirmations as u32 == standard::global_code(CRATE_INDEX, 24));
+};
+
+/// Every variant of [`XlmBridgeError`], in declaration order.
+pub const ALL_ERRORS: &[XlmBridgeError] = &[
+    XlmBridgeError::AlreadyInitialized,
+    XlmBridgeError::NotInitialized,
+    XlmBridgeError::AmountMustBePositive,
+    XlmBridgeError::TreeCountMustBePositive,
+    XlmBridgeError::Unauthorized,
+    XlmBridgeError::AreaMustBePositive,
+    XlmBridgeError::LockNotFound,
+    XlmBridgeError::LockNotActive,
+    XlmBridgeError::AddressTooLong,
+    XlmBridgeError::ChainIdTooLong,
+    XlmBridgeError::FeeExceedsCeiling,
+    XlmBridgeError::EscrowCallFailed,
+    XlmBridgeError::Paused,
+    XlmBridgeError::AttestationNotConfigured,
+    XlmBridgeError::AttestationNotFinalized,
+    XlmBridgeError::AttestationExpired,
+    XlmBridgeError::AttestationChainMismatch,
+    XlmBridgeError::AttestationDestinationMismatch,
+    XlmBridgeError::NonceAlreadyUsed,
+    XlmBridgeError::AttestationPayloadMismatch,
+    XlmBridgeError::AttestationValidityTooLong,
+    XlmBridgeError::InvalidAttestor,
+    XlmBridgeError::InvalidConfirmations,
+];
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -924,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #11)")]
+    #[should_panic(expected = "Error(Contract, #3538955)")]
     fn initialize_fee_above_ceiling_fails() {
         let env = Env::default();
         env.mock_all_auths();
@@ -978,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #3)")]
+    #[should_panic(expected = "Error(Contract, #9)")]
     fn lock_zero_amount_fails() {
         let (env, _admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sender = Address::generate(&env);
@@ -996,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #10)")]
+    #[should_panic(expected = "Error(Contract, #3538954)")]
     fn lock_overlong_chain_id_fails() {
         let (env, _admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sender = Address::generate(&env);
@@ -1052,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #8)")]
+    #[should_panic(expected = "Error(Contract, #3)")]
     fn execute_purchase_non_admin_fails() {
         let (env, _admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sender = Address::generate(&env);
@@ -1068,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #7)")]
+    #[should_panic(expected = "Error(Contract, #3538951)")]
     fn execute_purchase_twice_fails() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sender = Address::generate(&env);
@@ -1108,7 +1194,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #6)")]
+    #[should_panic(expected = "Error(Contract, #3538950)")]
     fn cancel_unknown_lock_fails() {
         let (_, admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
         client.cancel_lock(&admin, &999);
@@ -1117,7 +1203,7 @@ mod tests {
     // ── pause ────────────────────────────────────────────────────────────
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #14)")]
+    #[should_panic(expected = "Error(Contract, #3538958)")]
     fn paused_locks_are_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         client.set_paused(&admin, &true);
@@ -1140,6 +1226,25 @@ mod tests {
         assert_eq!(client.quote_fee(&1_010_000), 5_050);
         assert_eq!(client.quote_fee(&0), 0);
     }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
+    }
+
     // ── cross-chain attestation replay protection (#1980) ────────────────────
 
     const SOURCE_CHAIN_ID: u64 = 1;
@@ -1251,7 +1356,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #20)")]
+    #[should_panic(expected = "Error(Contract, #3538964)")]
     fn execute_with_replayed_nonce_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1283,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #18)")]
+    #[should_panic(expected = "Error(Contract, #3538962)")]
     fn execute_with_wrong_source_chain_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1306,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #19)")]
+    #[should_panic(expected = "Error(Contract, #3538963)")]
     fn execute_for_wrong_destination_contract_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1329,7 +1434,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #16)")]
+    #[should_panic(expected = "Error(Contract, #3538960)")]
     fn execute_without_enough_finality_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1352,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #17)")]
+    #[should_panic(expected = "Error(Contract, #3538961)")]
     fn execute_with_expired_attestation_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1376,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #21)")]
+    #[should_panic(expected = "Error(Contract, #3538965)")]
     fn execute_with_mismatched_payload_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1399,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #15)")]
+    #[should_panic(expected = "Error(Contract, #3538959)")]
     fn execute_without_attestation_config_is_rejected() {
         let (env, _admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1419,7 +1524,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #22)")]
+    #[should_panic(expected = "Error(Contract, #3538966)")]
     fn execute_with_overlong_attestation_validity_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);
@@ -1529,7 +1634,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #17)")]
+    #[should_panic(expected = "Error(Contract, #3538961)")]
     fn execute_at_exact_expiry_is_rejected() {
         let (env, admin, xlm, _escrow_id, _fee_wallet, client) = setup();
         let sk = SigningKey::from_bytes(&[11u8; 32]);

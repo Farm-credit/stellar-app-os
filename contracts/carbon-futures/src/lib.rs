@@ -10,6 +10,7 @@
 //! forward contracts and exposes a transparent price quote derived from the spot
 //! price plus an annual carry rate.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contractclient, contracterror, contractimpl, contracttype, panic_with_error,
     symbol_short, Address, Env, Symbol, Vec,
@@ -27,35 +28,48 @@ const MAX_LEVERAGE_BPS: u32 = 10_000; // 1x minimum collateral (100% of notional
 const ORACLE_UNITS_PER_CENT: i128 = 10_000;
 const SECONDS_PER_DAY: u64 = 86_400;
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 8;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum FuturesError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     AlreadyInitialized = 1,
     NotInitialized = 2,
     Unauthorized = 3,
-    ProjectRequired = 4,
-    QuantityMustBePositive = 5,
-    QuantityTooLarge = 6,
-    PriceMustBePositive = 7,
-    DeliveryMustBeFuture = 8,
-    ContractNotFound = 9,
-    ContractNotOpen = 10,
-    InvalidSettlement = 11,
-    InvalidCarryRate = 12,
-    SellerCannotMatchOwnContract = 13,
-    PositionNotFound = 14,
-    PositionNotOpen = 15,
-    InsufficientCollateral = 16,
-    PositionNotExpired = 17,
-    PositionLiquidatable = 18,
-    PositionHealthy = 19,
-    InvalidCollateral = 20,
-    OracleNotConfigured = 21,
-    StaleOraclePrice = 22,
-    ContractNotExpired = 23,
-    InvalidCurrentYear = 24,
-    ContractExpired = 25,
+
+    // Contract-specific codes live in this crate's block (namespace 9,
+    // base 0x90000); local codes keep their pre-standardisation values.
+    ProjectRequired = 589_828,
+    QuantityMustBePositive = 589_829,
+    QuantityTooLarge = 589_830,
+    PriceMustBePositive = 589_831,
+    DeliveryMustBeFuture = 589_832,
+    ContractNotFound = 589_833,
+    ContractNotOpen = 589_834,
+    InvalidSettlement = 589_835,
+    InvalidCarryRate = 589_836,
+    SellerCannotMatchOwnContract = 589_837,
+    PositionNotFound = 589_838,
+    PositionNotOpen = 589_839,
+    InsufficientCollateral = 589_840,
+    PositionNotExpired = 589_841,
+    PositionLiquidatable = 589_842,
+    PositionHealthy = 589_843,
+    InvalidCollateral = 589_844,
+    /// No oracle address has been configured for settlement.
+    OracleNotConfigured = 589_845,
+    /// The oracle price is older than the allowed staleness window.
+    StaleOraclePrice = 589_846,
+    /// The contract term has not ended yet, so it cannot be expired.
+    ContractNotExpired = 589_847,
+    /// The supplied current year is before the delivery year.
+    InvalidCurrentYear = 589_848,
+    /// The contract term has ended and the contract can no longer be settled.
+    ContractExpired = 589_849,
 }
 
 /// Mirrors `carbon_price_oracle::PriceUpdate`.
@@ -73,6 +87,69 @@ pub trait PriceOracle {
     fn get_price(env: Env) -> PriceUpdate;
     fn is_stale(env: Env) -> bool;
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(FuturesError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(FuturesError::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(FuturesError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+
+    assert!(FuturesError::ProjectRequired as u32 == standard::global_code(CRATE_INDEX, 4));
+    assert!(FuturesError::QuantityMustBePositive as u32 == standard::global_code(CRATE_INDEX, 5));
+    assert!(FuturesError::QuantityTooLarge as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(FuturesError::PriceMustBePositive as u32 == standard::global_code(CRATE_INDEX, 7));
+    assert!(FuturesError::DeliveryMustBeFuture as u32 == standard::global_code(CRATE_INDEX, 8));
+    assert!(FuturesError::ContractNotFound as u32 == standard::global_code(CRATE_INDEX, 9));
+    assert!(FuturesError::ContractNotOpen as u32 == standard::global_code(CRATE_INDEX, 10));
+    assert!(FuturesError::InvalidSettlement as u32 == standard::global_code(CRATE_INDEX, 11));
+    assert!(FuturesError::InvalidCarryRate as u32 == standard::global_code(CRATE_INDEX, 12));
+    assert!(
+        FuturesError::SellerCannotMatchOwnContract as u32 == standard::global_code(CRATE_INDEX, 13)
+    );
+    assert!(FuturesError::PositionNotFound as u32 == standard::global_code(CRATE_INDEX, 14));
+    assert!(FuturesError::PositionNotOpen as u32 == standard::global_code(CRATE_INDEX, 15));
+    assert!(FuturesError::InsufficientCollateral as u32 == standard::global_code(CRATE_INDEX, 16));
+    assert!(FuturesError::PositionNotExpired as u32 == standard::global_code(CRATE_INDEX, 17));
+    assert!(FuturesError::PositionLiquidatable as u32 == standard::global_code(CRATE_INDEX, 18));
+    assert!(FuturesError::PositionHealthy as u32 == standard::global_code(CRATE_INDEX, 19));
+    assert!(FuturesError::InvalidCollateral as u32 == standard::global_code(CRATE_INDEX, 20));
+    assert!(FuturesError::OracleNotConfigured as u32 == standard::global_code(CRATE_INDEX, 21));
+    assert!(FuturesError::StaleOraclePrice as u32 == standard::global_code(CRATE_INDEX, 22));
+    assert!(FuturesError::ContractNotExpired as u32 == standard::global_code(CRATE_INDEX, 23));
+    assert!(FuturesError::InvalidCurrentYear as u32 == standard::global_code(CRATE_INDEX, 24));
+    assert!(FuturesError::ContractExpired as u32 == standard::global_code(CRATE_INDEX, 25));
+};
+
+/// Every variant of [`FuturesError`], in declaration order.
+pub const ALL_ERRORS: &[FuturesError] = &[
+    FuturesError::AlreadyInitialized,
+    FuturesError::NotInitialized,
+    FuturesError::Unauthorized,
+    FuturesError::ProjectRequired,
+    FuturesError::QuantityMustBePositive,
+    FuturesError::QuantityTooLarge,
+    FuturesError::PriceMustBePositive,
+    FuturesError::DeliveryMustBeFuture,
+    FuturesError::ContractNotFound,
+    FuturesError::ContractNotOpen,
+    FuturesError::InvalidSettlement,
+    FuturesError::InvalidCarryRate,
+    FuturesError::SellerCannotMatchOwnContract,
+    FuturesError::PositionNotFound,
+    FuturesError::PositionNotOpen,
+    FuturesError::InsufficientCollateral,
+    FuturesError::PositionNotExpired,
+    FuturesError::PositionLiquidatable,
+    FuturesError::PositionHealthy,
+    FuturesError::InvalidCollateral,
+    FuturesError::OracleNotConfigured,
+    FuturesError::StaleOraclePrice,
+    FuturesError::ContractNotExpired,
+    FuturesError::InvalidCurrentYear,
+    FuturesError::ContractExpired,
+];
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1698,5 +1775,23 @@ mod tests {
             .expect_err("only the position owner may settle")
             .unwrap();
         assert_eq!(error, FuturesError::Unauthorized.into());
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }
