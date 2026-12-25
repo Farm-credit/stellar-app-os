@@ -21,7 +21,8 @@ const s3Client = new S3Client({
 export async function uploadImageToS3(
   farmerId: string,
   imageBuffer: Buffer,
-  mimeType: string
+  mimeType: string,
+  uploadId?: string
 ): Promise<string> {
   const bucket = process.env.AWS_S3_BUCKET;
   if (!bucket) {
@@ -29,7 +30,9 @@ export async function uploadImageToS3(
   }
 
   const extension = mimeType.split('/')[1] || 'jpeg';
-  const key = `planting-photos/${farmerId}/${Date.now()}.${extension}`;
+  const key = uploadId
+    ? `private-field-photos/${farmerId}/${uploadId}.${extension}`
+    : `planting-photos/${farmerId}/${Date.now()}.${extension}`;
 
   const command = new PutObjectCommand({
     Bucket: bucket,
