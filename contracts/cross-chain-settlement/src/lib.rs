@@ -221,6 +221,10 @@ pub enum SwapError {
     AttestationPayloadMismatch = 18,
     /// The attestation expiry is further in the future than the allowed window.
     AttestationValidityTooLong = 19,
+    /// The configured attestor must be a Stellar Ed25519 account address.
+    InvalidAttestor = 20,
+    /// Minimum finality confirmations must be strictly positive.
+    InvalidConfirmations = 21,
 }
 
 // ── Contract ─────────────────────────────────────────────────────────────────
@@ -289,6 +293,9 @@ impl CrossChainSettlement {
         admin.require_auth();
         Self::require_admin(&env, &admin);
 
+        if min_confirmations == 0 {
+            panic_with_error!(&env, SwapError::InvalidConfirmations);
+        }
         let attestor_pubkey = Self::extract_ed25519_pubkey(&env, &attestor);
         let cfg = AttestationConfig {
             attestor_pubkey,
@@ -706,6 +713,19 @@ impl CrossChainSettlement {
 
     fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
         let xdr = addr.clone().to_xdr(env);
+        // ScVal::Address -> ScAddress::Account -> PublicKey::Ed25519 encodes
+        // three 4-byte discriminants followed by the 32-byte raw public key.
+        // Reject contract and other non-account addresses instead of slicing
+        // arbitrary payload bytes into a silently corrupted key.
+        const ACCOUNT_ADDRESS_TAG: [u8; 12] = [0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0];
+        if xdr.len() != 44 {
+            panic_with_error!(env, SwapError::InvalidAttestor);
+        }
+        for (index, expected) in ACCOUNT_ADDRESS_TAG.iter().enumerate() {
+            if xdr.get(index as u32) != Some(*expected) {
+                panic_with_error!(env, SwapError::InvalidAttestor);
+            }
+        }
         let mut raw = [0u8; 32];
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = xdr.get(12 + i as u32).unwrap_or(0);
@@ -1414,6 +1434,39 @@ mod tests {
             ctx.client.get_swap(&hash).unwrap().status,
             SwapStatus::Claimed
         );
+    }
+
+    #[test]
+    fn configure_attestation_rejects_zero_confirmations() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let attestor = keyed_address(&ctx.env, &sk);
+
+        let result =
+            ctx.client
+                .try_configure_attestation(&ctx.admin, &attestor, &SOURCE_CHAIN_ID, &0);
+        let error: soroban_sdk::Error = result
+            .expect_err("zero confirmations must not disable finality checks")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidConfirmations.into());
+        assert!(ctx.client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    fn configure_attestation_rejects_non_account_attestor() {
+        let ctx = setup();
+
+        let result = ctx.client.try_configure_attestation(
+            &ctx.admin,
+            &ctx.client.address,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+        let error: soroban_sdk::Error = result
+            .expect_err("contract addresses cannot be used as Ed25519 attestors")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidAttestor.into());
+        assert!(ctx.client.get_attestation_config().is_none());
     }
 
     #[test]
