@@ -119,6 +119,10 @@ pub enum XlmBridgeError {
     AttestationPayloadMismatch = 21,
     /// The attestation expiry is further in the future than the allowed window.
     AttestationValidityTooLong = 22,
+    /// The configured attestor must be a Stellar Ed25519 account address.
+    InvalidAttestor = 23,
+    /// Minimum finality confirmations must be strictly positive.
+    InvalidConfirmations = 24,
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -295,6 +299,9 @@ impl XlmBridge {
             panic_with_error!(&env, XlmBridgeError::Unauthorized);
         }
 
+        if min_confirmations == 0 {
+            panic_with_error!(&env, XlmBridgeError::InvalidConfirmations);
+        }
         let attestor_pubkey = Self::extract_ed25519_pubkey(&env, &attestor);
         let cfg = AttestationConfig {
             attestor_pubkey,
@@ -764,6 +771,19 @@ impl XlmBridge {
 
     fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
         let xdr = addr.clone().to_xdr(env);
+        // ScVal::Address -> ScAddress::Account -> PublicKey::Ed25519 encodes
+        // three 4-byte discriminants followed by the 32-byte raw public key.
+        // Reject contract and other non-account addresses instead of slicing
+        // arbitrary payload bytes into a silently corrupted key.
+        const ACCOUNT_ADDRESS_TAG: [u8; 12] = [0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0];
+        if xdr.len() != 44 {
+            panic_with_error!(env, XlmBridgeError::InvalidAttestor);
+        }
+        for (index, expected) in ACCOUNT_ADDRESS_TAG.iter().enumerate() {
+            if xdr.get(index as u32) != Some(*expected) {
+                panic_with_error!(env, XlmBridgeError::InvalidAttestor);
+            }
+        }
         let mut raw = [0u8; 32];
         for (i, byte) in raw.iter_mut().enumerate() {
             *byte = xdr.get(12 + i as u32).unwrap_or(0);
@@ -1475,6 +1495,37 @@ mod tests {
             client.get_lock(&lock_id).unwrap().status,
             LockStatus::Executed
         );
+    }
+
+    #[test]
+    fn configure_attestation_rejects_zero_confirmations() {
+        let (env, admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let attestor = keyed_address(&env, &sk);
+
+        let result = client.try_configure_attestation(&admin, &attestor, &SOURCE_CHAIN_ID, &0);
+        let error: soroban_sdk::Error = result
+            .expect_err("zero confirmations must not disable finality checks")
+            .unwrap();
+        assert_eq!(error, XlmBridgeError::InvalidConfirmations.into());
+        assert!(client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    fn configure_attestation_rejects_non_account_attestor() {
+        let (_env, admin, _xlm, _escrow_id, _fee_wallet, client) = setup();
+
+        let result = client.try_configure_attestation(
+            &admin,
+            &client.address,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+        let error: soroban_sdk::Error = result
+            .expect_err("contract addresses cannot be used as Ed25519 attestors")
+            .unwrap();
+        assert_eq!(error, XlmBridgeError::InvalidAttestor.into());
+        assert!(client.get_attestation_config().is_none());
     }
 
     #[test]
