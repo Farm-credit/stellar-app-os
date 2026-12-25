@@ -32,8 +32,8 @@ try {
   // These are explicit Supabase-compatible platform prerequisites used by
   // existing migrations, not changes to migration SQL semantics.
   await client.query('CREATE ROLE service_role NOLOGIN');
-  await client.query(`CREATE OR REPLACE FUNCTION moddatetime(text) RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $$`);
+  await client.query(`CREATE OR REPLACE FUNCTION moddatetime() RETURNS trigger LANGUAGE plpgsql AS $
+    BEGIN NEW.updated_at = NOW(); RETURN NEW; END; $`);
   run();
   const { rows: firstRows } = await client.query(
     'SELECT migration_name, checksum FROM schema_migrations ORDER BY migration_name'

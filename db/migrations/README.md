@@ -103,7 +103,7 @@ Rollback scripts contain `rollback` in their filename (historical suffix spellin
 
 The `migration-files` CI job provisions a clean PostgreSQL service, runs `db:migrate:validate`, then runs `db:migrate:verify`. The verification script discovers the same forward SQL file set as the runner, executes the actual runner twice, checks every forward file has a checksum ledger row, and asserts that the second pass changes neither ledger rows nor checksums. Duplicate numeric prefixes are reported with their deterministic lexical order rather than rejected. Empty files, malformed migration names and byte-identical duplicate SQL payloads fail validation.
 
-The harness creates `service_role` and a compatible `moddatetime(text)` trigger function in its disposable CI database because existing migrations rely on those platform prerequisites. These objects are not created in application databases by the migration runner.
+The harness creates `service_role` and a compatible `moddatetime()` trigger function in its disposable CI database because existing migrations rely on those platform prerequisites. These objects are not created in application databases by the migration runner.
 
 ## Safety Features
 
