@@ -19,11 +19,13 @@ import { PreferencesSection } from '@/components/organisms/settings/PreferencesS
 import { LeaderboardSection } from '@/components/organisms/settings/LeaderboardSection';
 import { NewsletterSection } from '@/components/organisms/settings/NewsletterSection';
 import { RecognitionSection } from '@/components/organisms/settings/RecognitionSection';
+import { PayoutWalletSection } from '@/components/organisms/settings/PayoutWalletSection';
 import { useTimeZone } from '@/contexts/TimeZoneContext';
 import { nextDigestSendTime } from '@/lib/digest';
 import { settingsApi } from '@/lib/api/settings';
 
-type TabId = 'profile' | 'notifications' | 'preferences' | 'recognition' | 'leaderboard' | 'danger';
+type TabId =
+  'profile' | 'notifications' | 'preferences' | 'recognition' | 'payout' | 'leaderboard' | 'danger';
 
 interface NavItem {
   id: TabId;
@@ -37,6 +39,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'notifications', label: 'Notifications', icon: '🔔' },
   { id: 'preferences', label: 'Preferences', icon: '⚙️' },
   { id: 'recognition', label: 'Recognition', icon: '🌳' },
+  { id: 'payout', label: 'Payout Wallet', icon: '💸' },
   { id: 'danger', label: 'Danger Zone', icon: '⚠️' },
 ];
 
@@ -46,6 +49,7 @@ const SECTION_TITLES: Record<TabId, string> = {
   notifications: 'Notifications',
   preferences: 'Preferences',
   recognition: 'Recognition',
+  payout: 'Payout Wallet',
   danger: 'Danger Zone',
 };
 
@@ -53,7 +57,9 @@ function ProfileSection() {
   return (
     <div>
       <Text variant="muted">Profile settings coming soon.</Text>
-      <Link href="/sponsor/settings" className="mt-4 inline-block underline">Manage recurring tree sponsorships</Link>
+      <Link href="/sponsor/settings" className="mt-4 inline-block underline">
+        Manage recurring tree sponsorships
+      </Link>
     </div>
   );
 }
@@ -312,6 +318,7 @@ export default function SettingsPage(): ReactNode {
             {activeTab === 'notifications' && <NotificationSection />}
             {activeTab === 'preferences' && <PreferencesSection />}
             {activeTab === 'recognition' && <RecognitionSection />}
+            {activeTab === 'payout' && <PayoutWalletSection />}
             {activeTab === 'leaderboard' && <LeaderboardSection />}
             {activeTab === 'danger' && <DeleteAccountSection />}
           </div>
