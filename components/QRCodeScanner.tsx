@@ -57,10 +57,7 @@ const QRCodeScanner: React.FC<QRCodeScannerProps> = ({
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        // small play guard
-
-        videoRef.current.play();
-        void videoRef.current.play();
+        void videoRef.current.play().catch(() => undefined);
       }
       setScanning(true);
       tick();
