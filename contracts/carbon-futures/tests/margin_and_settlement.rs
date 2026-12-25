@@ -420,6 +420,49 @@ fn position_settlement_requires_the_owner_and_their_signature() {
 // ---------- physical settlement of forward contracts ----------
 
 #[test]
+fn forward_contract_match_uses_live_ledger_year() {
+    let m = Market::new();
+    let (id, _seller) = m.open_forward();
+    let buyer = Address::generate(&m.env);
+
+    // The contract was opened as a two-year forward in 2026, but matching in
+    // 2027 must report the remaining one year of carry.
+    m.env.ledger().set_timestamp(DELIVERY_2028 - 86_400);
+    let quote = m.futures.match_contract(&buyer, &id);
+
+    assert_eq!(quote.years_to_delivery, 1);
+    assert_eq!(quote.locked_price_per_ton, ENTRY);
+    assert_eq!(quote.notional_value, ENTRY * QUANTITY);
+    let contract = m.futures.get_contract(&id);
+    assert_eq!(contract.current_year, 2026);
+    assert_eq!(contract.buyer, Some(buyer));
+    assert_eq!(contract.status, ContractStatus::Matched);
+    assert!(!m.futures.get_open_contracts().contains(id));
+}
+
+#[test]
+fn expired_open_forward_contract_cannot_be_matched() {
+    let m = Market::new();
+    let (id, seller) = m.open_forward();
+    let buyer = Address::generate(&m.env);
+
+    m.env.ledger().set_timestamp(DELIVERY_2028);
+    assert_rejected(
+        m.futures.try_match_contract(&buyer, &id),
+        FuturesError::ContractExpired,
+    );
+
+    let contract = m.futures.get_contract(&id);
+    assert_eq!(contract.status, ContractStatus::Open);
+    assert_eq!(contract.buyer, None);
+    assert!(m.futures.get_open_contracts().contains(id));
+    assert_rejected(
+        m.futures.try_match_contract(&seller, &id),
+        FuturesError::SellerCannotMatchOwnContract,
+    );
+}
+
+#[test]
 fn forward_contract_settles_only_from_its_delivery_year() {
     let m = Market::new();
     let (id, seller) = m.open_forward();
