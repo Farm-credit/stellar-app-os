@@ -11,6 +11,7 @@ import {
   getCompletedSteps,
 } from '@/lib/utils/purchaseFlow';
 import { useAppTranslation } from '@/hooks/useTranslation';
+import { fetchCarbonProjects } from '@/lib/api/carbonProjects';
 import type { CreditSelectionState, CarbonProject } from '@/lib/types/carbon';
 
 export default function PurchasePage(): JSX.Element {
@@ -26,22 +27,8 @@ export default function PurchasePage(): JSX.Element {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch('/api/credits/projects', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        signal,
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to load carbon projects (status ${response.status})`);
-      }
-      const payload: unknown = await response.json();
-      const list = Array.isArray(payload)
-        ? payload
-        : Array.isArray((payload as { projects?: unknown })?.projects)
-          ? (payload as { projects: CarbonProject[] }).projects
-          : [];
-      setProjects(list as CarbonProject[]);
+      const list = await fetchCarbonProjects({ signal });
+      setProjects(list);
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'Failed to load carbon projects');
@@ -95,10 +82,7 @@ export default function PurchasePage(): JSX.Element {
           </Button>
         </div>
       ) : (
-        <CreditSelectionStep
-          projects={projects}
-          onSelectionChange={handleSelectionChange}
-        />
+        <CreditSelectionStep projects={projects} onSelectionChange={handleSelectionChange} />
       )}
       <div className="flex justify-end pt-6">
         <Button

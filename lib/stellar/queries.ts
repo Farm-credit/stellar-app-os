@@ -97,6 +97,32 @@ async function fetchAccountAssetBalance(
 // Verified carbon project inventory (PostgreSQL + Soroban reconciliation)
 // ---------------------------------------------------------------------------
 
+function parseCoBenefits(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.map((entry) => String(entry)).filter((entry) => entry.length > 0);
+  }
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return parsed.map((entry) => String(entry)).filter((entry) => entry.length > 0);
+      }
+    } catch {
+      return value
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function parseNullableCoordinate(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
 const carbonProjectRowSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -116,6 +142,9 @@ const carbonProjectRowSchema = z.object({
   contract_project_id: z.string().nullable().optional(),
   image_url: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
+  co_benefits: z.preprocess(parseCoBenefits, z.array(z.string())).optional(),
+  latitude: z.preprocess(parseNullableCoordinate, z.number().nullable()).optional(),
+  longitude: z.preprocess(parseNullableCoordinate, z.number().nullable()).optional(),
   created_at: z.coerce.date().optional(),
   updated_at: z.coerce.date().optional(),
 });
@@ -141,6 +170,9 @@ export interface CarbonProjectInventory {
   contractProjectId: string | null;
   imageUrl: string | null;
   description: string | null;
+  coBenefits: string[];
+  latitude: number | null;
+  longitude: number | null;
   /** True when the Soroban contract reported state for this project. */
   onChainSynced: boolean;
   updatedAt: number;
@@ -165,6 +197,9 @@ const carbonProjectInventorySchema = z.object({
   contractProjectId: z.string().nullable(),
   imageUrl: z.string().nullable(),
   description: z.string().nullable(),
+  coBenefits: z.array(z.string()).optional().default([]),
+  latitude: z.number().nullable().optional().default(null),
+  longitude: z.number().nullable().optional().default(null),
   onChainSynced: z.boolean(),
   updatedAt: z.number(),
 });
@@ -219,6 +254,9 @@ export async function fetchCarbonProjectInventory(): Promise<CarbonProjectInvent
        contract_project_id,
        image_url,
        description,
+       co_benefits,
+       latitude,
+       longitude,
        created_at,
        updated_at
      FROM carbon_projects
@@ -271,6 +309,9 @@ export async function fetchCarbonProjectInventory(): Promise<CarbonProjectInvent
         contractProjectId: row.contract_project_id ?? null,
         imageUrl: row.image_url ?? null,
         description: row.description ?? null,
+        coBenefits: row.co_benefits ?? [],
+        latitude: row.latitude ?? null,
+        longitude: row.longitude ?? null,
         onChainSynced,
         updatedAt: (row.updated_at ?? row.created_at ?? new Date()).getTime(),
       };

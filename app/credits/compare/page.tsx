@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { ComparisonTool } from '@/components/organisms/ComparisonTool/ComparisonTool';
 import { useAppTranslation } from '@/hooks/useTranslation';
 import { Text } from '@/components/atoms/Text';
+import { fetchCarbonProjects } from '@/lib/api/carbonProjects';
 import type { CarbonProject } from '@/lib/types/carbonProjects';
 
 export default function ComparePage() {
@@ -18,21 +19,7 @@ export default function ComparePage() {
     setLoading(true);
     setError(null);
     try {
-      const response = await fetch('/api/credits/projects', {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        signal,
-      });
-      if (!response.ok) {
-        throw new Error(`Failed to load projects (${response.status})`);
-      }
-      const data = await response.json();
-      const list: CarbonProject[] = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.projects)
-          ? data.projects
-          : [];
+      const list = await fetchCarbonProjects({ signal });
       setProjects(list);
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;

@@ -1,15 +1,15 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/atoms/Button';
 import { Badge } from '@/components/atoms/Badge';
 import { Text } from '@/components/atoms/Text';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/molecules/Card';
 import { getStellarExplorerUrl } from '@/lib/stellar/transaction';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
+import { fetchCarbonProject } from '@/lib/api/carbonProjects';
 import { trackEvent } from '@/lib/analytics';
-import type { CreditSelectionState } from '@/lib/types/carbon';
+import type { CarbonProject, CreditSelectionState } from '@/lib/types/carbon';
 import type { NetworkType } from '@/lib/types/wallet';
 import { useToast } from '@/contexts/ToastContext';
 
@@ -26,7 +26,45 @@ export function CreditConfirmation({
 }: CreditConfirmationProps) {
   const router = useRouter();
   const { toast } = useToast();
-  const selectedProject = mockCarbonProjects.find((p) => p.id === selection.projectId);
+  const [selectedProject, setSelectedProject] = useState<CarbonProject | null>(null);
+  const [isLoadingProject, setIsLoadingProject] = useState(true);
+  const [projectError, setProjectError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selection.projectId) {
+      setSelectedProject(null);
+      setProjectError('Project information not found.');
+      setIsLoadingProject(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    setIsLoadingProject(true);
+    setProjectError(null);
+
+    fetchCarbonProject(selection.projectId, { signal: controller.signal })
+      .then((project) => {
+        if (cancelled) return;
+        setSelectedProject(project);
+        if (!project) {
+          setProjectError('Project information not found.');
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled || (err as { name?: string })?.name === 'AbortError') return;
+        setSelectedProject(null);
+        setProjectError(err instanceof Error ? err.message : 'Failed to load project information.');
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingProject(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selection.projectId]);
 
   useEffect(() => {
     // Track analytics event on mount
@@ -38,16 +76,27 @@ export function CreditConfirmation({
       network,
     });
 
-    // Trigger toast alerts for blockchain confirmation and tree sponsorship
+    // Trigger toast alert for blockchain confirmation
     toast.contract(
       'Payment Received',
       `Payment of ${selection.calculatedPrice.toFixed(2)} USDC confirmed on the Stellar network.`
     );
+  }, [
+    selection.projectId,
+    selection.quantity,
+    selection.calculatedPrice,
+    transactionHash,
+    network,
+    toast,
+  ]);
+
+  useEffect(() => {
+    if (!selectedProject) return;
 
     const timer = setTimeout(() => {
       toast.contract(
         'Tree Sponsored',
-        `Successfully sponsored tree planting under ${selectedProject?.name || 'Project'}. Quantity: ${selection.quantity.toFixed(2)} tons of CO₂.`,
+        `Successfully sponsored tree planting under ${selectedProject.name}. Quantity: ${selection.quantity.toFixed(2)} tons of CO₂.`,
         {
           label: 'View Project',
           onClick: () => {
@@ -58,16 +107,7 @@ export function CreditConfirmation({
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [
-    selection.projectId,
-    selection.quantity,
-    selection.calculatedPrice,
-    transactionHash,
-    network,
-    selectedProject,
-    toast,
-    router,
-  ]);
+  }, [selectedProject, selection.projectId, selection.quantity, toast, router]);
 
   const handleViewPortfolio = () => {
     router.push('/dashboard/credits');
@@ -79,6 +119,19 @@ export function CreditConfirmation({
 
   const explorerUrl = getStellarExplorerUrl(transactionHash, network);
 
+  if (isLoadingProject) {
+    return (
+      <div className="space-y-4 text-center" role="status" aria-live="polite">
+        <Text variant="h3" as="h2">
+          Loading project details...
+        </Text>
+        <Text variant="muted" as="p">
+          Fetching verified project metadata from the network.
+        </Text>
+      </div>
+    );
+  }
+
   if (!selectedProject) {
     return (
       <div className="space-y-6">
@@ -86,7 +139,7 @@ export function CreditConfirmation({
           Error
         </Text>
         <Text variant="muted" as="p">
-          Project information not found.
+          {projectError ?? 'Project information not found.'}
         </Text>
       </div>
     );
