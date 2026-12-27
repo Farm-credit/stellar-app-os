@@ -97,10 +97,10 @@ export function ensureSettlementSchema(): Promise<void> {
         )
       `);
       await db.query(
-        `CREATE INDEX IF NOT EXISTS idx_${SETTLEMENT_TABLE}_status ON ${SETTLEMENT_TABLE} (status)`,
+        `CREATE INDEX IF NOT EXISTS idx_${SETTLEMENT_TABLE}_status ON ${SETTLEMENT_TABLE} (status)`
       );
       await db.query(
-        `CREATE INDEX IF NOT EXISTS idx_${SETTLEMENT_TABLE}_next_retry ON ${SETTLEMENT_TABLE} (next_retry_at)`,
+        `CREATE INDEX IF NOT EXISTS idx_${SETTLEMENT_TABLE}_next_retry ON ${SETTLEMENT_TABLE} (next_retry_at)`
       );
     })().catch((err) => {
       // Allow a later call to retry schema creation if it failed.
@@ -120,7 +120,8 @@ function mapSettlementRow(row: Record<string, unknown>): SettlementRecord {
     status: row.status as SettlementStatus,
     txHash: row.tx_hash === null || row.tx_hash === undefined ? null : String(row.tx_hash),
     retryAttempts: Number(row.retry_attempts ?? 0),
-    lastError: row.last_error === null || row.last_error === undefined ? null : String(row.last_error),
+    lastError:
+      row.last_error === null || row.last_error === undefined ? null : String(row.last_error),
     nextRetryAt: row.next_retry_at ? new Date(row.next_retry_at as string) : null,
     createdAt: new Date(row.created_at as string),
     updatedAt: new Date(row.updated_at as string),
@@ -140,7 +141,24 @@ export async function upsertSettlement(input: UpsertSettlementInput): Promise<Se
        (sponsor, payment_id, amount, status, tx_hash, last_error, next_retry_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7)
      ON CONFLICT (sponsor, payment_id) DO UPDATE
-       SET updated_at = NOW()
+       SET amount = CASE
+             WHEN ${SETTLEMENT_TABLE}.status = 'settled' THEN ${SETTLEMENT_TABLE}.amount
+             ELSE EXCLUDED.amount
+           END,
+           status = CASE
+             WHEN ${SETTLEMENT_TABLE}.status = 'settled' THEN ${SETTLEMENT_TABLE}.status
+             ELSE EXCLUDED.status
+           END,
+           tx_hash = COALESCE(EXCLUDED.tx_hash, ${SETTLEMENT_TABLE}.tx_hash),
+           last_error = CASE
+             WHEN ${SETTLEMENT_TABLE}.status = 'settled' THEN NULL
+             ELSE EXCLUDED.last_error
+           END,
+           next_retry_at = CASE
+             WHEN ${SETTLEMENT_TABLE}.status = 'settled' THEN NULL
+             ELSE EXCLUDED.next_retry_at
+           END,
+           updated_at = NOW()
      RETURNING *`,
     [
       input.sponsor,
@@ -150,20 +168,20 @@ export async function upsertSettlement(input: UpsertSettlementInput): Promise<Se
       input.txHash ?? null,
       input.lastError ?? null,
       input.nextRetryAt ?? null,
-    ],
+    ]
   );
   return mapSettlementRow(rows[0]);
 }
 
 export async function getSettlement(
   sponsor: string,
-  paymentId: string,
+  paymentId: string
 ): Promise<SettlementRecord | null> {
   await ensureSettlementSchema();
   const db = getPool();
   const { rows } = await db.query(
     `SELECT * FROM ${SETTLEMENT_TABLE} WHERE sponsor = $1 AND payment_id = $2`,
-    [sponsor, paymentId],
+    [sponsor, paymentId]
   );
   return rows.length > 0 ? mapSettlementRow(rows[0]) : null;
 }
@@ -171,7 +189,7 @@ export async function getSettlement(
 export async function markSettlementSettled(
   sponsor: string,
   paymentId: string,
-  txHash: string,
+  txHash: string
 ): Promise<SettlementRecord | null> {
   await ensureSettlementSchema();
   const db = getPool();
@@ -184,7 +202,7 @@ export async function markSettlementSettled(
             updated_at = NOW()
       WHERE sponsor = $1 AND payment_id = $2
       RETURNING *`,
-    [sponsor, paymentId, txHash],
+    [sponsor, paymentId, txHash]
   );
   return rows.length > 0 ? mapSettlementRow(rows[0]) : null;
 }
@@ -197,7 +215,7 @@ export async function markSettlementFailed(
   sponsor: string,
   paymentId: string,
   errorMessage: string,
-  baseDelayMs = 30_000,
+  baseDelayMs = 30_000
 ): Promise<SettlementRecord | null> {
   await ensureSettlementSchema();
   const db = getPool();
@@ -210,7 +228,7 @@ export async function markSettlementFailed(
             updated_at = NOW()
       WHERE sponsor = $1 AND payment_id = $2
       RETURNING *`,
-    [sponsor, paymentId, errorMessage, baseDelayMs],
+    [sponsor, paymentId, errorMessage, baseDelayMs]
   );
   return rows.length > 0 ? mapSettlementRow(rows[0]) : null;
 }
@@ -222,7 +240,7 @@ export async function markSettlementFailed(
 export async function markSettlementCompensated(
   sponsor: string,
   paymentId: string,
-  reason: string,
+  reason: string
 ): Promise<SettlementRecord | null> {
   await ensureSettlementSchema();
   const db = getPool();
@@ -234,7 +252,7 @@ export async function markSettlementCompensated(
             updated_at = NOW()
       WHERE sponsor = $1 AND payment_id = $2
       RETURNING *`,
-    [sponsor, paymentId, reason],
+    [sponsor, paymentId, reason]
   );
   return rows.length > 0 ? mapSettlementRow(rows[0]) : null;
 }
@@ -252,7 +270,7 @@ export async function getDueSettlements(limit = 50): Promise<SettlementRecord[]>
          OR (status = 'pending' AND tx_hash IS NULL)
       ORDER BY COALESCE(next_retry_at, created_at) ASC
       LIMIT $1`,
-    [limit],
+    [limit]
   );
   return rows.map(mapSettlementRow);
 }

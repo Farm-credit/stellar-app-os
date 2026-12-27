@@ -44,6 +44,7 @@ Migrations are numbered sequentially and should be named in the format: `XXX_des
 - `044_add_planter_profile_fields.sql` - Adds bio and profile-photo CID columns for persisted planter registrations (#1991) (#1928)
 
 - `044_create_admin_verification_comments.sql` - Persists threaded admin verification review comments (#1994)
+- `046_create_carbon_credit_settlements.sql` - Stores CarbonCredits sponsor payment settlement records, tx hashes, and retry queue state (#1990)
 
 ## Running Migrations
 
