@@ -39,7 +39,7 @@ CREATE INDEX IF NOT EXISTS idx_email_digests_due
 
 -- Unique constraint to prevent duplicate digests per user per period
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_digests_unique_per_user
-  ON email_digests(user_id, digest_type, date_trunc('week', generated_at))
+  ON email_digests(user_id, digest_type, date_trunc('week', generated_at AT TIME ZONE 'UTC'))
   WHERE status IN ('pending', 'processing', 'sent');
 
 -- Idempotently extend an existing table (from migration 012) with the new columns

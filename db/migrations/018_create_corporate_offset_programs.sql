@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS corporate_offset_purchases (
 CREATE INDEX IF NOT EXISTS idx_corporate_offset_purchases_program
   ON corporate_offset_purchases (program_id, purchase_date DESC);
 CREATE INDEX IF NOT EXISTS idx_corporate_offset_purchases_month
-  ON corporate_offset_purchases (program_id, date_trunc('month', purchase_date));
+  ON corporate_offset_purchases (program_id, date_trunc('month', purchase_date AT TIME ZONE 'UTC'));
 
 -- Generated monthly ESG progress reports.
 CREATE TABLE IF NOT EXISTS corporate_offset_reports (

@@ -57,12 +57,13 @@ CREATE TABLE IF NOT EXISTS fraud_alerts (
   resolved_at     TIMESTAMPTZ,
 
   created_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
-  updated_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW(),
-
-  -- Only one OPEN alert per (alert_type, entity) pair.
-  CONSTRAINT uq_fraud_alerts_open UNIQUE (alert_type, entity_type, entity_id, status)
-    WHERE status IN ('open', 'investigating')
+  updated_at      TIMESTAMPTZ     NOT NULL DEFAULT NOW()
 );
+
+-- Only one open/investigating alert per (alert_type, entity) pair.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fraud_alerts_open
+  ON fraud_alerts (alert_type, entity_type, entity_id)
+  WHERE status IN ('open', 'investigating');
 
 -- Partial indexes matching the operational query patterns.
 CREATE INDEX IF NOT EXISTS idx_fraud_alerts_open
