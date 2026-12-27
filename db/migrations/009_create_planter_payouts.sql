@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS planter_payouts (
 
   -- Calendar year extracted from paid_at (for the index below)
   tax_year            SMALLINT      NOT NULL GENERATED ALWAYS AS (
-                        EXTRACT(YEAR FROM paid_at)::SMALLINT
+                        EXTRACT(YEAR FROM (paid_at AT TIME ZONE 'UTC'))::SMALLINT
                       ) STORED,
 
   -- Asset identifier

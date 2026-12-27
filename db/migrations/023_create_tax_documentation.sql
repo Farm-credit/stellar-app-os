@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS carbon_credit_sales (
 
   -- Calendar year extracted from sold_at (indexed for per-year exports)
   tax_year              SMALLINT       NOT NULL GENERATED ALWAYS AS (
-                                         EXTRACT(YEAR FROM sold_at)::SMALLINT
+                                         EXTRACT(YEAR FROM (sold_at AT TIME ZONE 'UTC'))::SMALLINT
                                        ) STORED,
 
   -- Volume of credits sold, in tonnes CO2e

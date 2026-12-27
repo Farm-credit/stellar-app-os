@@ -39,6 +39,31 @@ CREATE TABLE IF NOT EXISTS admin_projects (
   deleted_at TIMESTAMPTZ
 );
 
+-- Migration 032 may have created admin_projects first with a narrower schema.
+ALTER TABLE admin_projects
+  ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS developer TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS registry TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS vintage_year INTEGER NOT NULL DEFAULT EXTRACT(YEAR FROM NOW()),
+  ADD COLUMN IF NOT EXISTS start_date TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS expected_crediting_end_date TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS buffer_pool_percent NUMERIC(5, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS estimated_annual_removal_tons NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS risk_rating TEXT NOT NULL DEFAULT 'Medium',
+  ADD COLUMN IF NOT EXISTS co_benefits JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS revision_notes TEXT,
+  ADD COLUMN IF NOT EXISTS reward_pool_allocation_usd NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS reward_pool_asset TEXT NOT NULL DEFAULT 'USDC',
+  ADD COLUMN IF NOT EXISTS mrv_documents JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS credit_issuance_history JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS last_updated_by TEXT NOT NULL DEFAULT 'System',
+  ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+
+UPDATE admin_projects
+  SET registry = standard
+  WHERE registry = '' AND standard IS NOT NULL AND standard <> '';
+
 CREATE TABLE IF NOT EXISTS admin_project_milestones (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES admin_projects(id) ON DELETE CASCADE,
