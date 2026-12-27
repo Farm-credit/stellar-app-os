@@ -6,6 +6,7 @@ import type {
   BulkPurchaseOrder,
   BulkPurchaseResult,
 } from '@/lib/types/carbon';
+import { BULK_PURCHASE_MIN_QUANTITY } from '@/lib/types/carbon';
 import { calculateDonationAllocation } from '@/lib/constants/donation';
 import { networkConfig } from '@/lib/config/network';
 import {
@@ -369,7 +370,7 @@ export function getStellarExplorerUrl(transactionHash: string, network?: Network
 // ─── Bulk / Corporate Purchase ────────────────────────────────────────────────
 
 /**
- * Builds a bulk-purchase transaction for corporate buyers (≥ 1 000 tokens).
+ * Builds a bulk-purchase transaction for corporate buyers (≥ 100 tokens).
  *
  * Metadata handling:
  *  - 'on-chain'  → SHA-256 hash of the JSON metadata is embedded as a Memo.hash
@@ -382,7 +383,10 @@ export async function buildBulkPurchaseTransaction(
 ): Promise<BulkPurchaseResult> {
   const { projectId, quantity, totalPrice, buyerPublicKey, network, metadata } = order;
 
-  if (quantity < 1000) throw new Error('Bulk purchase requires at least 1 000 tokens');
+  if (quantity < BULK_PURCHASE_MIN_QUANTITY)
+    throw new Error(
+      `Bulk purchase requires at least ${BULK_PURCHASE_MIN_QUANTITY.toLocaleString('en-US')} tokens`
+    );
   if (totalPrice <= 0) throw new Error('Total price must be greater than zero');
 
   const networkPassphrase = getNetworkPassphrase(network);

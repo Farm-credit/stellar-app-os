@@ -12,6 +12,7 @@ import {
   getCompletedSteps,
 } from '@/lib/utils/purchaseFlow';
 import { useAppTranslation } from '@/hooks/useTranslation';
+import { recordCreditInventoryChange } from '@/lib/api/creditInventory';
 import type { CreditSelectionState } from '@/lib/types/carbon';
 
 function PaymentContent(): JSX.Element {
@@ -40,8 +41,23 @@ function PaymentContent(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  const handleComplete = (transactionHash: string): void => {
-    if (selection && wallet) {
+  const handleComplete = async (transactionHash: string): Promise<void> => {
+    if (selection?.projectId && wallet) {
+      try {
+        await recordCreditInventoryChange({
+          projectId: selection.projectId,
+          quantity: selection.quantity,
+          transactionHash,
+          type: 'purchase',
+        });
+      } catch (inventoryError) {
+        console.warn('Failed to record purchase inventory change', inventoryError);
+      }
+
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('portfolio_refresh', `${Date.now()}`);
+      }
+
       const param = encodeURIComponent(JSON.stringify(selection));
       router.push(
         `/credits/purchase/confirmation?selection=${param}&hash=${transactionHash}&network=${wallet.network}`

@@ -29,7 +29,9 @@ function RetireSelectionContent(): JSX.Element {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { wallet } = useWalletContext();
-  const { credits, isLoading, error, refresh } = useCreditPortfolio(wallet?.publicKey ?? null);
+  const { credits, isLoading, error, refreshPortfolio } = useCreditPortfolio(
+    wallet?.publicKey ?? null
+  );
 
   const [projects, setProjects] = useState<CarbonProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState<boolean>(true);
@@ -49,9 +51,7 @@ function RetireSelectionContent(): JSX.Element {
       } catch (err) {
         if (!cancelled) {
           console.error('Failed to load carbon projects', err);
-          setProjectsError(
-            err instanceof Error ? err.message : 'Unable to load project metadata.'
-          );
+          setProjectsError(err instanceof Error ? err.message : 'Unable to load project metadata.');
         }
       } finally {
         if (!cancelled) {
@@ -73,12 +73,12 @@ function RetireSelectionContent(): JSX.Element {
     if (!wallet?.isConnected) return;
 
     const handleFocus = () => {
-      void refresh();
+      void refreshPortfolio();
     };
 
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
-  }, [wallet?.isConnected, refresh]);
+  }, [wallet?.isConnected, refreshPortfolio]);
 
   const activeCredits = useMemo(
     () => credits.filter((credit) => credit.status === 'active'),

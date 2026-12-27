@@ -30,6 +30,14 @@ export function getPool(): Pool {
   return pool;
 }
 
+export async function query<T = Record<string, unknown>>(
+  text: string,
+  params?: unknown[]
+): Promise<T[]> {
+  const { rows } = await getPool().query(text, params);
+  return rows as T[];
+}
+
 // ---------------------------------------------------------------------------
 // CarbonCredits settlement records + retry queue
 // ---------------------------------------------------------------------------

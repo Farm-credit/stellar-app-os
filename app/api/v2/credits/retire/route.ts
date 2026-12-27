@@ -4,7 +4,7 @@ import {
   getBlockchainReceiptById,
   listBlockchainReceipts,
 } from '@/lib/retirement/receipt';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
+import { fetchCarbonProjectById, type CarbonProjectInventory } from '@/lib/stellar/queries';
 import { notifyCreditRetired } from '@/lib/webhook/offset-verification-bridge';
 import logger from '@/lib/logger';
 
@@ -61,8 +61,16 @@ export async function POST(request: Request) {
       }
     }
 
-    // Match project metadata from project directory if available
-    const project = mockCarbonProjects.find((p) => p.id === projectId);
+    // Match project metadata from the live inventory when available
+    let project: CarbonProjectInventory | null = null;
+    try {
+      project = await fetchCarbonProjectById(projectId);
+    } catch (lookupError) {
+      logger.warn('[api:v2:credits:retire] Live project lookup failed', {
+        projectId,
+        error: lookupError,
+      });
+    }
 
     const receipt = createBlockchainReceipt({
       buyerAddress,
@@ -71,7 +79,7 @@ export async function POST(request: Request) {
       reason,
       projectId,
       projectName: projectName || project?.name,
-      projectType: projectType || project?.type,
+      projectType: projectType || project?.projectType,
       location: location || project?.location,
       vintageYear: vintageYear || project?.vintageYear,
       standard: standard || project?.verificationStatus,
