@@ -197,3 +197,58 @@ export async function getGlobalSponsorStats(): Promise<GlobalSponsorStats> {
 export function isValidStellarAddress(addr: string): boolean {
   return /^G[A-Z2-7]{55}$/.test(addr);
 }
+
+export interface SponsorTree {
+  id: string;
+  species: string;
+  co2Offset: number;
+  status: string;
+  location: {
+    lat: number | null;
+    lon: number | null;
+  };
+}
+
+export interface SponsorTreePage {
+  trees: SponsorTree[];
+  nextCursor: string | null;
+}
+
+const SPONSOR_TREE_PAGE_SIZE = 1000;
+
+/**
+ * Returns a paginated slice of the trees attributed to a sponsor.
+ *
+ * The mock tree registry does not store Stellar addresses, so attribution is
+ * derived deterministically from the sponsor checksum until the contract
+ * exposes per-sponsor tree listings.
+ */
+export async function listBySponsor(
+  sponsor: string,
+  cursor: string | null = null,
+  limit: number = SPONSOR_TREE_PAGE_SIZE
+): Promise<SponsorTreePage> {
+  await Promise.resolve();
+
+  const offset = cursor === null ? 0 : Number.parseInt(cursor, 10);
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error('Invalid pagination cursor');
+  }
+
+  const pageSize = Math.max(1, Math.min(limit, SPONSOR_TREE_PAGE_SIZE));
+  const hash = [...sponsor].reduce((acc, c) => acc + c.charCodeAt(0), 0);
+  const attributed = getMockTrees().filter((_, i) => (i + hash) % 3 !== 0);
+  const page = attributed.slice(offset, offset + pageSize).map((tree) => ({
+    id: tree.id,
+    species: tree.species,
+    co2Offset: tree.co2OffsetKgPerYear,
+    status: tree.status,
+    location: { lat: tree.lat, lon: tree.lng },
+  }));
+
+  const nextOffset = offset + pageSize;
+  return {
+    trees: page,
+    nextCursor: nextOffset < attributed.length ? String(nextOffset) : null,
+  };
+}

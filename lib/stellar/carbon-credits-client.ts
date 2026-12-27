@@ -13,9 +13,9 @@ import {
   Contract,
   Keypair,
   Networks,
-  SorobanRpc,
   TransactionBuilder,
   nativeToScVal,
+  rpc,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -68,8 +68,8 @@ async function simulate(
   network: NetworkType,
   method: string,
   args: xdr.ScVal[]
-): Promise<SorobanRpc.Api.SimulateTransactionSuccessResponse> {
-  const server = new SorobanRpc.Server(SOROBAN_RPC[network], { allowHttp: false });
+): Promise<rpc.Api.SimulateTransactionSuccessResponse> {
+  const server = new rpc.Server(SOROBAN_RPC[network], { allowHttp: false });
   const contractId = getContractId(network);
   const feePayer = getFeePayerKeypair();
   const account = await server.getAccount(feePayer.publicKey());
@@ -83,13 +83,13 @@ async function simulate(
     .build();
 
   const result = await server.simulateTransaction(tx);
-  if (SorobanRpc.Api.isSimulationError(result)) {
+  if (rpc.Api.isSimulationError(result)) {
     throw new Error(result.error ?? 'Simulation failed');
   }
-  return result as SorobanRpc.Api.SimulateTransactionSuccessResponse;
+  return result as rpc.Api.SimulateTransactionSuccessResponse;
 }
 
-function simulationRetval(result: SorobanRpc.Api.SimulateTransactionSuccessResponse): xdr.ScVal {
+function simulationRetval(result: rpc.Api.SimulateTransactionSuccessResponse): xdr.ScVal {
   const retval = result.result?.retval;
   if (!retval) throw new Error('Soroban simulation returned no contract value.');
   return retval;
@@ -102,7 +102,7 @@ async function invokeWrite(
   method: string,
   args: xdr.ScVal[]
 ): Promise<string> {
-  const server = new SorobanRpc.Server(SOROBAN_RPC[network], { allowHttp: false });
+  const server = new rpc.Server(SOROBAN_RPC[network], { allowHttp: false });
   const contractId = getContractId(network);
   const feePayer = getFeePayerKeypair();
   const account = await server.getAccount(feePayer.publicKey());
@@ -116,11 +116,11 @@ async function invokeWrite(
     .build();
 
   const simResult = await server.simulateTransaction(tx);
-  if (SorobanRpc.Api.isSimulationError(simResult)) {
+  if (rpc.Api.isSimulationError(simResult)) {
     throw new Error(simResult.error ?? 'Simulation failed');
   }
 
-  const prepared = SorobanRpc.assembleTransaction(tx, simResult).build();
+  const prepared = rpc.assembleTransaction(tx, simResult).build();
   prepared.sign(feePayer);
 
   const sendResult = await server.sendTransaction(prepared);
@@ -129,13 +129,16 @@ async function invokeWrite(
       `Transaction submission failed: ${sendResult.errorResult?.toXDR('base64') ?? 'unknown'}`
     );
   }
+  if (sendResult.status === 'TRY_AGAIN_LATER') {
+    throw new Error('Soroban RPC is busy; retry the settlement shortly');
+  }
 
   await pollForConfirmation(server, sendResult.hash);
   return sendResult.hash;
 }
 
 async function pollForConfirmation(
-  server: SorobanRpc.Server,
+  server: rpc.Server,
   txHash: string,
   maxAttempts = 20,
   intervalMs = 1500
@@ -143,8 +146,8 @@ async function pollForConfirmation(
   for (let i = 0; i < maxAttempts; i++) {
     await new Promise((r) => setTimeout(r, intervalMs));
     const result = await server.getTransaction(txHash);
-    if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) return;
-    if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED) {
+    if (result.status === rpc.Api.GetTransactionStatus.SUCCESS) return;
+    if (result.status === rpc.Api.GetTransactionStatus.FAILED) {
       throw new Error(`Transaction failed: ${result.resultMetaXdr?.toXDR('base64') ?? 'unknown'}`);
     }
   }
@@ -196,34 +199,95 @@ export interface SettleSponsorPaymentParams {
   sponsorPubKey: string;
   /** Amount of CO₂ grams to settle, as a positive safe integer. */
   amountGrams: number;
-  /** Stable key (e.g. payment intent id) used to make settlement idempotent. */
+  /** Stable Symbol (1-32 chars of [A-Za-z0-9_]) used to make settlement idempotent. */
   idempotencyKey: string;
+  /** Project Symbol recorded with the settlement. Defaults to `sponsor_impact`. */
+  projectId?: string;
   network: NetworkType;
 }
 
 export interface SettleSponsorPaymentResult {
-  txHash: string;
+  /** Hash of the submitted transaction, or null when the settlement already existed on-chain. */
+  txHash: string | null;
   /** True when the settlement was already recorded on-chain and no new tx was sent. */
   alreadySettled: boolean;
+  /** Contract payment reference used for the settlement. */
+  paymentRef: string;
+  projectId: string;
+  amountGrams: number;
 }
 
-const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_-]{1,64}$/;
+export interface SponsorSettlementRecord {
+  paymentRef: string;
+  sponsor: string;
+  projectId: string;
+  grams: number;
+  settledAt: number;
+  ledger: number;
+}
 
-function idempotencyKeyToScVal(key: string): xdr.ScVal {
-  return xdr.ScVal.scvSymbol(key);
+const SYMBOL_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
+const DEFAULT_SPONSOR_PROJECT = 'sponsor_impact';
+
+function assertSymbol(value: string, label: string): void {
+  if (!SYMBOL_PATTERN.test(value)) {
+    throw new Error(`${label} must be 1-32 chars of [A-Za-z0-9_] (Soroban Symbol)`);
+  }
+}
+
+function isSettlementNotFoundError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /SettlementNotFound|Error\(Contract, #30\)/.test(message);
+}
+
+function normalizeSettlementRecord(
+  raw: Record<string, unknown>,
+  paymentRef: string
+): SponsorSettlementRecord {
+  return {
+    paymentRef: String(raw.payment_ref ?? paymentRef),
+    sponsor: String(raw.sponsor ?? ''),
+    projectId: String(raw.project_id ?? ''),
+    grams: Number(raw.grams ?? 0),
+    settledAt: Number(raw.settled_at ?? 0),
+    ledger: Number(raw.ledger ?? 0),
+  };
 }
 
 /**
- * Admin-only: settle a sponsor payment by recording CO₂ credits on-chain.
+ * Reads an existing settlement by payment reference. Returns null when the
+ * contract has no settlement recorded for that reference.
+ */
+export async function getSponsorSettlement(
+  paymentRef: string,
+  network: NetworkType
+): Promise<SponsorSettlementRecord | null> {
+  assertSymbol(paymentRef, 'paymentRef');
+
+  try {
+    const result = await simulate(network, 'get_sponsor_settlement', [symbolToScVal(paymentRef)]);
+    const raw = scValToNative(simulationRetval(result)) as Record<string, unknown>;
+    return normalizeSettlementRecord(raw, paymentRef);
+  } catch (error) {
+    if (isSettlementNotFoundError(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Admin-only: settle a sponsor payment on-chain.
  *
- * Idempotent: the contract stores a settlement marker keyed by `idempotencyKey`.
- * If a settlement already exists for that key, the existing transaction hash is
- * returned with `alreadySettled: true` and no new transaction is submitted.
+ * Calls the contract's `settle_sponsor_payment(payment_ref, sponsor,
+ * project_id, amount_grams)` entry point. Idempotency is enforced twice: the
+ * client first checks `get_sponsor_settlement` and short-circuits when the
+ * payment reference already exists, and the contract itself returns the
+ * original record without minting additional credits if replayed.
  */
 export async function settleSponsorPayment(
   params: SettleSponsorPaymentParams
 ): Promise<SettleSponsorPaymentResult> {
   const { sponsorPubKey, amountGrams, idempotencyKey, network } = params;
+  const projectId = params.projectId ?? DEFAULT_SPONSOR_PROJECT;
 
   if (!sponsorPubKey || !/^G[A-Z2-7]{55}$/.test(sponsorPubKey)) {
     throw new Error('sponsorPubKey must be a valid Stellar public key');
@@ -231,34 +295,83 @@ export async function settleSponsorPayment(
   if (!Number.isSafeInteger(amountGrams) || amountGrams <= 0) {
     throw new Error('amountGrams must be a positive safe integer');
   }
-  if (!IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
-    throw new Error(
-      'idempotencyKey must be 1-64 chars of [A-Za-z0-9:_-]'
-    );
-  }
+  assertSymbol(idempotencyKey, 'idempotencyKey');
+  assertSymbol(projectId, 'projectId');
 
-  // Check for an existing settlement before submitting a new transaction.
-  const existingSim = await simulate(network, 'get_settlement', [
-    idempotencyKeyToScVal(idempotencyKey),
-  ]);
-  const existing = scValToNative(simulationRetval(existingSim)) as
-    | Record<string, unknown>
-    | null
-    | undefined;
-  if (existing && typeof existing === 'object' && existing.tx_hash) {
+  const existing = await getSponsorSettlement(idempotencyKey, network);
+  if (existing) {
     return {
-      txHash: String(existing.tx_hash),
+      txHash: null,
       alreadySettled: true,
+      paymentRef: existing.paymentRef,
+      projectId: existing.projectId,
+      amountGrams: existing.grams,
     };
   }
 
   const txHash = await invokeWrite(network, 'settle_sponsor_payment', [
+    symbolToScVal(idempotencyKey),
     addressToScVal(sponsorPubKey),
+    symbolToScVal(projectId),
     nativeToScVal(BigInt(amountGrams), { type: 'u64' }),
-    idempotencyKeyToScVal(idempotencyKey),
   ]);
 
-  return { txHash, alreadySettled: false };
+  return {
+    txHash,
+    alreadySettled: false,
+    paymentRef: idempotencyKey,
+    projectId,
+    amountGrams,
+  };
+}
+
+/** XLM converted to CO₂ grams at 1 XLM = 1 kg CO₂. */
+export const GRAMS_PER_XLM = 1_000;
+
+export interface SettleCarbonCreditsParams {
+  sponsor: string;
+  xlmAmount: number;
+  idempotencyKey: string;
+  paymentIntentId?: string;
+  projectId?: string;
+  network?: NetworkType;
+  amountGrams?: number;
+}
+
+export interface SettleCarbonCreditsResult extends SettleSponsorPaymentResult {
+  amountGrams: number;
+}
+
+function getDefaultStellarNetwork(): NetworkType {
+  return process.env.STELLAR_NETWORK === 'mainnet' ||
+    process.env.NEXT_PUBLIC_STELLAR_NETWORK === 'mainnet'
+    ? 'mainnet'
+    : 'testnet';
+}
+
+/**
+ * Settles a successful Stripe sponsor payment against the CarbonCredits
+ * contract, converting the XLM-equivalent amount into CO₂ grams.
+ */
+export async function settleCarbonCredits(
+  params: SettleCarbonCreditsParams
+): Promise<SettleCarbonCreditsResult> {
+  const amountGrams =
+    params.amountGrams ?? Math.max(1, Math.round(params.xlmAmount * GRAMS_PER_XLM));
+
+  if (!Number.isSafeInteger(amountGrams) || amountGrams <= 0) {
+    throw new Error('amountGrams must be a positive safe integer');
+  }
+
+  const result = await settleSponsorPayment({
+    sponsorPubKey: params.sponsor,
+    amountGrams,
+    idempotencyKey: params.idempotencyKey,
+    projectId: params.projectId,
+    network: params.network ?? getDefaultStellarNetwork(),
+  });
+
+  return { ...result, amountGrams };
 }
 
 /** Admin-only: issue a measured field-data delta with a write-once evidence digest. */
@@ -342,7 +455,7 @@ export async function listVerifiedFieldRetailLots(
   const lots: VerifiedFieldRetailLot[] = [];
   for (let offset = 0; offset < ids.length; offset += 5) {
     const batch = await Promise.all(
-      ids.slice(offset, offset + 5).map(async (id) => {
+      ids.slice(offset, offset + 5).map(async (id): Promise<VerifiedFieldRetailLot | null> => {
         const [lotSim, digestSim] = await Promise.all([
           simulate(network, 'get_retail_lot', [nativeToScVal(BigInt(id), { type: 'u64' })]),
           simulate(network, 'get_field_retail_lot_digest', [
