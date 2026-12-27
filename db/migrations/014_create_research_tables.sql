@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS research_plots (
 CREATE TABLE IF NOT EXISTS research_samples (
   id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   plot_id           UUID NOT NULL REFERENCES research_plots(id),
-  tree_id           UUID REFERENCES trees(id),
+  tree_id           BIGINT REFERENCES trees(id),
   sample_date       DATE NOT NULL,
   dbh_cm            REAL,
   height_m          REAL,
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS research_samples (
 -- Satellite-derived metrics per tree
 CREATE TABLE IF NOT EXISTS research_satellite_metrics (
   id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  tree_id         UUID REFERENCES trees(id),
+  tree_id         BIGINT REFERENCES trees(id),
   capture_date    DATE NOT NULL,
   ndvi            REAL,
   evi             REAL,

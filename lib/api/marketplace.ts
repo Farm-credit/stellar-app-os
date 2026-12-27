@@ -1,9 +1,17 @@
 import type { MarketplaceListing as Listing } from '../types/marketplace';
 import type { NetworkType } from '@/lib/types/wallet';
+import {
+  getAllMockMarketplaceListings,
+  getMockMarketplaceListingById,
+} from './mock/marketplaceListings';
+import { mockCarbonProjects } from './mock/carbonProjects';
+
+export type MarketplaceListing = Listing;
 
 export type ListingStatus = 'pending' | 'published' | 'archived';
 
-export type CreditType = 'reforestation' | 'renewable-energy' | 'soil-carbon' | 'blue-carbon' | 'methane-capture';
+export type CreditType =
+  'reforestation' | 'renewable-energy' | 'soil-carbon' | 'blue-carbon' | 'methane-capture';
 
 export type VerificationMethod = 'verra-vcs' | 'gold-standard' | 'plan-vivo' | 'acr' | 'car';
 
@@ -360,7 +368,7 @@ function paginate<T>(items: T[], params?: PaginationParams): PaginatedResult<T> 
 }
 
 export async function createAuction(
-  input: Omit<Auction, 'id' | 'status' | 'createdAt' | 'winnerBidId' | 'winningBid' | 'resolvedAt'>,
+  input: Omit<Auction, 'id' | 'status' | 'createdAt' | 'winnerBidId' | 'winningBid' | 'resolvedAt'>
 ): Promise<Auction> {
   await new Promise((resolve) => setTimeout(resolve, 300));
   if (input.quantity <= 0) throw new Error('Auction quantity must be positive');
@@ -405,7 +413,7 @@ export async function listAuctionsPaginated(
     projectType?: string;
     sellerId?: string;
   },
-  pagination?: PaginationParams,
+  pagination?: PaginationParams
 ): Promise<PaginatedResult<Auction>> {
   const auctions = await listAuctions(filter);
   const sorted = [...auctions].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -414,7 +422,7 @@ export async function listAuctionsPaginated(
 
 export async function placeBid(
   auctionId: string,
-  input: { bidderId: string; bidderName?: string; amountPerTon: number; quantity: number },
+  input: { bidderId: string; bidderName?: string; amountPerTon: number; quantity: number }
 ): Promise<Bid> {
   await new Promise((resolve) => setTimeout(resolve, 300));
   const auction = MOCK_AUCTIONS[auctionId];
@@ -435,12 +443,12 @@ export async function placeBid(
   const existingBids = MOCK_BIDS[auctionId] ?? [];
   const highest = existingBids.reduce<Bid | null>(
     (best, bid) => (best === null || bid.amountPerTon > best.amountPerTon ? bid : best),
-    null,
+    null
   );
   const minIncrement = auction.minBidIncrement ?? 0;
   if (highest && input.amountPerTon < highest.amountPerTon + minIncrement) {
     throw new Error(
-      `Bid must be at least ${(highest.amountPerTon + minIncrement).toFixed(2)} per ton`,
+      `Bid must be at least ${(highest.amountPerTon + minIncrement).toFixed(2)} per ton`
     );
   }
 
@@ -461,13 +469,13 @@ export async function placeBid(
 export async function getBidsForAuction(auctionId: string): Promise<Bid[]> {
   await new Promise((resolve) => setTimeout(resolve, 200));
   return [...(MOCK_BIDS[auctionId] ?? [])].sort(
-    (a, b) => b.amountPerTon - a.amountPerTon || a.createdAt.localeCompare(b.createdAt),
+    (a, b) => b.amountPerTon - a.amountPerTon || a.createdAt.localeCompare(b.createdAt)
   );
 }
 
 export async function getBidsForAuctionPaginated(
   auctionId: string,
-  pagination?: PaginationParams,
+  pagination?: PaginationParams
 ): Promise<PaginatedResult<Bid>> {
   const bids = await getBidsForAuction(auctionId);
   return paginate(bids, pagination);
@@ -504,7 +512,7 @@ export async function settleAuction(auctionId: string): Promise<AuctionResolutio
   }
 
   const sorted = [...eligible].sort(
-    (a, b) => b.amountPerTon - a.amountPerTon || a.createdAt.localeCompare(b.createdAt),
+    (a, b) => b.amountPerTon - a.amountPerTon || a.createdAt.localeCompare(b.createdAt)
   );
   const winner = sorted[0];
   const losers = bids.filter((bid) => bid.id !== winner.id);
@@ -605,7 +613,10 @@ function historicalCacheKey(prefix: string, query: HistoricalDataQuery): string 
   ].join('|');
 }
 
-function filterRecords(records: AggregationRecord[], query: HistoricalDataQuery): AggregationRecord[] {
+function filterRecords(
+  records: AggregationRecord[],
+  query: HistoricalDataQuery
+): AggregationRecord[] {
   const start = new Date(query.startDate).getTime();
   const end = new Date(query.endDate).getTime();
   return records.filter((record) => {
@@ -618,7 +629,7 @@ function filterRecords(records: AggregationRecord[], query: HistoricalDataQuery)
 }
 
 export async function getHistoricalCarbonData(
-  query: HistoricalDataQuery,
+  query: HistoricalDataQuery
 ): Promise<HistoricalCarbonData> {
   const cacheKey = historicalCacheKey('historical', query);
   const cached = readCache<HistoricalCarbonData>(cacheKey);
@@ -665,7 +676,7 @@ export async function getHistoricalCarbonData(
 
 export async function getProjectPerformanceHistory(
   projectName: string,
-  query: HistoricalDataQuery,
+  query: HistoricalDataQuery
 ): Promise<ProjectPerformanceHistory> {
   const cacheKey = `${historicalCacheKey('project', query)}|${projectName}`;
   const cached = readCache<ProjectPerformanceHistory>(cacheKey);
@@ -673,7 +684,7 @@ export async function getProjectPerformanceHistory(
   await new Promise((resolve) => setTimeout(resolve, 400));
   const granularity = query.granularity ?? 'month';
   const records = filterRecords(collectRecords(), query).filter(
-    (record) => record.projectName === projectName,
+    (record) => record.projectName === projectName
   );
 
   const buckets = new Map<string, { volume: number; value: number }>();
@@ -711,10 +722,7 @@ export async function getBuyerTrends(query: HistoricalDataQuery): Promise<BuyerT
   const granularity = query.granularity ?? 'month';
   const records = filterRecords(collectRecords(), query);
 
-  const buckets = new Map<
-    string,
-    { buyers: Set<string>; volume: number; value: number }
-  >();
+  const buckets = new Map<string, { buyers: Set<string>; volume: number; value: number }>();
   const seenBuyers = new Set<string>();
 
   const sorted = [...records].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
@@ -751,7 +759,7 @@ export async function getBuyerTrends(query: HistoricalDataQuery): Promise<BuyerT
 
 export async function syncCertificationProject(
   provider: CertificationProvider,
-  projectId: string,
+  projectId: string
 ): Promise<CertificationProjectData> {
   await new Promise((resolve) => setTimeout(resolve, 500));
   const { getCertificationProvider } = await import('./certification');
@@ -773,7 +781,7 @@ export async function syncCertificationProject(
 
 export async function verifyCreditCertification(
   provider: CertificationProvider,
-  serialNumber: string,
+  serialNumber: string
 ): Promise<CreditVerificationResult> {
   await new Promise((resolve) => setTimeout(resolve, 500));
   const { getCertificationProvider } = await import('./certification');
@@ -805,11 +813,10 @@ const MOCK_LISTINGS: Record<string, Listing> = {
     verificationStatus: 'Verra (VCS)',
     fundingStatus: 'Open',
     listedAt: '2024-01-15T00:00:00Z',
-    closingAt: '2024-06-30T00:00:00Z',
+    closingAt: '2024-12-31T00:00:00Z',
     location: 'Amazon Basin, Brazil',
     isActive: true,
-    fundingStatus: 'Open',
-    closingAt: '2024-12-31T00:00:00Z',
+    listingKind: 'fixed',
   },
   '2': {
     id: '2',
@@ -822,17 +829,30 @@ const MOCK_LISTINGS: Record<string, Listing> = {
     totalPrice: 1500,
     vintageYear: 2023,
     verificationStatus: 'Gold Standard',
-    fundingStatus: 'Open',
+    fundingStatus: 'Closing Soon',
     listedAt: '2024-02-01T00:00:00Z',
-    closingAt: '2024-07-31T00:00:00Z',
+    closingAt: '2025-03-31T00:00:00Z',
     location: 'Sahara Desert, Morocco',
     isActive: true,
-    fundingStatus: 'Closing Soon',
-    closingAt: '2025-03-31T00:00:00Z',
+    listingKind: 'fixed',
   },
 };
 
+const LEGACY_LISTING_SNAPSHOTS: Record<string, Listing> = Object.fromEntries(
+  Object.entries(MOCK_LISTINGS).map(([id, listing]) => [id, { ...listing }])
+);
+
 const MOCK_LISTING_RECORDS: Record<string, MarketplaceListingRecord> = {};
+
+interface InventoryOverride {
+  quantity: number;
+  totalPrice: number;
+  isActive: boolean;
+  lastPurchaseTxHash?: string;
+}
+
+const INVENTORY_OVERRIDES = new Map<string, InventoryOverride>();
+const APPLIED_PURCHASE_TX_KEYS = new Set<string>();
 
 let listingIdCounter = 0;
 
@@ -847,8 +867,26 @@ function toListingRecord(listing: Listing): MarketplaceListingRecord {
     projectId: listing.projectId ?? listing.id,
     creditType: listing.creditType ?? 'reforestation',
     verificationMethod: listing.verificationMethod ?? 'verra-vcs',
-    status: listing.status ?? (listing.isActive ? 'published' : 'pending'),
+    status: listing.listingStatus ?? (listing.isActive ? 'published' : 'pending'),
   };
+}
+
+function findBaseListing(id: string): Listing | null {
+  return MOCK_LISTINGS[id] ?? getMockMarketplaceListingById(id);
+}
+
+function applyInventoryOverride(listing: Listing): MarketplaceListingRecord {
+  const record = toListingRecord(listing);
+  const override = INVENTORY_OVERRIDES.get(listing.id);
+  if (!override) return record;
+  record.quantity = override.quantity;
+  record.totalPrice = override.totalPrice;
+  record.isActive = override.isActive;
+  record.lastPurchaseTxHash = override.lastPurchaseTxHash ?? record.lastPurchaseTxHash;
+  if (record.quantity <= 0) {
+    record.status = 'archived';
+  }
+  return record;
 }
 
 function syncLegacyListing(record: MarketplaceListingRecord): void {
@@ -859,7 +897,7 @@ function syncLegacyListing(record: MarketplaceListingRecord): void {
 }
 
 export async function createMarketplaceListing(
-  payload: CreateListingPayload,
+  payload: CreateListingPayload
 ): Promise<MarketplaceListingRecord> {
   await new Promise((resolve) => setTimeout(resolve, 300));
   if (!payload.projectId || !payload.projectId.trim()) {
@@ -912,7 +950,7 @@ export async function createMarketplaceListing(
 
 export async function publishMarketplaceListing(
   listingId: string,
-  payload: PublishListingPayload,
+  payload: PublishListingPayload
 ): Promise<MarketplaceListingRecord> {
   await new Promise((resolve) => setTimeout(resolve, 300));
   const record = MOCK_LISTING_RECORDS[listingId];
@@ -1012,7 +1050,7 @@ function validatePublishedListingFilters(filters?: PublishedListingFilters): voi
 
 function matchesPublishedListingFilters(
   record: MarketplaceListingRecord,
-  filters: PublishedListingFilters,
+  filters: PublishedListingFilters
 ): boolean {
   if (filters.creditType && record.creditType !== filters.creditType) return false;
   if (filters.verificationMethod && record.verificationMethod !== filters.verificationMethod) {
@@ -1066,9 +1104,7 @@ function buildFacetBuckets(values: Array<string | undefined>): MarketplaceFacetB
       counts.set(key, { value, count: 1 });
     }
   }
-  return [...counts.values()].sort(
-    (a, b) => b.count - a.count || a.value.localeCompare(b.value),
-  );
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
 }
 
 function buildMarketplaceFacets(records: MarketplaceListingRecord[]): MarketplaceFacets {
@@ -1079,16 +1115,15 @@ function buildMarketplaceFacets(records: MarketplaceListingRecord[]): Marketplac
     methodologies: buildFacetBuckets(records.map(resolveListingMethodology)),
     vintages: buildFacetBuckets(
       records.map((record) =>
-        record.vintageYear !== undefined ? String(record.vintageYear) : undefined,
-      ),
+        record.vintageYear !== undefined ? String(record.vintageYear) : undefined
+      )
     ),
-    priceRange:
-      prices.length > 0 ? { min: Math.min(...prices), max: Math.max(...prices) } : null,
+    priceRange: prices.length > 0 ? { min: Math.min(...prices), max: Math.max(...prices) } : null,
   };
 }
 
 export async function getPublishedListings(
-  filters?: PublishedListingFilters,
+  filters?: PublishedListingFilters
 ): Promise<MarketplaceListingRecord[]> {
   validatePublishedListingFilters(filters);
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1106,12 +1141,12 @@ export async function getPublishedListings(
  * computed over the full published set so filter chips remain stable.
  */
 export async function filterPublishedListings(
-  filters?: PublishedListingFilters,
+  filters?: PublishedListingFilters
 ): Promise<MarketplaceFilterResult> {
   validatePublishedListingFilters(filters);
   const listings = await getPublishedListings(filters);
   const allPublished = Object.values(MOCK_LISTING_RECORDS).filter(
-    (record) => record.status === 'published',
+    (record) => record.status === 'published'
   );
   return {
     listings,
@@ -1122,7 +1157,7 @@ export async function filterPublishedListings(
 
 export function mergePublishedListings(
   existing: Listing[],
-  published: MarketplaceListingRecord[],
+  published: MarketplaceListingRecord[]
 ): Listing[] {
   const byId = new Map<string, Listing>();
   for (const listing of existing) {
@@ -1220,7 +1255,7 @@ export interface PurchaseExecutionDeps {
  */
 export async function executeMarketplacePurchase(
   payload: MarketplacePurchasePayload,
-  deps: PurchaseExecutionDeps,
+  deps: PurchaseExecutionDeps
 ): Promise<MarketplacePurchaseReceipt> {
   if (!payload.listingId || !payload.listingId.trim()) {
     throw new Error('Listing ID is required');
@@ -1232,29 +1267,29 @@ export async function executeMarketplacePurchase(
     throw new Error('Purchase quantity must be greater than zero');
   }
 
-  const listing = await getListingById(payload.listingId);
-  if (!listing) {
+  const record = await resolveMarketplaceListing(payload.listingId);
+  if (!record) {
     throw new Error(`Listing ${payload.listingId} not found`);
   }
-  if (listing.status && listing.status !== 'published') {
+  if (record.status !== 'published') {
     throw new Error(`Listing ${payload.listingId} is not available for purchase`);
   }
-  if (listing.sellerId === payload.buyerId) {
+  if (record.sellerId === payload.buyerId) {
     throw new Error('Sellers cannot purchase their own listings');
   }
-  if (listing.quantity < payload.quantity) {
+  if (record.quantity < payload.quantity) {
     throw new Error(
-      `Requested quantity ${payload.quantity} exceeds available inventory ${listing.quantity}`,
+      `Requested quantity ${payload.quantity} exceeds available inventory ${record.quantity}`
     );
   }
 
-  const grossAmount = payload.quantity * listing.pricePerTon;
+  const grossAmount = payload.quantity * record.pricePerTon;
   const { protocolFee, sellerProceeds } = calculateProtocolFeeSplit(grossAmount);
 
   const { txHash, ledger } = await deps.signAndSubmit({
-    listingId: listing.id,
+    listingId: record.id,
     buyerId: payload.buyerId,
-    sellerId: listing.sellerId,
+    sellerId: record.sellerId,
     quantity: payload.quantity,
     grossAmount,
     protocolFee,
@@ -1265,10 +1300,10 @@ export async function executeMarketplacePurchase(
   }
 
   const persisted = await deps.persistPurchase({
-    listingId: listing.id,
+    listingId: record.id,
     buyerId: payload.buyerId,
     quantity: payload.quantity,
-    pricePerTon: listing.pricePerTon,
+    pricePerTon: record.pricePerTon,
     grossAmount,
     protocolFee,
     sellerProceeds,
@@ -1279,11 +1314,11 @@ export async function executeMarketplacePurchase(
 
   return {
     purchaseId: persisted.purchaseId,
-    listingId: listing.id,
+    listingId: record.id,
     buyerId: payload.buyerId,
-    sellerId: listing.sellerId,
+    sellerId: record.sellerId,
     quantity: payload.quantity,
-    pricePerTon: listing.pricePerTon,
+    pricePerTon: record.pricePerTon,
     grossAmount,
     protocolFee,
     sellerProceeds,
@@ -1297,28 +1332,128 @@ export async function executeMarketplacePurchase(
 /**
  * Applies a confirmed purchase to the in-memory listing inventory so the
  * detail page reflects updated availability immediately after settlement.
+ * Replays for the same transaction hash are ignored for idempotency.
  */
 export function applyPurchaseToInventory(
   listingId: string,
   quantity: number,
-  txHash: string,
+  txHash: string
 ): MarketplaceListingRecord | null {
-  const record = MOCK_LISTING_RECORDS[listingId];
-  if (!record) return null;
-  record.quantity = Math.max(0, record.quantity - quantity);
-  record.totalPrice = record.quantity * record.pricePerTon;
-  record.lastPurchaseTxHash = txHash;
-  if (record.quantity === 0) {
-    record.isActive = false;
+  if (!Number.isFinite(quantity) || quantity <= 0) return null;
+  const purchaseKey = `${txHash}:${listingId}`;
+  if (APPLIED_PURCHASE_TX_KEYS.has(purchaseKey)) {
+    return getMarketplaceListingSync(listingId);
   }
-  syncLegacyListing(record);
+
+  const record = MOCK_LISTING_RECORDS[listingId];
+  if (record) {
+    record.quantity = Math.max(0, record.quantity - quantity);
+    record.totalPrice = record.quantity * record.pricePerTon;
+    record.lastPurchaseTxHash = txHash;
+    if (record.quantity <= 0) {
+      record.isActive = false;
+      record.status = 'archived';
+    }
+    APPLIED_PURCHASE_TX_KEYS.add(purchaseKey);
+    syncLegacyListing(record);
+    invalidateCache('listings:');
+    return record;
+  }
+
+  const current = getMarketplaceListingSync(listingId);
+  if (!current) return null;
+  const nextQuantity = Math.max(0, current.quantity - quantity);
+  const override: InventoryOverride = {
+    quantity: nextQuantity,
+    totalPrice: nextQuantity * current.pricePerTon,
+    isActive: nextQuantity > 0 && current.isActive,
+    lastPurchaseTxHash: txHash,
+  };
+  INVENTORY_OVERRIDES.set(listingId, override);
+  APPLIED_PURCHASE_TX_KEYS.add(purchaseKey);
   invalidateCache('listings:');
-  return record;
+  return getMarketplaceListingSync(listingId);
 }
 
-export async function getListingById(id: string): Promise<Listing | null> {
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  return MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id] ?? null;
+export function mergeMarketplaceListingInventory(listings: Listing[]): Listing[] {
+  return listings.map((listing) => {
+    const record = resolveMarketplaceListing(listing.id);
+    if (!record) return listing;
+    return {
+      ...listing,
+      quantity: record.quantity,
+      totalPrice: record.totalPrice,
+      isActive: record.isActive,
+    };
+  });
+}
+
+function getMarketplaceListingSync(id: string): MarketplaceListingRecord | null {
+  const record = MOCK_LISTING_RECORDS[id];
+  if (record) return record;
+  const base = findBaseListing(id);
+  if (!base) return null;
+  return applyInventoryOverride(base);
+}
+
+function resolveMarketplaceListing(id: string): MarketplaceListingRecord | null {
+  const record = MOCK_LISTING_RECORDS[id];
+  if (record) return record;
+  const base = findBaseListing(id);
+  if (base) return applyInventoryOverride(base);
+  return null;
+}
+
+export function getMarketplaceListing(id: string): Promise<MarketplaceListingRecord | null> {
+  if (!id || !id.trim()) return Promise.resolve(null);
+  return Promise.resolve(resolveMarketplaceListing(id.trim()));
+}
+
+export function findMarketplaceListingByProjectId(
+  projectId: string
+): Promise<MarketplaceListingRecord | null> {
+  const normalized = projectId.trim();
+  if (!normalized) return Promise.resolve(null);
+  for (const record of Object.values(MOCK_LISTING_RECORDS)) {
+    if (record.projectId === normalized || record.stellarListingId === normalized) {
+      return Promise.resolve(record);
+    }
+  }
+  for (const listing of getAllMockMarketplaceListings()) {
+    if (listing.projectId === normalized || listing.stellarListingId === normalized) {
+      return Promise.resolve(applyInventoryOverride(listing));
+    }
+  }
+  for (const listing of Object.values(MOCK_LISTINGS)) {
+    if (
+      (listing.projectId ?? listing.id) === normalized ||
+      listing.stellarListingId === normalized
+    ) {
+      return Promise.resolve(applyInventoryOverride(listing));
+    }
+  }
+  const carbonProject = mockCarbonProjects.find((project) => project.id === normalized);
+  if (carbonProject) {
+    const byName =
+      Object.values(MOCK_LISTING_RECORDS).find(
+        (record) => record.projectName === carbonProject.name
+      ) ??
+      [...getAllMockMarketplaceListings(), ...Object.values(MOCK_LISTINGS)].find(
+        (listing) => listing.projectName === carbonProject.name
+      );
+    if (byName) {
+      const record =
+        'status' in byName && 'creditType' in byName
+          ? (byName as MarketplaceListingRecord)
+          : applyInventoryOverride(byName);
+      return Promise.resolve(record);
+    }
+  }
+  return Promise.resolve(resolveMarketplaceListing(normalized));
+}
+
+export function getListingById(id: string): Promise<MarketplaceListingRecord | null> {
+  return Promise.resolve(resolveMarketplaceListing(id));
 }
 
 /** Test helper: clears in-memory listing records between test cases. */
@@ -1326,14 +1461,21 @@ export function __resetMarketplaceListingsForTests(): void {
   for (const key of Object.keys(MOCK_LISTING_RECORDS)) {
     delete MOCK_LISTING_RECORDS[key];
   }
+  INVENTORY_OVERRIDES.clear();
+  APPLIED_PURCHASE_TX_KEYS.clear();
+  for (const key of Object.keys(MOCK_LISTINGS)) {
+    if (!(key in LEGACY_LISTING_SNAPSHOTS)) delete MOCK_LISTINGS[key];
+  }
+  for (const [id, listing] of Object.entries(LEGACY_LISTING_SNAPSHOTS)) {
+    MOCK_LISTINGS[id] = { ...listing };
+  }
   invalidateCache('listings:');
 }
 
 export async function checkAvailability(id: string, requestedQuantity: number): Promise<boolean> {
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const listing = MOCK_LISTING_RECORDS[id] ?? MOCK_LISTINGS[id];
+  const listing = await resolveMarketplaceListing(id);
   if (!listing) return false;
-  return listing.quantity >= requestedQuantity;
+  return listing.isActive && listing.quantity >= requestedQuantity;
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,7 +1687,7 @@ function resolveFractionalPlot(certificateId: string): FractionalSharePlot {
 
 function ownedSharesFor(certificateId: string, holderId: string): number {
   return MOCK_FRACTIONAL_LEDGER.filter(
-    (entry) => entry.certificateId === certificateId && entry.holderId === holderId,
+    (entry) => entry.certificateId === certificateId && entry.holderId === holderId
   ).reduce((sum, entry) => sum + entry.shares, 0);
 }
 
@@ -1567,7 +1709,7 @@ function validateMicroShareTicket(totalUsd: number): void {
  * carbon-fractionalization contracts via the Stellar helpers.
  */
 export async function getFractionalPlots(
-  filters?: FractionalPlotFilters,
+  filters?: FractionalPlotFilters
 ): Promise<FractionalSharePlot[]> {
   await new Promise((resolve) => setTimeout(resolve, 300));
   return Object.values(MOCK_FRACTIONAL_PLOTS)
@@ -1594,7 +1736,7 @@ export async function getFractionalPlots(
 }
 
 export async function getFractionalPlot(
-  certificateId: string,
+  certificateId: string
 ): Promise<FractionalSharePlot | null> {
   await new Promise((resolve) => setTimeout(resolve, 200));
   return MOCK_FRACTIONAL_PLOTS[certificateId] ?? null;
@@ -1604,13 +1746,13 @@ function parseOnChainFractionalId(plot: FractionalSharePlot): number {
   const raw = plot.onChainId;
   if (raw === undefined) {
     throw new Error(
-      `Fractional certificate ${plot.certificateId} is missing an on-chain identifier`,
+      `Fractional certificate ${plot.certificateId} is missing an on-chain identifier`
     );
   }
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 0) {
     throw new Error(
-      `Fractional certificate ${plot.certificateId} has an invalid on-chain identifier`,
+      `Fractional certificate ${plot.certificateId} has an invalid on-chain identifier`
     );
   }
   return parsed;
@@ -1632,7 +1774,7 @@ function hasWalletSubmission(payload: {
  * wallet. Enforces the $5–$25 retail micro-sponsorship window.
  */
 export async function purchaseMicroShares(
-  payload: PurchaseMicroSharesPayload,
+  payload: PurchaseMicroSharesPayload
 ): Promise<PurchaseMicroSharesResult> {
   await new Promise((resolve) => setTimeout(resolve, 400));
   if (!payload.buyerId || !payload.buyerId.trim()) {
@@ -1644,7 +1786,7 @@ export async function purchaseMicroShares(
   const plot = resolveFractionalPlot(payload.certificateId);
   if (payload.shares > plot.availableShares) {
     throw new Error(
-      `Only ${plot.availableShares} shares remain available for ${payload.certificateId}`,
+      `Only ${plot.availableShares} shares remain available for ${payload.certificateId}`
     );
   }
   const totalUsd = payload.shares * plot.pricePerShareUsd;
@@ -1747,7 +1889,9 @@ export async function getFractionalHoldings(holderId: string): Promise<Fractiona
     });
   }
 
-  holdings.sort((a, b) => b.valueUsd - a.valueUsd || a.certificateId.localeCompare(b.certificateId));
+  holdings.sort(
+    (a, b) => b.valueUsd - a.valueUsd || a.certificateId.localeCompare(b.certificateId)
+  );
 
   return {
     holderId,
@@ -1767,7 +1911,7 @@ export async function getFractionalHoldings(holderId: string): Promise<Fractiona
  * certificate. Requires the holder to own every share of the certificate.
  */
 export async function recombineFractions(
-  payload: RecombineFractionsPayload,
+  payload: RecombineFractionsPayload
 ): Promise<RecombineFractionsResult> {
   await new Promise((resolve) => setTimeout(resolve, 400));
   if (!payload.holderId || !payload.holderId.trim()) {
@@ -1793,7 +1937,7 @@ export async function recombineFractions(
     const kind = payload.contract ?? plot.contract;
     if (kind === 'carbon') {
       throw new Error(
-        'Carbon fractional positions do not back an NFT certificate and cannot be recombined',
+        'Carbon fractional positions do not back an NFT certificate and cannot be recombined'
       );
     }
     if (certificates !== 1) {
@@ -1820,18 +1964,13 @@ export async function recombineFractions(
   } else {
     const owned = ownedSharesFor(plot.certificateId, payload.holderId);
     if (owned < sharesRequired) {
-      throw new Error(
-        `Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`,
-      );
+      throw new Error(`Insufficient shares to recombine: need ${sharesRequired}, own ${owned}`);
     }
     txHash = generateFractionalTxHash('recombine');
     nftTokenId = `nft-${plot.certificateId}-${Date.now()}`;
   }
 
-  let remaining = Math.min(
-    sharesRequired,
-    ownedSharesFor(plot.certificateId, payload.holderId),
-  );
+  let remaining = Math.min(sharesRequired, ownedSharesFor(plot.certificateId, payload.holderId));
   for (const entry of MOCK_FRACTIONAL_LEDGER) {
     if (remaining <= 0) break;
     if (entry.certificateId !== plot.certificateId || entry.holderId !== payload.holderId) {

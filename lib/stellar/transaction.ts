@@ -1,16 +1,4 @@
-import {
-  TransactionBuilder,
-  Asset,
-  Operation,
-  Memo,
-  hash,
-  BASE_FEE,
-  Address,
-  Contract,
-  nativeToScVal,
-  scValToNative,
-  xdr,
-} from '@stellar/stellar-sdk';
+import { TransactionBuilder, Asset, Operation, Memo, hash, BASE_FEE } from '@stellar/stellar-sdk';
 import { Horizon } from '@stellar/stellar-sdk';
 import type { NetworkType } from '@/lib/types/wallet';
 import type {
@@ -20,6 +8,13 @@ import type {
 } from '@/lib/types/carbon';
 import { calculateDonationAllocation } from '@/lib/constants/donation';
 import { networkConfig } from '@/lib/config/network';
+import {
+  baseUnitsToDecimalString,
+  buildMarketplaceBuyTransaction,
+  getMarketplaceNetworkPassphrase,
+  quoteMarketplaceFees,
+  waitForMarketplaceTransactionConfirmation,
+} from './carbon-marketplace';
 import { getTreeAsset } from './tree-asset';
 import { DEFAULT_CONVERSION_SLIPPAGE, computeSendMax, getXlmPerUsdcRate } from './conversion';
 import type { DonationAsset } from '@/lib/types/donation-payment';
@@ -460,12 +455,9 @@ export async function buildBulkPurchaseTransaction(
 /** Protocol fee charged on every marketplace purchase, in basis points (1%). */
 export const MARKETPLACE_PROTOCOL_FEE_BPS = 100;
 
-/** Basis-point denominator used by the carbon-marketplace contract. */
-const BPS_DENOMINATOR = 10_000;
-
 export interface MarketplacePurchaseParams {
   /** On-chain listing id in the carbon-marketplace contract. */
-  listingId: number | bigint;
+  listingId: number | bigint | string;
   /** Number of credits to purchase. */
   quantity: number;
   /** Total purchase price in USDC (gross, before fee split). */
@@ -476,6 +468,10 @@ export interface MarketplacePurchaseParams {
   network: NetworkType;
   /** Unique idempotency key, embedded as the transaction memo. */
   idempotencyKey: string;
+  /** Optional explicit contract-token amount override. */
+  amount?: number | bigint;
+  /** Optional planter royalty in basis points (mirrors on-chain config). */
+  royaltyBps?: number;
 }
 
 export interface MarketplacePurchaseResult {
@@ -494,95 +490,83 @@ export interface MarketplacePurchaseResult {
  * Mirrors the rounding used by the carbon-marketplace contract so the UI can
  * display the exact on-chain amounts before signing.
  */
-export function calculateMarketplaceFeeSplit(totalPrice: number): {
+export function calculateMarketplaceFeeSplit(
+  totalPrice: number,
+  royaltyBps = 0
+): {
   gross: number;
   protocolFee: number;
   sellerProceeds: number;
 } {
-  if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
-    throw new Error('Total price must be greater than zero');
-  }
-  // Work in stroops (7 decimal places) to avoid floating point drift.
-  const grossStroops = Math.round(totalPrice * 1e7);
-  const feeStroops = Math.floor((grossStroops * MARKETPLACE_PROTOCOL_FEE_BPS) / BPS_DENOMINATOR);
-  const sellerStroops = grossStroops - feeStroops;
+  const quote = quoteMarketplaceFees(totalPrice, royaltyBps);
   return {
-    gross: grossStroops / 1e7,
-    protocolFee: feeStroops / 1e7,
-    sellerProceeds: sellerStroops / 1e7,
+    gross: quote.gross,
+    protocolFee: quote.protocolFee,
+    sellerProceeds: quote.sellerProceeds,
   };
 }
 
 /**
- * Builds a marketplace purchase transaction that invokes the
- * `carbon-marketplace` contract's `buy` operation.
+ * Builds an unsigned marketplace purchase transaction that invokes the
+ * `carbon-marketplace` contract's 3-argument `buy(buyer, listing_id, amount)`
+ * entry point using Soroban RPC simulation and resource assembly.
  *
- * The contract performs the settlement atomically:
- *  - 1% protocol fee is routed on-chain to the treasury contract
+ * The contract settles atomically on-chain:
+ *  - 1% protocol fee is routed to the treasury contract (or accrued for it)
  *  - net proceeds are transferred to the listing seller
- *  - the buyer's credit balance / inventory is updated
+ *  - purchased credits are transferred to the buyer and listing inventory updates
  *
- * The returned XDR is unsigned and must be signed by the connected wallet
- * before being submitted via `submitTransaction`.
+ * The returned XDR is assembled and must be signed by the connected wallet
+ * before being submitted via `submitMarketplaceTransaction`.
  */
 export async function buildMarketplacePurchaseTransaction(
   params: MarketplacePurchaseParams
 ): Promise<MarketplacePurchaseResult> {
-  const { listingId, quantity, totalPrice, buyerPublicKey, network, idempotencyKey } = params;
+  const {
+    listingId,
+    quantity,
+    totalPrice,
+    buyerPublicKey,
+    network,
+    idempotencyKey,
+    amount,
+    royaltyBps = 0,
+  } = params;
 
-  if (quantity <= 0 || !Number.isInteger(quantity)) {
-    throw new Error('Purchase quantity must be a positive integer');
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new Error('Purchase quantity must be greater than zero');
   }
-  if (totalPrice <= 0) {
+  if (!Number.isFinite(totalPrice) || totalPrice <= 0) {
     throw new Error('Total price must be greater than zero');
   }
   if (!idempotencyKey) {
     throw new Error('An idempotency key is required for marketplace purchases');
   }
 
-  const marketplaceContractId = networkConfig.addresses.carbonMarketplace;
-  if (!marketplaceContractId) {
-    throw new Error('Carbon marketplace contract address is not configured');
-  }
-
-  const { gross, protocolFee, sellerProceeds } = calculateMarketplaceFeeSplit(totalPrice);
-
-  const networkPassphrase = getNetworkPassphrase(network);
-  const server = new Horizon.Server(networkConfig.horizonUrl);
-  const sourceAccount = await server.loadAccount(buyerPublicKey);
-
-  const contract = new Contract(marketplaceContractId);
-  const buyOperation = contract.call(
-    'buy',
-    Address.fromString(buyerPublicKey).toScVal(),
-    nativeToScVal(BigInt(listingId), { type: 'u64' }),
-    nativeToScVal(BigInt(quantity), { type: 'u64' }),
-    nativeToScVal(BigInt(Math.round(gross * 1e7)), { type: 'i128' })
-  );
-
-  const transaction = new TransactionBuilder(sourceAccount, {
-    fee: BASE_FEE,
-    networkPassphrase,
-  })
-    .addOperation(buyOperation)
-    .addMemo(Memo.text(`mkt:${idempotencyKey}`.slice(0, 28)))
-    .setTimeout(300)
-    .build();
-
-  console.info('[stellar] Built marketplace purchase transaction', {
-    listingId: String(listingId),
+  const quote = quoteMarketplaceFees(totalPrice, royaltyBps);
+  const built = await buildMarketplaceBuyTransaction({
+    listingId,
     quantity,
     buyerPublicKey,
-    protocolFee: protocolFee.toFixed(7),
-    sellerProceeds: sellerProceeds.toFixed(7),
+    network,
+    idempotencyKey,
+    amount: amount !== undefined ? BigInt(amount) : undefined,
+  });
+
+  console.info('[stellar] Built marketplace purchase transaction', {
+    listingId: built.listingId,
+    quantity,
+    buyerPublicKey,
+    protocolFee: baseUnitsToDecimalString(quote.protocolFeeBaseUnits),
+    sellerProceeds: baseUnitsToDecimalString(quote.sellerProceedsBaseUnits),
   });
 
   return {
-    transactionXdr: transaction.toXDR(),
-    networkPassphrase,
-    grossAmount: gross.toFixed(7),
-    protocolFeeAmount: protocolFee.toFixed(7),
-    sellerProceedsAmount: sellerProceeds.toFixed(7),
+    transactionXdr: built.transactionXdr,
+    networkPassphrase: built.networkPassphrase,
+    grossAmount: baseUnitsToDecimalString(quote.grossBaseUnits),
+    protocolFeeAmount: baseUnitsToDecimalString(quote.protocolFeeBaseUnits),
+    sellerProceedsAmount: baseUnitsToDecimalString(quote.sellerProceedsBaseUnits),
   };
 }
 
@@ -591,84 +575,260 @@ export interface TransactionConfirmation {
   status: 'confirmed' | 'failed' | 'pending';
   ledger?: number;
   resultXdr?: string;
+  confirmedAt?: string;
+  error?: string;
 }
 
 /**
- * Polls Horizon until a submitted transaction is confirmed, failed, or the
- * timeout elapses. Returns the final confirmation state.
+ * Polls Soroban RPC until a submitted marketplace transaction is confirmed,
+ * failed, or the timeout elapses. Returns the final confirmation state.
  */
 export async function waitForTransactionConfirmation(
   transactionHash: string,
-  options: { timeoutMs?: number; pollIntervalMs?: number } = {}
+  options: {
+    timeoutMs?: number;
+    pollIntervalMs?: number;
+    network?: NetworkType;
+  } = {}
 ): Promise<TransactionConfirmation> {
-  const { timeoutMs = 60_000, pollIntervalMs = 2_000 } = options;
-  const horizonUrl = networkConfig.horizonUrl;
-  const deadline = Date.now() + timeoutMs;
-
-  while (Date.now() < deadline) {
-    const response = await fetch(`${horizonUrl}/transactions/${transactionHash}`);
-
-    if (response.ok) {
-      const tx = (await response.json()) as {
-        hash: string;
-        successful: boolean;
-        ledger?: number;
-        result_xdr?: string;
-      };
-      return {
-        hash: tx.hash,
-        status: tx.successful ? 'confirmed' : 'failed',
-        ledger: tx.ledger,
-        resultXdr: tx.result_xdr,
-      };
-    }
-
-    if (response.status !== 404) {
-      throw new Error(`Failed to poll transaction ${transactionHash}: ${response.status}`);
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-  }
-
-  return { hash: transactionHash, status: 'pending' };
+  const { timeoutMs = 60_000, pollIntervalMs = 2_000, network = 'testnet' } = options;
+  const confirmation = await waitForMarketplaceTransactionConfirmation(transactionHash, {
+    network,
+    timeoutMs,
+    pollIntervalMs,
+  });
+  return {
+    hash: confirmation.hash,
+    status: confirmation.status,
+    ledger: confirmation.ledger,
+    resultXdr: confirmation.resultXdr,
+    confirmedAt: confirmation.confirmedAt,
+    error: confirmation.error,
+  };
 }
 
 /**
- * Reads the buyer's on-chain credit inventory from the carbon-marketplace
- * contract after a purchase so the UI can display updated holdings.
+ * Reads the remaining on-chain inventory for a marketplace listing from the
+ * carbon-marketplace contract's `get_listing` view.
  */
 export async function fetchMarketplaceInventory(
-  accountPublicKey: string,
-  network: NetworkType
+  listingId: string | number | bigint,
+  network: NetworkType = 'testnet'
 ): Promise<number> {
-  const marketplaceContractId = networkConfig.addresses.carbonMarketplace;
-  if (!marketplaceContractId) {
-    throw new Error('Carbon marketplace contract address is not configured');
+  const { fetchMarketplaceListingInventory } = await import('./carbon-marketplace');
+  return fetchMarketplaceListingInventory(listingId, network);
+}
+
+export interface PurchaseMarketplaceListingParams {
+  listingId: string;
+  buyer?: string;
+  quantity?: number;
+  pricePerTon?: number;
+  network?: NetworkType;
+  idempotencyKey?: string;
+  signTransaction: (transactionXdr: string, networkPassphrase: string) => Promise<string>;
+  onStatusChange?: (status: 'signing' | 'submitting' | 'confirming' | 'confirmed') => void;
+}
+
+export interface MarketplaceListingPurchaseResult {
+  txHash: string;
+  transactionHash: string;
+  status: 'confirmed';
+  listingId: string;
+  quantity: number;
+  pricePerTon: number;
+  grossAmount: number;
+  totalPrice: number;
+  protocolFee: number;
+  sellerProceeds: number;
+  remainingQuantity: number;
+  ledger?: number;
+  confirmedAt?: string;
+}
+
+function createIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `mkt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function parseAmount(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+/**
+ * End-to-end browser checkout helper used by the marketplace detail page:
+ * builds the Soroban transaction server-side, requests a wallet signature,
+ * submits the signed envelope, and waits for on-chain confirmation.
+ */
+export async function purchaseMarketplaceListing(
+  params: PurchaseMarketplaceListingParams
+): Promise<MarketplaceListingPurchaseResult> {
+  const {
+    listingId,
+    buyer,
+    quantity = 1,
+    pricePerTon = 0,
+    signTransaction,
+    onStatusChange,
+  } = params;
+  if (!listingId) throw new Error('Listing ID is required');
+  if (!buyer) throw new Error('Connect a Stellar wallet before purchasing');
+  if (!Number.isFinite(quantity) || quantity <= 0) {
+    throw new Error('Purchase quantity must be greater than zero');
+  }
+  if (typeof signTransaction !== 'function') {
+    throw new Error('A wallet signer is required to purchase a listing');
   }
 
-  const server = new Horizon.Server(networkConfig.horizonUrl);
-  const contract = new Contract(marketplaceContractId);
-  const call = contract.call(
-    'balance',
-    Address.fromString(accountPublicKey).toScVal()
-  );
+  const network = params.network ?? networkConfig.network ?? 'testnet';
+  const idempotencyKey = params.idempotencyKey ?? createIdempotencyKey();
+  const requestedTotal = quantity * pricePerTon;
 
-  const simulated = await server.simulateTransaction(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    call as any
-  );
+  onStatusChange?.('signing');
+  const buildResponse = await fetch('/api/marketplace/purchase', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      listingId,
+      quantity,
+      buyerPublicKey: buyer,
+      network,
+      idempotencyKey,
+      totalAmount: Number.isFinite(requestedTotal) ? requestedTotal : undefined,
+    }),
+  });
+  const buildBody = (await buildResponse.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!buildResponse.ok) {
+    const message =
+      buildBody && typeof buildBody.error === 'string'
+        ? buildBody.error
+        : 'Failed to build marketplace purchase transaction.';
+    throw new Error(message);
+  }
+  const transactionXdr = buildBody?.transactionXdr;
+  if (typeof transactionXdr !== 'string' || !transactionXdr) {
+    throw new Error('Purchase transaction was not returned by the server.');
+  }
+  const networkPassphrase =
+    (typeof buildBody?.networkPassphrase === 'string' && buildBody.networkPassphrase) ||
+    getMarketplaceNetworkPassphrase(network);
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sim = simulated as any;
-  if (sim?.error) {
-    throw new Error(`Failed to read marketplace inventory: ${String(sim.error)}`);
+  const signedXdr = await signTransaction(transactionXdr, networkPassphrase);
+  if (!signedXdr) {
+    throw new Error('Wallet did not return a signed transaction.');
   }
 
-  const retval: xdr.ScVal | undefined = sim?.result?.retval;
-  if (!retval) return 0;
+  onStatusChange?.('submitting');
+  const submitResponse = await fetch('/api/marketplace/purchase/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      signedXdr,
+      idempotencyKey,
+      listingId,
+      quantity,
+      network,
+    }),
+  });
+  const submitBody = (await submitResponse.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!submitResponse.ok) {
+    const message =
+      submitBody && typeof submitBody.error === 'string'
+        ? submitBody.error
+        : 'Failed to submit marketplace purchase transaction.';
+    throw new Error(message);
+  }
+  const rawHash =
+    (typeof submitBody?.hash === 'string' && submitBody.hash) ||
+    (typeof submitBody?.transactionHash === 'string' && submitBody.transactionHash) ||
+    '';
+  if (!rawHash) {
+    throw new Error('Transaction hash was not returned after submission.');
+  }
 
-  const native = scValToNative(retval);
-  return typeof native === 'bigint' ? Number(native) : Number(native ?? 0);
+  let status = typeof submitBody?.status === 'string' ? submitBody.status : 'pending';
+  let finalBody = submitBody;
+  let lastError = submitBody && typeof submitBody.error === 'string' ? submitBody.error : undefined;
+
+  if (status !== 'confirmed') {
+    onStatusChange?.('confirming');
+    for (let attempt = 0; attempt < 40 && status !== 'confirmed'; attempt += 1) {
+      if (status === 'failed') {
+        throw new Error(lastError ?? 'Marketplace transaction failed on the network.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      const statusResponse = await fetch(
+        `/api/marketplace/purchase/status?hash=${encodeURIComponent(rawHash)}&network=${encodeURIComponent(network)}`
+      );
+      if (!statusResponse.ok) continue;
+      const statusBody = (await statusResponse.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (!statusBody) continue;
+      status = typeof statusBody.status === 'string' ? statusBody.status : 'pending';
+      finalBody = statusBody;
+      if (typeof statusBody.error === 'string') lastError = statusBody.error;
+    }
+  }
+  if (status !== 'confirmed') {
+    throw new Error(lastError ?? 'Timed out waiting for marketplace transaction confirmation.');
+  }
+
+  onStatusChange?.('confirmed');
+  const price = parseAmount(finalBody?.pricePerTon ?? buildBody?.pricePerTon, pricePerTon);
+  const grossAmount = parseAmount(
+    finalBody?.grossAmount ??
+      finalBody?.totalAmount ??
+      buildBody?.grossAmount ??
+      buildBody?.totalAmount,
+    quantity * price
+  );
+  const protocolFee = parseAmount(
+    finalBody?.protocolFee ?? buildBody?.protocolFee,
+    calculateMarketplaceFeeSplit(grossAmount).protocolFee
+  );
+  const sellerProceeds = parseAmount(
+    finalBody?.sellerProceeds ?? buildBody?.sellerProceeds,
+    Math.max(0, grossAmount - protocolFee)
+  );
+  const remainingQuantity = parseAmount(
+    finalBody?.remainingQuantity ?? buildBody?.remainingQuantity,
+    0
+  );
+  const resolvedListingId =
+    (typeof finalBody?.listingId === 'string' && finalBody.listingId) ||
+    (typeof buildBody?.listingId === 'string' && buildBody.listingId) ||
+    listingId;
+
+  return {
+    txHash: rawHash,
+    transactionHash: rawHash,
+    status: 'confirmed',
+    listingId: resolvedListingId,
+    quantity,
+    pricePerTon: price,
+    grossAmount,
+    totalPrice: grossAmount,
+    protocolFee,
+    sellerProceeds,
+    remainingQuantity,
+    ledger: typeof finalBody?.ledger === 'number' ? finalBody.ledger : undefined,
+    confirmedAt: typeof finalBody?.confirmedAt === 'string' ? finalBody.confirmedAt : undefined,
+  };
 }
 
 // ─── Offline transaction queueing (Issue #2020) ─────────────────────────────

@@ -18,7 +18,7 @@ function PaymentContent(): JSX.Element {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { wallet } = useWalletContext();
+  const { wallet, signTransaction } = useWalletContext();
   const { t } = useAppTranslation();
   const [selection, setSelection] = useState<CreditSelectionState | null>(null);
   const [selectionParam, setSelectionParam] = useState<string | null>(null);
@@ -83,6 +83,8 @@ function PaymentContent(): JSX.Element {
       <PaymentMintingStep
         selection={selection}
         wallet={wallet}
+        signer={signTransaction}
+        network={wallet.network}
         onComplete={handleComplete}
         onError={handleError}
       />

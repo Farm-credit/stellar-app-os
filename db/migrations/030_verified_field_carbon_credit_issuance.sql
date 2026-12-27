@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS field_credit_issuances (
     CHECK (status IN ('pending', 'confirmed')),
   created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   confirmed_at        TIMESTAMPTZ,
-  CONSTRAINT field_credit_issuances_status_check CHECK (
+  CONSTRAINT field_credit_issuances_status_payload_check CHECK (
     (status = 'pending' AND transaction_hash IS NULL AND confirmed_at IS NULL)
     OR (status = 'confirmed' AND transaction_hash IS NOT NULL AND confirmed_at IS NOT NULL)
   ),
