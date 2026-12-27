@@ -27,6 +27,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-16T23:59:59Z',
     location: 'Brazil, Amazon Basin',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-002',
@@ -44,6 +45,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-12T23:59:59Z',
     location: 'Texas, USA',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-003',
@@ -61,6 +63,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-05T23:59:59Z',
     location: 'Indonesia, Coastal Regions',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-004',
@@ -78,6 +81,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-02-29T23:59:59Z',
     location: 'Rural India',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-005',
@@ -95,6 +99,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-04-05T23:59:59Z',
     location: 'Kenya, East Africa',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-006',
@@ -112,6 +117,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-20T23:59:59Z',
     location: 'Brazil, Amazon Basin',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-007',
@@ -129,6 +135,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-07T23:59:59Z',
     location: 'Scotland, UK',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-008',
@@ -146,6 +153,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-22T23:59:59Z',
     location: 'Bangladesh, Coastal Regions',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-009',
@@ -163,6 +171,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-25T23:59:59Z',
     location: 'Peru, Andes Region',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-010',
@@ -180,6 +189,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-18T23:59:59Z',
     location: 'Queensland, Australia',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-011',
@@ -197,6 +207,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-11T23:59:59Z',
     location: 'Vietnam, Central Highlands',
     isActive: true,
+    listingKind: 'fixed',
   },
   {
     id: 'listing-012',
@@ -214,6 +225,7 @@ const mockListings: MarketplaceListing[] = [
     closingAt: '2024-03-02T23:59:59Z',
     location: 'Denmark, North Sea',
     isActive: true,
+    listingKind: 'fixed',
   },
 ];
 
@@ -306,6 +318,14 @@ function paginateListings(
   const startIndex = (page - 1) * perPage;
   const endIndex = startIndex + perPage;
   return listings.slice(startIndex, endIndex);
+}
+
+export function getMockMarketplaceListingById(id: string): MarketplaceListing | null {
+  return mockListings.find((listing) => listing.id === id) ?? null;
+}
+
+export function getAllMockMarketplaceListings(): MarketplaceListing[] {
+  return mockListings.map((listing) => ({ ...listing }));
 }
 
 /**

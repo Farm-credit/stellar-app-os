@@ -3,23 +3,39 @@
 import { Text } from '@/components/atoms/Text';
 import { Button } from '@/components/ui/button';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
+import type { CreditSelectionState } from '@/lib/types/carbon';
 import type { PaymentMintingProps, TransactionStatus } from '@/lib/types/payment';
+import type { WalletConnection } from '@/lib/types/wallet';
 
 // Re-export surface types from the canonical source so adjacent files
 // can still import them from `@/components/organisms/PaymentMintingStep`.
 export type { PaymentMintingProps, TransactionStatus };
 
-/** Protocol fee rate applied on top of the marketplace subtotal (1%). */
+/** Protocol fee rate applied to the marketplace purchase total (1%). */
 export const PROTOCOL_FEE_RATE = 0.01;
+
+export interface PaymentMintingPreviewProps {
+  error?: string | null;
+  status?: TransactionStatus | 'confirmed';
+  hasInsufficientBalance?: boolean;
+  selection?: CreditSelectionState | null;
+  wallet?: WalletConnection | null;
+  selectedProject?: { name: string; pricePerTon: number } | null;
+  handleSignTransaction?: () => void;
+  canProceed?: boolean;
+  isProcessing?: boolean;
+  setError?: (error: string | null) => void;
+  setStatus?: (status: TransactionStatus) => void;
+  transactionHash?: string | null;
+}
 
 /**
  * Review-and-confirm step in the carbon credit purchase wizard.
  *
- * Displays the full fee breakdown (subtotal, 1% protocol fee routed to the
- * treasury contract, and total), the confirmed Stellar transaction hash on
- * success, and actionable error states.
+ * Displays the full fee breakdown (total, 1% protocol fee routed to the
+ * treasury contract, and seller proceeds), the confirmed Stellar transaction
+ * hash on success, and actionable error states.
  */
-
 export function PaymentMintingStep({
   error,
   status,
@@ -33,13 +49,16 @@ export function PaymentMintingStep({
   setError,
   setStatus,
   transactionHash,
-}: any) {
+}: PaymentMintingPreviewProps) {
   const subtotal = Number(selection?.calculatedPrice ?? 0);
   const protocolFee = subtotal * PROTOCOL_FEE_RATE;
-  const total = subtotal + protocolFee;
+  const sellerProceeds = Math.max(0, subtotal - protocolFee);
+  const total = subtotal;
   const usdcBalance = parseFloat(wallet?.balance?.usdc || '0');
-  const hasConfirmedHash = status === 'confirmed' && typeof transactionHash === 'string' && transactionHash.length > 0;
-=======
+  const isConfirmed = status === 'success' || status === 'confirmed';
+  const hasConfirmedHash =
+    isConfirmed && typeof transactionHash === 'string' && transactionHash.length > 0;
+
   return (
     <div className="space-y-6">
       <div>
@@ -64,8 +83,8 @@ export function PaymentMintingStep({
             size="sm"
             className="mt-3"
             onClick={() => {
-              setError(null);
-              setStatus('idle');
+              setError?.(null);
+              setStatus?.('idle');
             }}
           >
             Try Again
@@ -112,7 +131,7 @@ export function PaymentMintingStep({
                   Quantity
                 </Text>
                 <Text variant="small" as="span" className="font-semibold">
-                  {selection.quantity.toFixed(2)} tons CO₂
+                  {Number(selection?.quantity ?? 0).toFixed(2)} tons CO₂
                 </Text>
               </div>
               <div className="flex items-center justify-between">
@@ -125,7 +144,7 @@ export function PaymentMintingStep({
               </div>
               <div className="flex items-center justify-between">
                 <Text variant="small" as="span" className="text-muted-foreground">
-                  Subtotal
+                  Purchase Total
                 </Text>
                 <Text variant="small" as="span" className="font-semibold">
                   ${subtotal.toFixed(2)} USDC
@@ -139,6 +158,14 @@ export function PaymentMintingStep({
                   ${protocolFee.toFixed(2)} USDC
                 </Text>
               </div>
+              <div className="flex items-center justify-between">
+                <Text variant="small" as="span" className="text-muted-foreground">
+                  Seller Proceeds
+                </Text>
+                <Text variant="small" as="span" className="font-semibold">
+                  ${sellerProceeds.toFixed(2)} USDC
+                </Text>
+              </div>
               <div className="pt-3 border-t">
                 <div className="flex items-center justify-between">
                   <Text variant="h4" as="span" className="font-semibold">
@@ -149,8 +176,9 @@ export function PaymentMintingStep({
                   </Text>
                 </div>
                 <Text variant="muted" as="p" className="text-xs mt-1">
-                  The 1% protocol fee is routed on-chain to the treasury contract; the remaining{' '}
-                  ${subtotal.toFixed(2)} USDC is transferred to the seller.
+                  The 1% protocol fee is deducted from the total and routed on-chain to the treasury
+                  contract; the remaining ${sellerProceeds.toFixed(2)} USDC is transferred to the
+                  seller.
                 </Text>
               </div>
             </div>
@@ -159,42 +187,35 @@ export function PaymentMintingStep({
       )}
 
       <div className="space-y-4">
-        {status !== 'idle' && status !== 'error' && (
-          <div
-            className="rounded-lg border border-stellar-blue/30 bg-stellar-blue/5 p-4"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="flex items-center gap-3">
-              <div className="flex-shrink-0">
-                {status === 'preparing' && (
+        {status &&
+          status !== 'idle' &&
+          status !== 'error' &&
+          status !== 'success' &&
+          status !== 'confirmed' && (
+            <div
+              className="rounded-lg border border-stellar-blue/30 bg-stellar-blue/5 p-4"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex-shrink-0">
                   <div className="h-5 w-5 border-2 border-stellar-blue border-t-transparent rounded-full animate-spin" />
-                )}
-                {status === 'signing' && (
-                  <div className="h-5 w-5 border-2 border-stellar-blue border-t-transparent rounded-full animate-spin" />
-                )}
-                {status === 'submitting' && (
-                  <div className="h-5 w-5 border-2 border-stellar-blue border-t-transparent rounded-full animate-spin" />
-                )}
-                {status === 'confirming' && (
-                  <div className="h-5 w-5 border-2 border-stellar-blue border-t-transparent rounded-full animate-spin" />
-                )}
-              </div>
-              <div>
-                <Text variant="small" as="p" className="font-semibold">
-                  {status === 'preparing' && 'Preparing transaction...'}
-                  {status === 'signing' && 'Please sign the transaction in your wallet'}
-                  {status === 'submitting' && 'Submitting transaction...'}
-                  {status === 'confirming' && 'Confirming on blockchain...'}
-                </Text>
-                <Text variant="muted" as="p" className="text-xs">
-                  {status === 'signing' &&
-                    'Check your wallet extension or popup to approve the transaction'}
-                </Text>
+                </div>
+                <div>
+                  <Text variant="small" as="p" className="font-semibold">
+                    {status === 'preparing' && 'Preparing transaction...'}
+                    {status === 'signing' && 'Please sign the transaction in your wallet'}
+                    {status === 'submitting' && 'Submitting transaction...'}
+                    {status === 'confirming' && 'Confirming on blockchain...'}
+                  </Text>
+                  <Text variant="muted" as="p" className="text-xs">
+                    {status === 'signing' &&
+                      'Check your wallet extension or popup to approve the transaction'}
+                  </Text>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
 
         {hasConfirmedHash && (
           <div
@@ -233,3 +254,5 @@ export function PaymentMintingStep({
     </div>
   );
 }
+
+export default PaymentMintingStep;

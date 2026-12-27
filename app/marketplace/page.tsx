@@ -31,7 +31,6 @@ import { credentialsForListing } from '@/lib/services/farmer-credentials';
 import type { SustainabilityCertification } from '@/lib/types/issue-1374-1377';
 import { VerifiedFieldMarketplace } from '@/components/organisms/VerifiedFieldMarketplace/VerifiedFieldMarketplace';
 import { CreateListingForm } from '@/components/marketplace/CreateListingForm';
-import { getPublishedListings } from '@/lib/services/carbonCreditListings';
 import { useWallet } from '@/hooks/useWallet';
 import { MicroSponsorshipMarketplace } from '@/components/marketplace/MicroSponsorshipMarketplace';
 
@@ -163,9 +162,7 @@ function MarketplacePageContent() {
   const { wallet } = useWallet();
   const isConnected = !!wallet?.isConnected;
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [publishedListings, setPublishedListings] = useState<MarketplaceListing[]>(() =>
-    getPublishedListings()
-  );
+  const [publishedListings, setPublishedListings] = useState<MarketplaceListing[]>([]);
 
   const currentPage = normalizePage(searchParams.get('page'));
   const selectedType = (searchParams.get('type') as ProjectType) || null;

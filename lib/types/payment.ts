@@ -29,9 +29,12 @@ export interface FeeBreakdown {
   protocolFee: number;
   /** Protocol fee rate as a fraction (e.g. 0.01 for 1%). */
   protocolFeeRate: number;
-  /** Net proceeds transferred to the seller. */
+  /** Net seller proceeds after the protocol fee is deducted from the gross amount. */
   sellerProceeds: number;
-  /** Total amount debited from the buyer (subtotal + protocolFee). */
+  /**
+   * Total amount debited from the buyer. The 1% protocol fee is deducted from
+   * this gross amount on-chain, so `totalAmount` equals `subtotal`.
+   */
   totalAmount: number;
   /** Asset in which the fee and proceeds are denominated. */
   paymentAsset: string;
@@ -84,6 +87,12 @@ export interface PaymentMintingProps {
   listingId?: string;
   /** Optional precomputed fee breakdown to display before signing. */
   feeBreakdown?: FeeBreakdown;
+  /** Optional target network; defaults to the connected wallet's network. */
+  network?: 'testnet' | 'mainnet';
+  /** Wallet signer used to sign the assembled Soroban transaction XDR. */
+  signer?: (transactionXdr: string, networkPassphrase: string) => Promise<string>;
+  /** Alias for `signer` used by wallet-context integrations. */
+  signTransaction?: (transactionXdr: string, networkPassphrase: string) => Promise<string>;
   /** Called once the transaction is confirmed on-chain. */
   onComplete?: (transactionHash: string, receipt?: TransactionReceipt) => void;
   /** Called when the flow fails at any stage. */
@@ -129,6 +138,3 @@ export interface ConfirmTransactionResponse {
   explorerUrl?: string;
   error?: string;
 }
-</｜｜DSML｜｜ parameter>
-</｜｜DSML｜｜ invoke>
-</｜｜DSML｜｜ calls>

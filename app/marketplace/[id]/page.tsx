@@ -8,8 +8,11 @@ import { Text } from '@/components/atoms/Text';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/molecules/Card';
 import { getMarketplaceListing, type MarketplaceListing } from '@/lib/api/marketplace';
 import { findCreditTrace } from '@/lib/marketplace/supplyChainTrace';
-import { useWallet } from '@/lib/stellar/wallet';
-import { purchaseMarketplaceListing } from '@/lib/stellar/transaction';
+import { useWalletContext } from '@/contexts/WalletContext';
+import {
+  calculateMarketplaceFeeSplit,
+  purchaseMarketplaceListing,
+} from '@/lib/stellar/transaction';
 import {
   ArrowLeft,
   User,
@@ -58,7 +61,7 @@ interface MarketplaceDetailPageProps {
 /** Mirrors PROTOCOL_FEE_BPS in contracts/carbon-marketplace/src/lib.rs. */
 const PROTOCOL_FEE_BPS = 100;
 
-type CheckoutStatus = 'idle' | 'signing' | 'submitting' | 'confirmed' | 'error';
+type CheckoutStatus = 'idle' | 'signing' | 'submitting' | 'confirming' | 'confirmed' | 'error';
 
 interface PurchaseReceipt {
   txHash: string;
@@ -84,7 +87,9 @@ interface PurchaseReceipt {
 export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageProps) {
   const router = useRouter();
   const { id } = use(params);
-  const { address, isConnected, connect, signTransaction } = useWallet();
+  const { wallet, connect, signTransaction } = useWalletContext();
+  const address = wallet?.publicKey;
+  const isConnected = !!wallet?.isConnected;
 
   const [listing, setListing] = useState<MarketplaceListing | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -121,7 +126,12 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
   }, []);
 
   const handlePurchase = async () => {
-    if (!listing || checkoutStatus === 'signing' || checkoutStatus === 'submitting') {
+    if (
+      !listing ||
+      checkoutStatus === 'signing' ||
+      checkoutStatus === 'submitting' ||
+      checkoutStatus === 'confirming'
+    ) {
       return;
     }
 
@@ -129,7 +139,7 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
 
     if (!isConnected || !address) {
       try {
-        await connect();
+        await connect('freighter', 'testnet');
       } catch (err) {
         setCheckoutError(
           err instanceof Error ? err.message : 'Unable to connect your Stellar wallet.'
@@ -153,22 +163,36 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
         buyer: address,
         quantity: listing.quantity,
         pricePerTon: listing.pricePerTon,
+        network: wallet?.network ?? 'testnet',
         signTransaction,
+        onStatusChange: (status) => {
+          if (status === 'signing') setCheckoutStatus('signing');
+          else if (status === 'submitting') setCheckoutStatus('submitting');
+          else if (status === 'confirming') setCheckoutStatus('confirming');
+          else if (status === 'confirmed') setCheckoutStatus('confirmed');
+        },
       });
 
       setCheckoutStatus('submitting');
       setReceipt({
         txHash: result.txHash,
-        quantity: listing.quantity,
-        totalPrice: listing.totalPrice,
+        quantity: result.quantity,
+        totalPrice: result.totalPrice,
         protocolFee: result.protocolFee,
         sellerProceeds: result.sellerProceeds,
         remainingQuantity: result.remainingQuantity,
       });
+      setListing((previous) =>
+        previous
+          ? {
+              ...previous,
+              quantity: result.remainingQuantity,
+              totalPrice: result.remainingQuantity * previous.pricePerTon,
+              isActive: result.remainingQuantity > 0 && previous.isActive,
+            }
+          : previous
+      );
       setCheckoutStatus('confirmed');
-
-      // Refresh inventory from the live API after confirmation.
-      await loadListing();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Purchase failed';
       if (/cancel|reject|denied/i.test(message)) {
@@ -230,9 +254,15 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
     );
   }
 
-  const isBusy = checkoutStatus === 'signing' || checkoutStatus === 'submitting';
-  const isSoldOut = listing.quantity <= 0;
-=======
+  const isBusy =
+    checkoutStatus === 'signing' ||
+    checkoutStatus === 'submitting' ||
+    checkoutStatus === 'confirming';
+  const isSoldOut = listing.quantity <= 0 || listing.isActive === false;
+  const feePreview =
+    listing.totalPrice > 0
+      ? calculateMarketplaceFeeSplit(listing.totalPrice)
+      : { gross: 0, protocolFee: 0, sellerProceeds: 0 };
 
   return (
     <main className="container mx-auto px-4 py-8 max-w-4xl">
@@ -405,6 +435,25 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
                     {listing.quantity.toFixed(2)} tons × {formatPrice(listing.pricePerTon)} per ton
                   </Text>
                 </div>
+
+                <div className="pt-3 border-t border-border space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="text-muted-foreground">
+                      Protocol fee ({PROTOCOL_FEE_BPS / 100}%)
+                    </Text>
+                    <Text variant="body" as="span">
+                      {formatPrice(feePreview.protocolFee)}
+                    </Text>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <Text variant="small" as="span" className="text-muted-foreground">
+                      Seller proceeds
+                    </Text>
+                    <Text variant="body" as="span">
+                      {formatPrice(feePreview.sellerProceeds)}
+                    </Text>
+                  </div>
+                </div>
               </div>
 
               <div
@@ -412,8 +461,9 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
                 aria-live="polite"
                 className="rounded-xl border border-stellar-green/30 bg-stellar-green/5 px-3 py-2 text-xs text-muted-foreground"
               >
-                Secondary trades include a {PROTOCOL_FEE_BPS / 100}% protocol fee on the
-                post-royalty payment. It is routed to the Community Maintenance Treasury.
+                Secondary trades include a {PROTOCOL_FEE_BPS / 100}% protocol fee deducted from the
+                payment and routed on-chain to the Community Maintenance Treasury. The seller
+                receives the remaining net proceeds.
               </div>
 
               {checkoutError && (
@@ -434,12 +484,24 @@ export default function MarketplaceDetailPage({ params }: MarketplaceDetailPageP
                 className="mt-6"
                 disabled={isBusy || isSoldOut}
                 aria-busy={isBusy}
-                aria-label={`Purchase ${listing.quantity} tons of carbon credits for ${formatPrice(listing.totalPrice)}`}
+                aria-label={
+                  isSoldOut
+                    ? `${listing.projectName} is sold out`
+                    : isBusy
+                      ? `Processing purchase for ${listing.projectName}`
+                      : isConnected
+                        ? `Purchase ${listing.quantity} tons of carbon credits for ${formatPrice(listing.totalPrice)}`
+                        : `Connect wallet to purchase ${listing.projectName}`
+                }
               >
                 {isBusy ? (
                   <>
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    {checkoutStatus === 'signing' ? 'Awaiting wallet signature…' : 'Submitting…'}
+                    {checkoutStatus === 'signing'
+                      ? 'Awaiting wallet signature…'
+                      : checkoutStatus === 'confirming'
+                        ? 'Confirming on-chain…'
+                        : 'Submitting…'}
                   </>
                 ) : isSoldOut ? (
                   'Sold Out'
