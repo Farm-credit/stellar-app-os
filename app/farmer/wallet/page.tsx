@@ -9,6 +9,8 @@
 import type { Metadata } from 'next';
 import { ExternalLink } from 'lucide-react';
 import { MultiChainWalletPanel } from '@/components/organisms/MultiChainWalletPanel/MultiChainWalletPanel';
+import { SmsNotificationBridgeCard } from '@/components/organisms/SmsNotificationBridgeCard/SmsNotificationBridgeCard';
+import { useLanguage } from '@/contexts/LanguageContext';
 import { FUNDABLE_OFFRAMP_URL } from '@/lib/config/fundable';
 import type { CreditQuote, MultiChainWalletSnapshot } from '@/lib/types/multichain-wallet';
 import { CHAIN_REGISTRY, SUPPORTED_CHAINS } from '@/lib/wallet/multichain';
@@ -48,6 +50,8 @@ const DEMO_SNAPSHOT: MultiChainWalletSnapshot = {
 // ---------------------------------------------------------------------------
 
 export default function FarmerWalletPage() {
+  const { t } = useLanguage();
+
   return (
     <main className="min-h-screen bg-background">
       {/* Page header */}
@@ -56,13 +60,12 @@ export default function FarmerWalletPage() {
           <div className="flex items-start justify-between gap-4 flex-wrap">
             <div>
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
-                Multi-Chain Wallet
+                {t('wallet.title')}
               </h1>
               <p className="mt-1 text-sm text-muted-foreground max-w-xl">
-                View and manage your carbon credits across{' '}
-                {SUPPORTED_CHAINS.map((id) => CHAIN_REGISTRY[id].name).join(', ')}. The routing
-                panel automatically finds the cheapest way to buy or bridge credits given live
-                market prices and your existing holdings.
+                {t('wallet.subtitle', {
+                  chains: SUPPORTED_CHAINS.map((id) => CHAIN_REGISTRY[id].name).join(', '),
+                })}
               </p>
             </div>
 
@@ -104,20 +107,20 @@ export default function FarmerWalletPage() {
           />
 
           {/* Side info cards */}
-          <aside className="space-y-4" aria-label="Wallet information">
+          <aside className="space-y-4" aria-label={t('wallet.infoAriaLabel')}>
             {/* Fee summary per chain */}
             <div className="rounded-xl border border-border bg-card p-4">
               <h2 className="text-sm font-semibold text-foreground mb-3 flex items-center gap-1.5">
                 <span className="h-2 w-2 rounded-full bg-stellar-blue" aria-hidden="true" />
-                Settlement costs
+                {t('wallet.settlementCosts')}
               </h2>
-              <table className="w-full text-xs" aria-label="Typical settlement costs per chain">
+              <table className="w-full text-xs" aria-label={t('wallet.settlementCostsAriaLabel')}>
                 <thead>
                   <tr className="text-muted-foreground text-left">
-                    <th className="py-1 pr-2 font-medium">Chain</th>
-                    <th className="py-1 pr-2 font-medium text-right">Gas (USD)</th>
-                    <th className="py-1 pr-2 font-medium text-right">Bridge (bps)</th>
-                    <th className="py-1 font-medium text-right">Finality</th>
+                    <th className="py-1 pr-2 font-medium">{t('wallet.chain')}</th>
+                    <th className="py-1 pr-2 font-medium text-right">{t('wallet.gasUsd')}</th>
+                    <th className="py-1 pr-2 font-medium text-right">{t('wallet.bridgeBps')}</th>
+                    <th className="py-1 font-medium text-right">{t('wallet.finality')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -142,39 +145,33 @@ export default function FarmerWalletPage() {
                 </tbody>
               </table>
               <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
-                Gas figures are working estimates. Actual costs vary with network congestion.
+                {t('wallet.gasDisclaimer')}
               </p>
             </div>
 
             {/* How routing works */}
             <div className="rounded-xl border border-border bg-card p-4">
-              <h2 className="text-sm font-semibold text-foreground mb-2">How routing works</h2>
+              <h2 className="text-sm font-semibold text-foreground mb-2">
+                {t('wallet.howRoutingWorks')}
+              </h2>
               <ol className="space-y-2 text-xs text-muted-foreground list-decimal list-inside">
-                <li>
-                  Enter the quantity of credits you need and your preferred destination chain.
-                </li>
-                <li>
-                  The router checks current market prices on all three chains and compares the
-                  all-in cost (credit price + gas + bridge fee) for each option.
-                </li>
-                <li>
-                  If you already hold credits on another chain, bridging them over is evaluated
-                  against buying fresh — whichever is cheaper wins.
-                </li>
-                <li>
-                  Routes are ranked cheapest first. Expand any route to see the cost breakdown.
-                </li>
+                <li>{t('wallet.routingStep1')}</li>
+                <li>{t('wallet.routingStep2')}</li>
+                <li>{t('wallet.routingStep3')}</li>
+                <li>{t('wallet.routingStep4')}</li>
               </ol>
             </div>
+
+            {/* SMS / USSD notification bridge */}
+            <SmsNotificationBridgeCard />
 
             {/* Fundable off-ramp */}
             <div className="rounded-xl border border-stellar-blue/20 bg-stellar-blue/5 p-4">
               <h2 className="text-sm font-semibold text-stellar-blue mb-1.5">
-                Off-ramp with Fundable
+                {t('wallet.offRampTitle')}
               </h2>
               <p className="text-xs text-muted-foreground mb-3">
-                Convert your Stellar USDC into local currency via bank transfer or mobile money.
-                You&apos;ll be redirected to Fundable&apos;s secure off-ramp.
+                {t('wallet.offRampDescription')}
               </p>
               <a
                 href={FUNDABLE_OFFRAMP_URL}
@@ -182,30 +179,32 @@ export default function FarmerWalletPage() {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-lg bg-stellar-blue px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-stellar-blue/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue focus-visible:ring-offset-2"
               >
-                Off-ramp with Fundable
+                {t('wallet.offRampCta')}
                 <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
               </a>
             </div>
 
             {/* API access note */}
             <div className="rounded-xl border border-stellar-blue/20 bg-stellar-blue/5 p-4">
-              <h2 className="text-sm font-semibold text-stellar-blue mb-1.5">Developer API</h2>
+              <h2 className="text-sm font-semibold text-stellar-blue mb-1.5">
+                {t('wallet.developerApiTitle')}
+              </h2>
               <p className="text-xs text-muted-foreground mb-2">
-                The same routing engine is available via REST:
+                {t('wallet.developerApiDescription')}
               </p>
               <code className="block rounded bg-muted px-2 py-1.5 text-xs font-mono text-foreground break-all">
                 POST /api/wallet/multichain
               </code>
               <p className="mt-2 text-xs text-muted-foreground">
-                See the{' '}
+                {t('wallet.apiDocsPrefix')}{' '}
                 <a
                   href="/api-docs"
                   className="text-stellar-blue hover:underline"
-                  aria-label="Open API documentation"
+                  aria-label={t('wallet.apiDocsAriaLabel')}
                 >
-                  API docs
+                  {t('wallet.apiDocsLink')}
                 </a>{' '}
-                for request / response schemas and examples.
+                {t('wallet.apiDocsSuffix')}
               </p>
             </div>
           </aside>

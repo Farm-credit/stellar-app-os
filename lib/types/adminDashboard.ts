@@ -31,6 +31,7 @@ export interface DashboardActivity {
   title: string;
   detail: string;
   timestamp: string;
+  plantingDate?: string;
 }
 
 export interface AdminDashboardData {

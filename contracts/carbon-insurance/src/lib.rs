@@ -32,6 +32,7 @@
 // without breaking the contract ABI.
 #![allow(clippy::needless_pass_by_value)]
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
     Address, Env, Symbol,
@@ -52,38 +53,102 @@ const POLICY_TERM_SECS: u64 = 365 * 24 * 60 * 60;
 
 // ── Errors ────────────────────────────────────────────────────────────────────
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 10;
+
 #[contracterror]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub enum CarbonInsuranceError {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     /// `initialize` was called a second time.
     AlreadyInitialized = 1,
     /// The contract has not been initialized yet.
     NotInitialized = 2,
     /// The caller is not the address allowed to perform this action.
     Unauthorized = 3,
+    /// No policy exists for the supplied id.
+    PolicyNotFound = 101,
+
+    // Contract-specific codes live in this crate's block (namespace 11,
+    // base 0xb0000); local codes keep their pre-standardisation values.
     /// Coverage is zero/negative, or it is too small to produce a premium
     /// and a non-zero guaranteed payout.
-    InvalidAmount = 4,
-    /// No policy exists for the supplied id.
-    PolicyNotFound = 5,
+    InvalidAmount = 720_900,
     /// The policy is no longer active (already paid out or settled).
-    PolicyNotActive = 6,
+    PolicyNotActive = 720_902,
     /// The project already has a verification verdict, so no new policy may
     /// be bought against it (anti-selection guard).
-    VerificationAlreadyRecorded = 7,
+    VerificationAlreadyRecorded = 720_903,
     /// No verification verdict exists for the project.
-    VerificationNotFound = 8,
+    VerificationNotFound = 720_904,
     /// The verdict is missing but the policy term has not ended yet.
-    VerificationPending = 9,
+    VerificationPending = 720_905,
     /// Verification passed — there is nothing to insure against.
-    VerificationApproved = 10,
+    VerificationApproved = 720_906,
     /// Verification was denied — the farmer must `claim`, not settle.
-    VerificationDenied = 11,
+    VerificationDenied = 720_907,
     /// The pool does not hold enough unreserved funds for the guarantee.
-    InsufficientPoolReserve = 12,
+    InsufficientPoolReserve = 720_908,
     /// The requested withdrawal exceeds the pool's unreserved funds.
-    InsufficientPoolBalance = 13,
+    InsufficientPoolBalance = 720_909,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(
+        CarbonInsuranceError::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32
+    );
+    assert!(CarbonInsuranceError::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(CarbonInsuranceError::Unauthorized as u32 == HarvestaError::Unauthorized as u32);
+    assert!(CarbonInsuranceError::PolicyNotFound as u32 == HarvestaError::PolicyNotFound as u32);
+
+    assert!(CarbonInsuranceError::InvalidAmount as u32 == standard::global_code(CRATE_INDEX, 4));
+    assert!(CarbonInsuranceError::PolicyNotActive as u32 == standard::global_code(CRATE_INDEX, 6));
+    assert!(
+        CarbonInsuranceError::VerificationAlreadyRecorded as u32
+            == standard::global_code(CRATE_INDEX, 7)
+    );
+    assert!(
+        CarbonInsuranceError::VerificationNotFound as u32 == standard::global_code(CRATE_INDEX, 8)
+    );
+    assert!(
+        CarbonInsuranceError::VerificationPending as u32 == standard::global_code(CRATE_INDEX, 9)
+    );
+    assert!(
+        CarbonInsuranceError::VerificationApproved as u32 == standard::global_code(CRATE_INDEX, 10)
+    );
+    assert!(
+        CarbonInsuranceError::VerificationDenied as u32 == standard::global_code(CRATE_INDEX, 11)
+    );
+    assert!(
+        CarbonInsuranceError::InsufficientPoolReserve as u32
+            == standard::global_code(CRATE_INDEX, 12)
+    );
+    assert!(
+        CarbonInsuranceError::InsufficientPoolBalance as u32
+            == standard::global_code(CRATE_INDEX, 13)
+    );
+};
+
+/// Every variant of [`CarbonInsuranceError`], in declaration order.
+pub const ALL_ERRORS: &[CarbonInsuranceError] = &[
+    CarbonInsuranceError::AlreadyInitialized,
+    CarbonInsuranceError::NotInitialized,
+    CarbonInsuranceError::Unauthorized,
+    CarbonInsuranceError::PolicyNotFound,
+    CarbonInsuranceError::InvalidAmount,
+    CarbonInsuranceError::PolicyNotActive,
+    CarbonInsuranceError::VerificationAlreadyRecorded,
+    CarbonInsuranceError::VerificationNotFound,
+    CarbonInsuranceError::VerificationPending,
+    CarbonInsuranceError::VerificationApproved,
+    CarbonInsuranceError::VerificationDenied,
+    CarbonInsuranceError::InsufficientPoolReserve,
+    CarbonInsuranceError::InsufficientPoolBalance,
+];
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -640,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #4)")]
+    #[should_panic(expected = "Error(Contract, #720900)")]
     fn test_fund_pool_rejects_zero_amount() {
         let (env, _, token, client) = setup();
         let underwriter = Address::generate(&env);
@@ -668,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #13)")]
+    #[should_panic(expected = "Error(Contract, #720909)")]
     fn test_withdraw_excess_cannot_touch_reserved_guarantee() {
         let (env, admin, token, client) = setup();
         let (_, _) = funded_policy(&env, &client, &token, 2_000_000);
@@ -734,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #4)")]
+    #[should_panic(expected = "Error(Contract, #720900)")]
     fn test_purchase_rejects_zero_coverage() {
         let (env, _, token, client) = setup();
         let underwriter = Address::generate(&env);
@@ -746,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #4)")]
+    #[should_panic(expected = "Error(Contract, #720900)")]
     fn test_purchase_rejects_coverage_below_premium_minimum() {
         let (env, _, token, client) = setup();
         let underwriter = Address::generate(&env);
@@ -759,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #12)")]
+    #[should_panic(expected = "Error(Contract, #720908)")]
     fn test_purchase_requires_unreserved_pool_funds() {
         let (env, _, token, client) = setup();
         let underwriter = Address::generate(&env);
@@ -773,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #7)")]
+    #[should_panic(expected = "Error(Contract, #720903)")]
     fn test_purchase_rejected_once_verdict_exists() {
         let (env, admin, token, client) = setup();
         let underwriter = Address::generate(&env);
@@ -819,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #7)")]
+    #[should_panic(expected = "Error(Contract, #720903)")]
     fn test_verdict_is_write_once() {
         let (env, admin, _, client) = setup();
         client.record_verification(&admin, &project(&env, "proj1"), &true);
@@ -827,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #8)")]
+    #[should_panic(expected = "Error(Contract, #720904)")]
     fn test_get_missing_verdict_panics() {
         let (env, _, _, client) = setup();
         client.get_verification(&project(&env, "unknown"));
@@ -867,7 +932,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #6)")]
+    #[should_panic(expected = "Error(Contract, #720902)")]
     fn test_double_claim_rejected() {
         let (env, admin, token, client) = setup();
         let (farmer, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -890,7 +955,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #10)")]
+    #[should_panic(expected = "Error(Contract, #720906)")]
     fn test_claim_rejected_when_verification_passed() {
         let (env, admin, token, client) = setup();
         let (farmer, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -900,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #9)")]
+    #[should_panic(expected = "Error(Contract, #720905)")]
     fn test_claim_pending_verdict_rejected_before_expiry() {
         let (env, _, token, client) = setup();
         let (farmer, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -927,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #5)")]
+    #[should_panic(expected = "Error(Contract, #101)")]
     fn test_claim_unknown_policy_rejected() {
         let (env, _, token, client) = setup();
         let (farmer, _) = funded_policy(&env, &client, &token, 2_000_000);
@@ -955,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #11)")]
+    #[should_panic(expected = "Error(Contract, #720907)")]
     fn test_settle_rejected_when_verification_denied() {
         let (env, admin, token, client) = setup();
         let (_, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -965,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #8)")]
+    #[should_panic(expected = "Error(Contract, #720904)")]
     fn test_settle_rejected_without_verdict() {
         let (env, _, token, client) = setup();
         let (_, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -973,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #6)")]
+    #[should_panic(expected = "Error(Contract, #720902)")]
     fn test_claim_after_settlement_rejected() {
         let (env, admin, token, client) = setup();
         let (farmer, policy_id) = funded_policy(&env, &client, &token, 2_000_000);
@@ -993,5 +1058,23 @@ mod tests {
         assert_eq!(client.preview_payout(&1_000_001), 800_000);
         assert_eq!(client.preview_payout(&0), 0);
         assert_eq!(client.preview_payout(&-5), 0);
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }

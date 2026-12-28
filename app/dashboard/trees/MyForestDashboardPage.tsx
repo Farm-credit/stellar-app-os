@@ -1,6 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
+import { RecurringTreeForest } from '@/components/organisms/RecurringTree/RecurringTreeForest';
 import { MyForestDashboard } from '@/components/organisms/MyForestDashboard';
 import type { TreeFilterState, TreeSpecies, TreeStatus } from '@/lib/types/tree';
 
@@ -30,5 +31,10 @@ export function MyForestDashboardPage() {
   const searchParams = useSearchParams();
   const initialFilters = parseFiltersFromParams(searchParams);
 
-  return <MyForestDashboard initialFilters={initialFilters} />;
+  return (
+    <div className="space-y-8">
+      <RecurringTreeForest />
+      <MyForestDashboard initialFilters={initialFilters} />
+    </div>
+  );
 }

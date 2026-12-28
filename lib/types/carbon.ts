@@ -1,4 +1,5 @@
 import type { NetworkType } from '@/lib/types/wallet';
+import type { SellerTrustScore } from '@/lib/marketplace/seller-trust-score';
 
 export type ProjectType =
   | 'Reforestation'
@@ -34,6 +35,9 @@ export interface CarbonProject {
   coordinates: ProjectCoordinates;
   coBenefits: string[];
   verificationStatus: VerificationStatus;
+  sellerId?: string;
+  sellerName?: string;
+  sellerTrustScore?: SellerTrustScore;
 }
 
 export interface CreditSelectionState {
@@ -112,7 +116,12 @@ export interface AirdropPreview {
 
 export interface AirdropResult {
   totalQueued: number;
-  recipients: { walletAddress: string; status: 'queued' | 'skipped' }[];
+  recipients: {
+    walletAddress: string;
+    status: 'queued' | 'skipped' | 'success' | 'failed';
+    transactionHash?: string;
+    error?: string;
+  }[];
 }
 
 /** Time bucket granularity for historical carbon data aggregation. */

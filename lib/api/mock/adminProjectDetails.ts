@@ -123,6 +123,13 @@ export const mockAdminProjectDetails: AdminProjectDetail[] = [
       deforestationAlert: false,
       lastCheckedAt: '2026-10-15T08:00:00.000Z',
       designationLabel: 'Amazon Reforestation Protective Buffer — ARR-VM0047',
+      forestBaseline: {
+        forestCoverPercent: 78,
+        baselineAnnualLossPercent: 1.2,
+        protectionEffectivenessPercent: 60,
+        protectedSince: '2024-03-01',
+        dataSource: 'Hansen GFC v1.11 tree cover ≥30%; matched unprotected controls, 2015–2023',
+      },
     },
   },
   {

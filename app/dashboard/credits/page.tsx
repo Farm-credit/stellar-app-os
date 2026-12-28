@@ -3,21 +3,23 @@
 import { Suspense } from 'react';
 import { Text } from '@/components/atoms/Text';
 import { CreditPortfolio } from '@/components/organisms/CreditPortfolio';
+import { useLanguage } from '@/contexts/LanguageContext';
 
 // Disable static generation for this page since it requires WalletContext
 export const dynamic = 'force-dynamic';
 
 function CreditsContent() {
+  const { t } = useLanguage();
+
   return (
     <div className="container mx-auto max-w-6xl px-4 py-8">
       <div className="space-y-6">
         <div>
           <Text variant="h2" as="h1" className="mb-2">
-            Buyer Portfolio
+            {t('credits.buyerPortfolio.title')}
           </Text>
           <Text variant="muted" as="p">
-            Track your purchased credits, including quantity, cost, retirement date, and project
-            co-benefits.
+            {t('credits.buyerPortfolio.description')}
           </Text>
         </div>
 
@@ -28,6 +30,8 @@ function CreditsContent() {
 }
 
 export default function DashboardCreditsPage() {
+  const { t } = useLanguage();
+
   return (
     <Suspense
       fallback={
@@ -35,10 +39,10 @@ export default function DashboardCreditsPage() {
           <div className="space-y-6">
             <div>
               <Text variant="h2" as="h1" className="mb-2">
-                Buyer Portfolio
+                {t('credits.buyerPortfolio.title')}
               </Text>
               <Text variant="muted" as="p">
-                Loading your portfolio...
+                {t('credits.buyerPortfolio.loading')}
               </Text>
             </div>
           </div>

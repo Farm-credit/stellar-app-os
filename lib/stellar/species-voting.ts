@@ -6,13 +6,17 @@
  */
 
 import {
-  TransactionBuilder,
+  Account,
   BASE_FEE,
-  type xdr,
   Contract,
+  Horizon,
+  Keypair,
+  SorobanRpc,
+  TransactionBuilder,
+  nativeToScVal,
   scValToNative,
+  type xdr,
 } from '@stellar/stellar-sdk';
-import { Horizon } from '@stellar/stellar-sdk';
 import type { NetworkType } from '@/lib/types/wallet';
 import { networkConfig } from '@/lib/config/network';
 
@@ -160,37 +164,109 @@ export async function buildExecuteProposalTransaction(
 
 // ── Read-only Functions ───────────────────────────────────────────────────────
 
+function toBigIntField(value: unknown, fieldName: string): bigint {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number' && Number.isInteger(value)) return BigInt(value);
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return BigInt(value.trim());
+  throw new Error(`Invalid bigint value for proposal field "${fieldName}"`);
+}
+
+function toNumberField(value: unknown, fieldName: string): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'bigint') return Number(value);
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  throw new Error(`Invalid numeric value for proposal field "${fieldName}"`);
+}
+
+function parseProposalStatus(rawStatus: unknown): ProposalStatus {
+  let candidate: string | undefined;
+  if (typeof rawStatus === 'string') {
+    candidate = rawStatus.toLowerCase();
+  } else if (Array.isArray(rawStatus) && typeof rawStatus[0] === 'string') {
+    candidate = rawStatus[0].toLowerCase();
+  } else if (
+    typeof rawStatus === 'object' &&
+    rawStatus !== null &&
+    'tag' in rawStatus &&
+    typeof (rawStatus as { tag: unknown }).tag === 'string'
+  ) {
+    candidate = (rawStatus as { tag: string }).tag.toLowerCase();
+  }
+
+  switch (candidate) {
+    case ProposalStatus.Active:
+      return ProposalStatus.Active;
+    case ProposalStatus.Passed:
+      return ProposalStatus.Passed;
+    case ProposalStatus.Rejected:
+      return ProposalStatus.Rejected;
+    case ProposalStatus.Executed:
+      return ProposalStatus.Executed;
+    default:
+      throw new Error(`Unknown proposal status: ${String(rawStatus)}`);
+  }
+}
+
 /**
- * Fetches a single proposal's details from the contract.
- * This is a read-only operation and does not require a transaction.
+ * Fetches a single proposal's details from the contract via Soroban RPC simulation.
+ * This is a read-only operation and does not require a funded signer or transaction submission.
  */
 export async function getProposal(
   proposalId: number,
   network: NetworkType
 ): Promise<ProposalRecord> {
-  const server = new Horizon.Server(networkConfig.horizonUrl);
-  const contract = new Contract(getSpeciesVotingContract(network));
-
-  // Prepare the read-only contract call
-  const operation = contract.call('get_proposal', { proposal_id: proposalId });
-
-  // Use `server.call()` for read-only invocations. This is a simulation.
-  const result = await server.call(operation);
-
-  if (result.status !== 'SUCCESS' || !result.returnValue) {
-    throw new Error(`Failed to fetch proposal #${proposalId}.`);
+  const rpcUrl = networkConfig.sorobanRpcUrl;
+  if (!rpcUrl) {
+    throw new Error('Soroban RPC URL not configured. Check NEXT_PUBLIC_SOROBAN_RPC_URL.');
   }
 
-  // The return value from the contract is in XDR format; it must be converted to a native JS type.
-  const parsedResult = scValToNative(result.returnValue);
+  const server = new SorobanRpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith('http://') });
+  const contract = new Contract(getSpeciesVotingContract(network));
 
-  // IMPORTANT: The `parsedResult` will be a raw object or map from the contract.
-  // You must manually map its properties to your `ProposalRecord` interface,
-  // ensuring types like `bigint` are handled correctly.
-  // For example: `votes_for: BigInt(parsedResult.votes_for)`
-  console.info('Raw proposal data from contract:', parsedResult);
+  const operation = contract.call('get_proposal', nativeToScVal(proposalId, { type: 'u64' }));
+  const probeAccount = new Account(Keypair.random().publicKey(), '0');
+  const tx = new TransactionBuilder(probeAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: networkConfig.networkPassphrase,
+  })
+    .addOperation(operation)
+    .setTimeout(0)
+    .build();
 
-  return parsedResult as ProposalRecord;
+  const simResult = await server.simulateTransaction(tx);
+
+  if (SorobanRpc.Api.isSimulationError(simResult)) {
+    throw new Error(`Failed to fetch proposal #${proposalId}: ${simResult.error}`);
+  }
+
+  const retval = simResult.result?.retval;
+  if (!retval) {
+    throw new Error(`Failed to fetch proposal #${proposalId}: empty simulation result.`);
+  }
+
+  const parsedResult = scValToNative(retval);
+  if (typeof parsedResult !== 'object' || parsedResult === null) {
+    throw new Error(`Unexpected contract response shape for proposal #${proposalId}.`);
+  }
+
+  const raw = parsedResult as Record<string, unknown>;
+
+  return {
+    id: toNumberField(raw.id, 'id'),
+    slug: String(raw.slug ?? ''),
+    name: String(raw.name ?? ''),
+    co2_scaled: toBigIntField(raw.co2_scaled, 'co2_scaled'),
+    maturity_years: toNumberField(raw.maturity_years, 'maturity_years'),
+    proposer: String(raw.proposer ?? ''),
+    votes_for: toBigIntField(raw.votes_for, 'votes_for'),
+    votes_against: toBigIntField(raw.votes_against, 'votes_against'),
+    status: parseProposalStatus(raw.status),
+    created_at: toNumberField(raw.created_at, 'created_at'),
+    voting_ends_at: toNumberField(raw.voting_ends_at, 'voting_ends_at'),
+  };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

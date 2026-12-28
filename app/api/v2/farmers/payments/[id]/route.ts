@@ -1,12 +1,15 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { getFarmerPayoutById } from '@/lib/farmers/paymentProcessing';
+import {
+  getFarmerPayoutTracker,
+  getPayoutSupportActions,
+} from '@/lib/farmers/paymentProcessing';
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
-    const payout = getFarmerPayoutById(id);
+    const result = getFarmerPayoutTracker(id);
 
-    if (!payout) {
+    if (!result) {
       return NextResponse.json(
         { success: false, error: `Payout record with ID '${id}' not found` },
         { status: 404 }
@@ -15,7 +18,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
     return NextResponse.json({
       success: true,
-      payout,
+      payout: result.payout,
+      tracker: result.tracker,
+      actions: getPayoutSupportActions(id),
     });
   } catch (error: any) {
     return NextResponse.json(

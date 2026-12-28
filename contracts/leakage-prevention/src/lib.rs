@@ -766,6 +766,7 @@ mod tests {
         let (env, admin, _treasury, token, client) = setup();
         let (_, project_id, _) = bonded(&env, &client, &token);
 
+        advance(&env, 1);
         client.attest_monitoring(&admin, &project_id);
         let commitment = client.get_commitment(&project_id);
         assert_eq!(commitment.attestations, 1);
@@ -970,5 +971,120 @@ mod tests {
 
         advance(&env, PERMANENCE_TERM_SECS);
         client.claim_completion(&owner, &project_id);
+    }
+
+    // ── edge cases (#1981): buffer deduction boundaries ─────────────────────
+    // The buffer is the whole bond: 0% is deducted while active/released,
+    // 100% is deducted (slashed) on a confirmed breach. These tests pin
+    // both ends plus the dispute-window boundaries around the deduction.
+
+    #[test]
+    fn test_minimum_bond_of_one_unit_slashes_in_full() {
+        let (env, admin, treasury, token, client) = setup();
+        let owner = Address::generate(&env);
+        let project_id = Address::generate(&env);
+        mint(&env, &token, &owner, 1);
+        client.post_bond(&owner, &project_id, &project_type(&env, b"AFFORESTATION"), &1, &1);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        advance(&env, DISPUTE_WINDOW_SECS);
+        client.confirm_breach(&admin, &project_id);
+        assert_eq!(balance(&env, &token, &treasury), 1);
+        assert_eq!(balance(&env, &token, &client.address), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #4)")]
+    fn test_negative_bond_rejected() {
+        let (env, _, _, _, client) = setup();
+        client.post_bond(&Address::generate(&env), &Address::generate(&env),
+            &project_type(&env, b"AFFORESTATION"), &-1, &TONNES);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #4)")]
+    fn test_zero_tonnes_rejected() {
+        let (env, _, _, token, client) = setup();
+        let owner = Address::generate(&env);
+        mint(&env, &token, &owner, BOND);
+        client.post_bond(&owner, &Address::generate(&env),
+            &project_type(&env, b"AFFORESTATION"), &BOND, &0);
+    }
+
+    #[test]
+    fn test_confirm_at_exact_dispute_expiry_succeeds() {
+        let (env, admin, treasury, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        advance(&env, DISPUTE_WINDOW_SECS); // exactly at expiry, not +1
+        client.confirm_breach(&admin, &project_id);
+        assert_eq!(balance(&env, &token, &treasury), BOND);
+    }
+
+    #[test]
+    fn test_clear_one_second_before_expiry_succeeds() {
+        let (env, admin, _, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        advance(&env, DISPUTE_WINDOW_SECS - 1);
+        client.clear_leakage_report(&admin, &project_id);
+        assert_eq!(client.get_commitment(&project_id).status, CommitmentStatus::Active);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #11)")]
+    fn test_confirm_one_second_before_expiry_rejected() {
+        let (env, admin, _, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        advance(&env, DISPUTE_WINDOW_SECS - 1);
+        client.confirm_breach(&admin, &project_id);
+    }
+
+    #[test]
+    fn test_disputed_report_cleared_then_rereported_can_slash() {
+        let (env, admin, treasury, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        client.clear_leakage_report(&admin, &project_id);
+        // A later genuine report opens a fresh dispute window.
+        client.report_leakage(&Address::generate(&env), &project_id);
+        advance(&env, DISPUTE_WINDOW_SECS);
+        client.confirm_breach(&admin, &project_id);
+        assert_eq!(client.get_commitment(&project_id).status, CommitmentStatus::Breached);
+        assert_eq!(balance(&env, &token, &treasury), BOND);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #8)")]
+    fn test_attest_while_reported_rejected() {
+        let (env, admin, _, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        client.attest_monitoring(&admin, &project_id);
+    }
+
+    #[test]
+    fn test_report_one_second_before_maturity_accepted() {
+        let (env, _, _, token, client) = setup();
+        let (_, project_id, _) = bonded(&env, &client, &token);
+        advance(&env, PERMANENCE_TERM_SECS - 1);
+        client.report_leakage(&Address::generate(&env), &project_id);
+        assert_eq!(client.get_commitment(&project_id).status, CommitmentStatus::Reported);
+    }
+
+    #[test]
+    fn test_large_bond_and_tonnes_round_trip() {
+        let (env, _, _, token, client) = setup();
+        let owner = Address::generate(&env);
+        let project_id = Address::generate(&env);
+        let big: i128 = 1_000_000_000_000_000;
+        mint(&env, &token, &owner, big);
+        client.post_bond(&owner, &project_id, &project_type(&env, b"AFFORESTATION"), &big, &big);
+        let c = client.get_commitment(&project_id);
+        assert_eq!(c.amount, big);
+        assert_eq!(c.tonnes, big);
+        advance(&env, PERMANENCE_TERM_SECS);
+        client.claim_completion(&owner, &project_id);
+        assert_eq!(balance(&env, &token, &owner), big);
     }
 }

@@ -4,12 +4,21 @@ import {
   Memo,
   Networks,
   Operation,
+  StrKey,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
 import crypto from 'crypto';
 import type { NetworkType } from '@/lib/types/wallet';
 import { networkConfig } from '@/lib/config/network';
+import { BASE_TX_FEE_STROOPS, PER_OP_FEE_STROOPS } from '@/lib/carbon/purchase-batcher';
 import logger from '@/lib/logger';
+
+export class BatchValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BatchValidationError';
+  }
+}
 
 export interface BatchPurchaseItem {
   purchaseId: string;
@@ -51,12 +60,98 @@ export interface BatchExecutionResult {
   operationsCount: number;
 }
 
-// Typical Stellar network fee metrics under standard load
-const INDIVIDUAL_TX_BASE_FEE_STROOPS = 500; // Account sequence + signature + ledger inclusion buffer
-const BATCHED_OP_BASE_FEE_STROOPS = 100; // Operation fee in shared envelope
+const DEFAULT_HORIZON_URLS: Record<NetworkType, string> = {
+  testnet: 'https://horizon-testnet.stellar.org',
+  mainnet: 'https://horizon.stellar.org',
+};
+
+const ASSET_CODE_PATTERN = /^[A-Za-z0-9]{1,12}$/;
+const MAX_BATCH_OPERATIONS = 100;
+
+export function resolveHorizonUrl(network: NetworkType): string {
+  const configured = networkConfig.horizonUrl?.trim();
+  if (configured && networkConfig.network === network) {
+    return configured;
+  }
+  return DEFAULT_HORIZON_URLS[network];
+}
+
+function validateBatchPurchaseItems(items: BatchPurchaseItem[], sponsorPublicKey?: string): void {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new BatchValidationError(
+      'At least one carbon credit purchase is required for batching.'
+    );
+  }
+
+  if (items.length > MAX_BATCH_OPERATIONS) {
+    throw new BatchValidationError(
+      `Stellar transaction limit allows a maximum of ${MAX_BATCH_OPERATIONS} operations per batch.`
+    );
+  }
+
+  if (sponsorPublicKey && !StrKey.isValidEd25519PublicKey(sponsorPublicKey)) {
+    throw new BatchValidationError('Invalid sponsor public key.');
+  }
+
+  const seenPurchaseIds = new Set<string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || typeof item !== 'object') {
+      throw new BatchValidationError(`Purchase at index ${i} must be an object.`);
+    }
+
+    if (typeof item.purchaseId !== 'string' || item.purchaseId.trim().length === 0) {
+      throw new BatchValidationError(`Purchase at index ${i} is missing a valid purchaseId.`);
+    }
+    if (seenPurchaseIds.has(item.purchaseId)) {
+      throw new BatchValidationError(
+        `Duplicate purchaseId "${item.purchaseId}" found at index ${i}.`
+      );
+    }
+    seenPurchaseIds.add(item.purchaseId);
+
+    if (!StrKey.isValidEd25519PublicKey(item.buyerPublicKey)) {
+      throw new BatchValidationError(`Purchase at index ${i} has an invalid buyerPublicKey.`);
+    }
+    if (!StrKey.isValidEd25519PublicKey(item.sellerPublicKey)) {
+      throw new BatchValidationError(`Purchase at index ${i} has an invalid sellerPublicKey.`);
+    }
+
+    if (typeof item.amount !== 'number' || !Number.isFinite(item.amount) || item.amount <= 0) {
+      throw new BatchValidationError(`Purchase at index ${i} must have a positive finite amount.`);
+    }
+    if (
+      typeof item.priceUsdc !== 'number' ||
+      !Number.isFinite(item.priceUsdc) ||
+      item.priceUsdc <= 0 ||
+      item.priceUsdc.toFixed(7) === '0.0000000'
+    ) {
+      throw new BatchValidationError(
+        `Purchase at index ${i} must have a positive priceUsdc representable in 7 decimals.`
+      );
+    }
+
+    const hasAssetCode = Boolean(item.assetCode);
+    const hasIssuer = Boolean(item.issuer);
+    if (hasAssetCode !== hasIssuer) {
+      throw new BatchValidationError(
+        `Purchase at index ${i} must specify both assetCode and issuer together.`
+      );
+    }
+    if (item.assetCode && item.issuer) {
+      if (!ASSET_CODE_PATTERN.test(item.assetCode)) {
+        throw new BatchValidationError(`Purchase at index ${i} has an invalid assetCode.`);
+      }
+      if (!StrKey.isValidEd25519PublicKey(item.issuer)) {
+        throw new BatchValidationError(`Purchase at index ${i} has an invalid asset issuer.`);
+      }
+    }
+  }
+}
 
 export function calculateBatchGasSavings(itemCount: number): BatchFeeComparison {
-  if (itemCount <= 0) {
+  if (!Number.isFinite(itemCount) || itemCount <= 0) {
     return {
       individualTransactionsFeeStroops: 0,
       batchedTransactionFeeStroops: 0,
@@ -67,12 +162,13 @@ export function calculateBatchGasSavings(itemCount: number): BatchFeeComparison 
     };
   }
 
-  // 1 individual transaction per purchase = N transactions
-  // Each individual tx pays base network fee + memo + envelope overhead
-  const individualFeePerTx = INDIVIDUAL_TX_BASE_FEE_STROOPS;
-  const individualTransactionsFeeStroops = itemCount * individualFeePerTx;
+  const count = Math.floor(itemCount);
 
-  const batchedTransactionFeeStroops = itemCount * BATCHED_OP_BASE_FEE_STROOPS;
+  // Align fee model with lib/carbon/purchase-batcher.ts:
+  // - Individual: each tx pays fixed overhead (BASE_TX_FEE_STROOPS) + 1 op fee.
+  // - Batched: single tx pays fixed overhead ONCE + N op fees.
+  const individualTransactionsFeeStroops = count * (BASE_TX_FEE_STROOPS + PER_OP_FEE_STROOPS);
+  const batchedTransactionFeeStroops = BASE_TX_FEE_STROOPS + count * PER_OP_FEE_STROOPS;
 
   const feesSavedStroops = Math.max(
     0,
@@ -92,7 +188,7 @@ export function calculateBatchGasSavings(itemCount: number): BatchFeeComparison 
     feesSavedStroops,
     savingsPercentage,
     estimatedUsdSaved,
-    transactionCount: itemCount,
+    transactionCount: count,
   };
 }
 
@@ -114,7 +210,7 @@ export function getBatchExecutionMetrics() {
             totalBatches
           ).toFixed(1)
         )
-      : 80.0;
+      : 0;
 
   return {
     totalBatchesProcessed: totalBatches,
@@ -132,13 +228,7 @@ export async function buildBatchedCarbonCreditPurchase(
   sponsorPublicKey?: string,
   network: NetworkType = 'testnet'
 ): Promise<BatchExecutionResult> {
-  if (!items || items.length === 0) {
-    throw new Error('At least one carbon credit purchase is required for batching.');
-  }
-
-  if (items.length > 100) {
-    throw new Error('Stellar transaction limit allows a maximum of 100 operations per batch.');
-  }
+  validateBatchPurchaseItems(items, sponsorPublicKey);
 
   const networkPassphrase = network === 'mainnet' ? Networks.PUBLIC : Networks.TESTNET;
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -146,17 +236,20 @@ export async function buildBatchedCarbonCreditPurchase(
 
   const sourceAccountAddress =
     sponsorPublicKey || items[0].buyerPublicKey || networkConfig.addresses.bulkRecipient;
-  if (!sourceAccountAddress) {
-    throw new Error('A sponsor public key is required to build a batch transaction.');
+  if (!sourceAccountAddress || !StrKey.isValidEd25519PublicKey(sourceAccountAddress)) {
+    throw new BatchValidationError(
+      'A valid sponsor public key is required to build a batch transaction.'
+    );
   }
 
-  const sourceAccount = await new Horizon.Server(networkConfig.horizonUrl, {
-    allowHttp: true,
+  const horizonUrl = resolveHorizonUrl(network);
+  const sourceAccount = await new Horizon.Server(horizonUrl, {
+    allowHttp: horizonUrl.startsWith('http://'),
   }).loadAccount(sourceAccountAddress);
   const feeComparison = calculateBatchGasSavings(items.length);
 
   const txBuilder = new TransactionBuilder(sourceAccount, {
-    fee: String(BATCHED_OP_BASE_FEE_STROOPS),
+    fee: String(PER_OP_FEE_STROOPS),
     networkPassphrase,
   });
 

@@ -43,5 +43,5 @@ export const profileStepSchema = planterRegistrationSchema.pick({
   bio: true,
   profilePhotoIpfsCid: true,
 });
-export const regionsStepSchema = planterRegistrationSchema.pick({ regions: true });
+export const regionsStepSchema = planterRegistrationSchema.pick({ countryCode: true, regions: true });
 export const reviewStepSchema = planterRegistrationSchema.pick({ termsAccepted: true });

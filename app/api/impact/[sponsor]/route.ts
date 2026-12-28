@@ -24,12 +24,34 @@
  */
 
 import { type NextRequest, NextResponse } from 'next/server';
+import { createHash } from 'node:crypto';
 import Stripe from 'stripe';
 import { isValidStellarAddress, listBySponsor } from '@/lib/api/carbon-impact';
+import { GRAMS_PER_XLM, settleCarbonCredits } from '@/lib/stellar/carbon-credits-client';
+import {
+  getSettlement,
+  markSettlementFailed,
+  markSettlementSettled,
+  upsertSettlement,
+} from '@/lib/db/client';
 
 export const runtime = 'nodejs';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'sk_test_placeholder');
+
+const SYMBOL_PATTERN = /^[A-Za-z0-9_]{1,32}$/;
+const DEFAULT_SPONSOR_PROJECT = 'sponsor_impact';
+
+function derivePaymentRef(paymentIntentId: string): string {
+  if (SYMBOL_PATTERN.test(paymentIntentId)) {
+    return paymentIntentId;
+  }
+  return createHash('sha256').update(paymentIntentId).digest('hex').slice(0, 32);
+}
+
+function xlmAmountToGrams(xlmAmount: number): number {
+  return Math.max(1, Math.round(xlmAmount * GRAMS_PER_XLM));
+}
 
 interface Tree {
   species?: string;
@@ -171,7 +193,7 @@ export async function GET(
 
     if (lat !== null && lon !== null) {
       if (Array.isArray(impact.trees)) {
-        impact.trees = impact.trees.map((tree: any) => {
+        impact.trees = impact.trees.map((tree: Tree) => {
           if (tree?.location?.lat != null && tree?.location?.lon != null) {
             return {
               ...tree,
@@ -188,7 +210,7 @@ export async function GET(
 
     return NextResponse.json(impact, {
       headers: {
-        'Cache-Control': 'public, smaxage=30, stale-while-revalidate=10',
+        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=10',
         'X-Cached-At': impact.cachedAt,
       },
     });
@@ -213,7 +235,13 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid Stellar address' }, { status: 400 });
     }
 
-    const body = await request.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+
     const { amount, paymentMethodId } = body || {};
 
     if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
@@ -227,10 +255,35 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid paymentMethodId' }, { status: 400 });
     }
 
+    const projectId =
+      typeof body.projectId === 'string' && body.projectId.trim().length > 0
+        ? body.projectId.trim()
+        : DEFAULT_SPONSOR_PROJECT;
+
+    if (!SYMBOL_PATTERN.test(projectId)) {
+      return NextResponse.json(
+        { error: 'Invalid projectId — must be 1-32 chars of [A-Za-z0-9_]' },
+        { status: 400 }
+      );
+    }
+
+    const headerIdempotencyKey = request.headers.get('idempotency-key')?.trim();
+    const bodyIdempotencyKey =
+      typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : undefined;
+    const requestIdempotencyKey = headerIdempotencyKey || bodyIdempotencyKey || undefined;
+
+    if (requestIdempotencyKey && requestIdempotencyKey.length > 255) {
+      return NextResponse.json(
+        { error: 'idempotencyKey must be at most 255 characters' },
+        { status: 400 }
+      );
+    }
+
     const xlmPriceUsd = await getXlmPriceInUsd();
     const xlmAmount = amount / xlmPriceUsd;
+    const amountGrams = xlmAmountToGrams(xlmAmount);
 
-    const paymentIntent = await stripe.paymentIntents.create({
+    const paymentIntentParams: Stripe.PaymentIntentCreateParams = {
       amount: Math.round(amount * 100), // Stripe expects cents
       currency: 'usd',
       payment_method: paymentMethodId,
@@ -238,27 +291,119 @@ export async function POST(
       automatic_payment_methods: { enabled: true },
       metadata: {
         sponsor,
-        xmlAmount: xlmAmount.toFixed(7),
+        projectId,
+        amountGrams: String(amountGrams),
+        xlmAmount: xlmAmount.toFixed(7),
       },
+    };
+
+    const paymentIntent = requestIdempotencyKey
+      ? await stripe.paymentIntents.create(paymentIntentParams, {
+          idempotencyKey: requestIdempotencyKey,
+        })
+      : await stripe.paymentIntents.create(paymentIntentParams);
+
+    const paymentRef = derivePaymentRef(paymentIntent.id);
+
+    // Idempotency: if this payment was already settled, return the recorded result.
+    const existing = await getSettlement(sponsor, paymentIntent.id);
+    if (existing && existing.status === 'settled') {
+      return NextResponse.json(
+        {
+          success: true,
+          idempotent: true,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          amountGrams: existing.amount,
+          settlementKey: paymentRef,
+          txHash: existing.txHash,
+          status: existing.status,
+        },
+        { status: 200 }
+      );
+    }
+
+    // Persist a pending record before touching the chain so failures can be
+    // queued for retry instead of being reported as success.
+    await upsertSettlement({
+      sponsor,
+      paymentId: paymentIntent.id,
+      amount: amountGrams,
+      status: 'pending',
+      txHash: null,
+      lastError: null,
+      nextRetryAt: null,
     });
 
-    // TODO: After successful payment, settle the CarbonCredits contract
-    // with the XLM amount. This is a stub for the integration.
-    console.log(
-      `Payment ${paymentIntent.id} for sponsor ${sponsor} succeeded. ` +
-        `Would send ${xlmAmount.toFixed(7)} XLM to contract.`
-    );
-
-    return NextResponse.json(
-      {
-        success: true,
-        paymentIntentId: paymentIntent.id,
+    try {
+      const settlement = await settleCarbonCredits({
         sponsor,
         xlmAmount,
-        xlmPriceUsd,
-      },
-      { status: 201 }
-    );
+        amountGrams,
+        projectId,
+        idempotencyKey: paymentRef,
+        paymentIntentId: paymentIntent.id,
+      });
+
+      if (settlement.txHash) {
+        await markSettlementSettled(sponsor, paymentIntent.id, settlement.txHash);
+      } else {
+        await upsertSettlement({
+          sponsor,
+          paymentId: paymentIntent.id,
+          amount: amountGrams,
+          status: 'settled',
+          txHash: existing?.txHash ?? null,
+          lastError: null,
+          nextRetryAt: null,
+        });
+      }
+
+      return NextResponse.json(
+        {
+          success: true,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          amountGrams,
+          settlementKey: paymentRef,
+          txHash: settlement.txHash ?? existing?.txHash ?? null,
+          alreadySettled: settlement.alreadySettled,
+          status: 'settled',
+        },
+        { status: 201 }
+      );
+    } catch (settlementError) {
+      const reason =
+        settlementError instanceof Error ? settlementError.message : 'Contract settlement failed';
+
+      console.error(
+        `[api/impact/:sponsor] settlement failed for payment ${paymentIntent.id} (sponsor ${sponsor}):`,
+        settlementError
+      );
+
+      // Compensating status: record the failure, bump the retry counter and
+      // schedule the next retry attempt; never report silent success.
+      await markSettlementFailed(sponsor, paymentIntent.id, reason);
+
+      return NextResponse.json(
+        {
+          success: false,
+          paymentIntentId: paymentIntent.id,
+          sponsor,
+          xlmAmount,
+          xlmPriceUsd,
+          amountGrams,
+          settlementKey: paymentRef,
+          status: 'settlement_failed',
+          error: `Payment succeeded but on-chain settlement failed: ${reason}`,
+        },
+        { status: 502 }
+      );
+    }
   } catch (error) {
     console.error('[api/impact/:sponsor] payment error:', error);
     return NextResponse.json(

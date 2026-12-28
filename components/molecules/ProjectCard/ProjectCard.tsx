@@ -3,6 +3,7 @@ import { Button } from '@/components/atoms/Button';
 import { Text } from '@/components/atoms/Text';
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/molecules/Card';
 import { MapPin, ImageOff, Scale } from 'lucide-react';
+import { SellerTrustBadge } from '@/components/molecules/SellerTrustBadge';
 import type { CarbonProject } from '@/lib/types/carbon';
 
 export interface ProjectCardProps {
@@ -78,6 +79,16 @@ export function ProjectCard({
             {project.location}
           </Text>
         </div>
+
+        {(project.sellerTrustScore || project.sellerId) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SellerTrustBadge
+              sellerId={project.sellerId}
+              sellerName={project.sellerName ?? project.name}
+              trustScore={project.sellerTrustScore}
+            />
+          </div>
+        )}
 
         <Text variant="muted" className="line-clamp-2 text-sm">
           {project.description}

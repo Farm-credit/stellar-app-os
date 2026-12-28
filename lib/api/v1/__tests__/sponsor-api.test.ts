@@ -13,10 +13,16 @@ function makeAuthedRequest(url: string, token = 'sandbox_bearer_token'): NextReq
 
 describe('Public API for Tree Sponsorship Data Integration (Issue #1651)', () => {
   describe('GET /api/v1/trees', () => {
-    it('returns 401 when no credentials are provided', async () => {
+    // Issue #2017: unauthenticated metered requests are billed via x402, so
+    // they now receive 402 Payment Required instead of 401.
+    it('returns 402 payment required when no credentials are provided', async () => {
       const req = new NextRequest('http://localhost:3000/api/v1/trees', { method: 'GET' });
       const res = await getTrees(req);
-      expect(res.status).toBe(401);
+      expect(res.status).toBe(402);
+
+      const json = await res.json();
+      expect(json.error).toBe('payment_required');
+      expect(json.accepts?.[0]?.resource).toBe('GET /api/v1/trees');
     });
 
     it('returns sponsored tree records with OAuth2 bearer token', async () => {
@@ -41,7 +47,9 @@ describe('Public API for Tree Sponsorship Data Integration (Issue #1651)', () =>
     });
 
     it('filters trees by species and sponsored flag', async () => {
-      const req = makeAuthedRequest('http://localhost:3000/api/v1/trees?species=Teak&sponsored=true');
+      const req = makeAuthedRequest(
+        'http://localhost:3000/api/v1/trees?species=Teak&sponsored=true'
+      );
       const res = await getTrees(req);
       expect(res.status).toBe(200);
 

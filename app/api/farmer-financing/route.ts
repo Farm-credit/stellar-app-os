@@ -18,7 +18,7 @@ function errorResponse(error: unknown): NextResponse {
 }
 
 /** GET /api/farmer-financing — list credit lines (filters: farmerId, status). */
-export async function GET(request: Request) {
+export function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const creditLines = listCreditLines({
     farmerId: searchParams.get('farmerId') ?? undefined,

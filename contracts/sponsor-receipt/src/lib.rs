@@ -46,7 +46,7 @@
 
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    Address, Env, String, Symbol, Vec,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, String, Symbol, Vec,
 };
 
 // ── Errors ────────────────────────────────────────────────────────────────────
@@ -118,6 +118,27 @@ pub struct SponsorReceipt {
     pub planter: OptAddress,
 }
 
+impl SponsorReceipt {
+    /// Deterministic, domain-separated digest of the receipt's immutable
+    /// metadata. Identical inputs always produce the same digest, and any
+    /// change to `receipt_id`, `sponsor`, `tree_id`, `species`, `region`,
+    /// `minted_at`, `co2_estimate_scaled`, or `planter` produces a different
+    /// digest. Used for tamper detection and off-chain receipt verification.
+    pub fn metadata_hash(&self, env: &Env) -> BytesN<32> {
+        let mut buf: Bytes = Bytes::new(env);
+        buf.append(&Bytes::from_slice(env, b"sponsor-receipt:v1"));
+        buf.append(&self.receipt_id.to_xdr(env));
+        buf.append(&self.sponsor.clone().to_xdr(env));
+        buf.append(&self.tree_id.to_xdr(env));
+        buf.append(&self.species.clone().to_xdr(env));
+        buf.append(&self.region.clone().to_xdr(env));
+        buf.append(&self.minted_at.to_xdr(env));
+        buf.append(&self.co2_estimate_scaled.to_xdr(env));
+        buf.append(&self.planter.clone().to_xdr(env));
+        env.crypto().sha256(&buf).to_bytes()
+    }
+}
+
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -139,6 +160,8 @@ pub enum DataKey {
     SponsorAt(Address, u32),
     /// Dedup boundary: (sponsor, tree_id) → receipt_id (persistent).
     SponsorTree(Address, u64),
+    /// Revocation flag for a receipt id (persistent).
+    Revoked(u64),
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -310,6 +333,40 @@ impl SponsorReceiptContract {
             .unwrap_or(0)
     }
 
+    /// Return the deterministic metadata digest for a stored receipt.
+    /// Panics with `ReceiptNotFound` when the receipt does not exist.
+    pub fn receipt_hash(env: Env, receipt_id: u64) -> BytesN<32> {
+        let receipt: SponsorReceipt = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Receipt(receipt_id))
+            .unwrap_or_else(|| panic_with_error!(&env, Error::ReceiptNotFound));
+        receipt.metadata_hash(&env)
+    }
+
+    /// Verify that `expected_hash` matches the stored receipt's metadata
+    /// digest. Returns `false` when the receipt is missing, revoked, or the
+    /// digest does not match (tampered metadata).
+    pub fn verify_receipt(env: Env, receipt_id: u64, expected_hash: BytesN<32>) -> bool {
+        let receipt: SponsorReceipt = match env
+            .storage()
+            .persistent()
+            .get(&DataKey::Receipt(receipt_id))
+        {
+            Some(r) => r,
+            None => return false,
+        };
+        if Self::receipt_is_revoked(&env, receipt_id) {
+            return false;
+        }
+        receipt.metadata_hash(&env) == expected_hash
+    }
+
+    /// Returns `true` when the receipt has been revoked by the admin.
+    pub fn is_revoked(env: Env, receipt_id: u64) -> bool {
+        Self::receipt_is_revoked(&env, receipt_id)
+    }
+
     // ── Soulbound enforcement ─────────────────────────────────────────────────
 
     /// Transfer a receipt from one owner to another.
@@ -464,6 +521,11 @@ impl SponsorReceiptContract {
             receipt.tree_id,
         ));
 
+        // Mark the receipt as revoked so verification lookups fail.
+        env.storage()
+            .persistent()
+            .set(&DataKey::Revoked(receipt_id), &true);
+
         env.events().publish(
             (symbol_short!("RecvRev"), receipt.sponsor),
             receipt_id,
@@ -615,9 +677,19 @@ impl SponsorReceiptContract {
             .get(&DataKey::Paused)
             .unwrap_or(false)
     }
+
+    fn receipt_is_revoked(env: &Env, receipt_id: u64) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Revoked(receipt_id))
+            .unwrap_or(false)
+    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod test;
 
 #[cfg(test)]
 mod tests {

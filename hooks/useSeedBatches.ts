@@ -1,161 +1,71 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+'use client';
 
-export type SeedBatchStatus =
-  | 'collected'
-  | 'processing'
-  | 'stored'
-  | 'distributed'
-  | 'planted'
-  | 'depleted';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type {
+  AdvanceSeedBatchInput,
+  AppendSeedProvenanceEventInput,
+  CreateSeedBatchInput,
+  CreateSeedDistributionInput,
+  PlantSeedDistributionInput,
+  SeedBank,
+  SeedBankInventorySummary,
+  SeedBatch,
+  SeedBatchStage,
+  SeedDistribution,
+  SeedDistributionStatus,
+  SeedProvenanceEvent,
+} from '@/types/seed-batch';
 
-export type SeedDistributionStatus =
-  | 'pending'
-  | 'in_transit'
-  | 'received'
-  | 'planted'
-  | 'cancelled';
-
-export interface SeedBatch {
-  id: string;
-  batchCode: string;
-  species: string;
-  scientificName?: string;
-  seedBankId: string;
-  seedBankName?: string;
-  collectionSiteId?: string;
-  collectionSiteName?: string;
-  collectedBy?: string;
-  collectedAt: string;
-  quantity: number;
-  quantityUnit: string;
-  status: SeedBatchStatus;
-  provenanceNotes?: string;
-  storageLocation?: string;
-  germinationRate?: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface SeedDistribution {
-  id: string;
-  batchId: string;
-  batchCode?: string;
-  species?: string;
-  nurseryId?: string;
-  nurseryName?: string;
-  plantingSiteId?: string;
-  plantingSiteName?: string;
-  treeProfileId?: string;
-  quantity: number;
-  quantityUnit: string;
-  status: SeedDistributionStatus;
-  distributedAt?: string;
-  receivedAt?: string;
-  plantedAt?: string;
-  notes?: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type SeedProvenanceEventType =
-  | 'collected'
-  | 'processed'
-  | 'stored'
-  | 'distributed'
-  | 'received'
-  | 'planted'
-  | 'note';
-
-export interface SeedProvenanceEvent {
-  id: string;
-  batchId: string;
-  type: SeedProvenanceEventType;
-  actor?: string;
-  location?: string;
-  notes?: string;
-  occurredAt: string;
-  createdAt: string;
-}
-
-export interface CreateSeedBatchInput {
-  batchCode?: string;
-  species: string;
-  scientificName?: string;
-  seedBankId: string;
-  seedBankName?: string;
-  collectionSiteId?: string;
-  collectionSiteName?: string;
-  collectedBy?: string;
-  collectedAt?: string;
-  quantity: number;
-  quantityUnit: string;
-  status?: SeedBatchStatus;
-  provenanceNotes?: string;
-  storageLocation?: string;
-  germinationRate?: number;
-}
-
-export interface AppendProvenanceEventInput {
-  type: SeedProvenanceEventType;
-  actor?: string;
-  location?: string;
-  notes?: string;
-  occurredAt?: string;
-}
-
-export interface CreateSeedDistributionInput {
-  batchId: string;
-  nurseryId?: string;
-  nurseryName?: string;
-  plantingSiteId?: string;
-  plantingSiteName?: string;
-  treeProfileId?: string;
-  quantity: number;
-  quantityUnit: string;
-  status?: SeedDistributionStatus;
-  notes?: string;
-}
-
-export interface PlantSeedDistributionInput {
-  distributionId: string;
-  treeProfileId: string;
-  plantingSiteId?: string;
-  plantingSiteName?: string;
-  plantedAt?: string;
-  notes?: string;
-}
-
-export interface SeedBankInventorySummary {
-  totalBatches: number;
-  totalQuantity: number;
-  byStatus: Record<SeedBatchStatus, number>;
-  bySpecies: Record<string, number>;
-  activeDistributions: number;
-}
+export type {
+  CreateSeedBatchInput,
+  CreateSeedDistributionInput,
+  PlantSeedDistributionInput,
+  SeedBank,
+  SeedBatch,
+  SeedBatchStage,
+  SeedDistribution,
+  SeedDistributionStatus,
+  SeedProvenanceEvent,
+} from '@/types/seed-batch';
 
 export interface UseSeedBatchesOptions {
   seedBankId?: string;
   species?: string;
-  status?: SeedBatchStatus;
+  status?: SeedBatchStage;
+  stage?: SeedBatchStage;
   treeProfileId?: string;
+  partnerOrg?: string;
   autoFetch?: boolean;
 }
 
 export interface UseSeedBatchesResult {
   batches: SeedBatch[];
   distributions: SeedDistribution[];
+  seedBanks: SeedBank[];
   summary: SeedBankInventorySummary;
   loading: boolean;
   error: Error | null;
   refetch: () => Promise<void>;
   createBatch: (input: CreateSeedBatchInput) => Promise<SeedBatch | null>;
+  advanceBatch: (
+    batchId: string,
+    stage?: SeedBatchStage,
+    details?: AdvanceSeedBatchInput
+  ) => Promise<SeedBatch | null>;
+  linkTreeProfile: (
+    batchId: string,
+    treeProfileId: string,
+    provenanceNotes?: string
+  ) => Promise<SeedBatch | null>;
   appendProvenanceEvent: (
     batchId: string,
-    input: AppendProvenanceEventInput
+    input: AppendSeedProvenanceEventInput
   ) => Promise<SeedProvenanceEvent | null>;
   createDistribution: (input: CreateSeedDistributionInput) => Promise<SeedDistribution | null>;
-  plantDistribution: (input: PlantSeedDistributionInput) => Promise<SeedDistribution | null>;
-  transitionBatchStatus: (batchId: string, status: SeedBatchStatus) => Promise<SeedBatch | null>;
+  plantDistribution: (
+    input: PlantSeedDistributionInput & { distributionId: string }
+  ) => Promise<SeedDistribution | null>;
+  transitionBatchStatus: (batchId: string, status: SeedBatchStage) => Promise<SeedBatch | null>;
   transitionDistributionStatus: (
     distributionId: string,
     status: SeedDistributionStatus
@@ -166,48 +76,58 @@ export interface UseSeedBatchesResult {
 
 const EMPTY_SUMMARY: SeedBankInventorySummary = {
   totalBatches: 0,
-  totalQuantity: 0,
-  byStatus: {
-    collected: 0,
-    processing: 0,
-    stored: 0,
-    distributed: 0,
-    planted: 0,
-    depleted: 0,
-  },
-  bySpecies: {},
+  totalQuantityKg: 0,
+  storedQuantityKg: 0,
+  plantedQuantityKg: 0,
+  inNurseryQuantityKg: 0,
   activeDistributions: 0,
+  bySpecies: {},
+  byStage: {
+    collection: 0,
+    storage: 0,
+    distribution: 0,
+    planting: 0,
+  },
+  capacityUsedPercentage: 0,
 };
 
 function buildQuery(params: Record<string, string | undefined>): string {
   const search = new URLSearchParams();
-  Object.entries(params).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') {
       search.append(key, value);
     }
-  });
+  }
   const query = search.toString();
   return query ? `?${query}` : '';
 }
 
 async function parseError(response: Response): Promise<Error> {
   try {
-    const body = await response.json();
-    if (body && typeof body.message === 'string') {
-      return new Error(body.message);
-    }
+    const body = (await response.json()) as { error?: string; message?: string };
+    if (typeof body.error === 'string') return new Error(body.error);
+    if (typeof body.message === 'string') return new Error(body.message);
   } catch {
-    // ignore parse failures
+    // Ignore parse failures and use the HTTP status below.
   }
   return new Error(`Request failed with status ${response.status}`);
 }
 
 export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatchesResult {
-  const { seedBankId, species, status, treeProfileId, autoFetch = true } = options;
+  const {
+    seedBankId,
+    species,
+    status,
+    stage,
+    treeProfileId,
+    partnerOrg,
+    autoFetch = true,
+  } = options;
+  const activeStage = stage ?? status;
 
   const [batches, setBatches] = useState<SeedBatch[]>([]);
   const [distributions, setDistributions] = useState<SeedDistribution[]>([]);
-  const [provenanceEvents, setProvenanceEvents] = useState<SeedProvenanceEvent[]>([]);
+  const [seedBanks, setSeedBanks] = useState<SeedBank[]>([]);
   const [loading, setLoading] = useState<boolean>(autoFetch);
   const [error, setError] = useState<Error | null>(null);
 
@@ -215,37 +135,59 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
     setLoading(true);
     setError(null);
     try {
-      const batchQuery = buildQuery({ seedBankId, species, status });
-      const distributionQuery = buildQuery({ seedBankId, treeProfileId });
+      const bankQuery = buildQuery({ partnerOrg });
+      const batchQuery = buildQuery({
+        seedBankId: partnerOrg ? undefined : seedBankId,
+        species,
+        stage: activeStage,
+        treeProfileId,
+      });
+      const distributionQuery = buildQuery({
+        seedBankId: partnerOrg ? undefined : seedBankId,
+        treeProfileId,
+      });
 
-      const [batchesResponse, distributionsResponse] = await Promise.all([
+      const [banksResponse, batchesResponse, distributionsResponse] = await Promise.all([
+        fetch(`/api/seed-banks${bankQuery}`),
         fetch(`/api/seed-batches${batchQuery}`),
         fetch(`/api/seed-distributions${distributionQuery}`),
       ]);
 
-      if (!batchesResponse.ok) {
-        throw await parseError(batchesResponse);
-      }
-      if (!distributionsResponse.ok) {
-        throw await parseError(distributionsResponse);
-      }
+      if (!banksResponse.ok) throw await parseError(banksResponse);
+      if (!batchesResponse.ok) throw await parseError(batchesResponse);
+      if (!distributionsResponse.ok) throw await parseError(distributionsResponse);
 
+      const banksData = (await banksResponse.json()) as SeedBank[];
       const batchesData = (await batchesResponse.json()) as SeedBatch[];
       const distributionsData = (await distributionsResponse.json()) as SeedDistribution[];
 
-      setBatches(Array.isArray(batchesData) ? batchesData : []);
-      setDistributions(Array.isArray(distributionsData) ? distributionsData : []);
+      const safeBanks = Array.isArray(banksData) ? banksData : [];
+      let safeBatches = Array.isArray(batchesData) ? batchesData : [];
+      let safeDistributions = Array.isArray(distributionsData) ? distributionsData : [];
+
+      if (partnerOrg || seedBankId) {
+        const allowedBankIds = new Set(
+          seedBankId && !partnerOrg ? [seedBankId] : safeBanks.map((bank) => bank.id)
+        );
+        safeBatches = safeBatches.filter((batch) => allowedBankIds.has(batch.seedBankId));
+        const batchIds = new Set(safeBatches.map((batch) => batch.id));
+        safeDistributions = safeDistributions.filter((distribution) =>
+          batchIds.has(distribution.batchId)
+        );
+      }
+
+      setSeedBanks(safeBanks);
+      setBatches(safeBatches);
+      setDistributions(safeDistributions);
     } catch (err) {
-      setError(err instanceof Error ? err : new Error('Failed to load seed batches'));
+      setError(err instanceof Error ? err : new Error('Failed to load seed batches.'));
     } finally {
       setLoading(false);
     }
-  }, [seedBankId, species, status, treeProfileId]);
+  }, [partnerOrg, seedBankId, species, activeStage, treeProfileId]);
 
   useEffect(() => {
-    if (autoFetch) {
-      void fetchData();
-    }
+    if (autoFetch) void fetchData();
   }, [autoFetch, fetchData]);
 
   const createBatch = useCallback(
@@ -257,16 +199,68 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
         });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
+        if (!response.ok) throw await parseError(response);
         const created = (await response.json()) as SeedBatch;
         setBatches((prev) => [created, ...prev]);
         return created;
       } catch (err) {
-        setError(err instanceof Error ? err : new Error('Failed to create seed batch'));
+        setError(err instanceof Error ? err : new Error('Failed to create seed batch.'));
+        return null;
+      }
+    },
+    []
+  );
+
+  const advanceBatch = useCallback(
+    async (
+      batchId: string,
+      nextStage?: SeedBatchStage,
+      details: AdvanceSeedBatchInput = {}
+    ): Promise<SeedBatch | null> => {
+      setError(null);
+      try {
+        const response = nextStage
+          ? await fetch(`/api/seed-batches/${batchId}/status`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ status: nextStage, ...details }),
+            })
+          : await fetch(`/api/seed-batches/${batchId}/advance`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(details),
+            });
+        if (!response.ok) throw await parseError(response);
+        const updated = (await response.json()) as SeedBatch;
+        setBatches((prev) => prev.map((batch) => (batch.id === batchId ? updated : batch)));
+        return updated;
+      } catch (err) {
+        setError(err instanceof Error ? err : new Error('Failed to advance seed batch.'));
+        return null;
+      }
+    },
+    []
+  );
+
+  const linkTreeProfile = useCallback(
+    async (
+      batchId: string,
+      treeProfileId: string,
+      provenanceNotes?: string
+    ): Promise<SeedBatch | null> => {
+      setError(null);
+      try {
+        const response = await fetch(`/api/seed-batches/${batchId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ treeProfileId, provenanceNotes }),
+        });
+        if (!response.ok) throw await parseError(response);
+        const updated = (await response.json()) as SeedBatch;
+        setBatches((prev) => prev.map((batch) => (batch.id === batchId ? updated : batch)));
+        return updated;
+      } catch (err) {
+        setError(err instanceof Error ? err : new Error('Failed to link tree profile.'));
         return null;
       }
     },
@@ -276,7 +270,7 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
   const appendProvenanceEvent = useCallback(
     async (
       batchId: string,
-      input: AppendProvenanceEventInput
+      input: AppendSeedProvenanceEventInput
     ): Promise<SeedProvenanceEvent | null> => {
       setError(null);
       try {
@@ -285,16 +279,18 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
         });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
-        const created = (await response.json()) as SeedProvenanceEvent;
-        setProvenanceEvents((prev) => [...prev, created]);
-        return created;
+        if (!response.ok) throw await parseError(response);
+        const event = (await response.json()) as SeedProvenanceEvent;
+        setBatches((prev) =>
+          prev.map((batch) =>
+            batch.id === batchId
+              ? { ...batch, provenanceEvents: [...(batch.provenanceEvents ?? []), event] }
+              : batch
+          )
+        );
+        return event;
       } catch (err) {
-        setError(err instanceof Error ? err : new Error('Failed to append provenance event'));
+        setError(err instanceof Error ? err : new Error('Failed to add provenance event.'));
         return null;
       }
     },
@@ -310,16 +306,12 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
         });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
+        if (!response.ok) throw await parseError(response);
         const created = (await response.json()) as SeedDistribution;
         setDistributions((prev) => [created, ...prev]);
         return created;
       } catch (err) {
-        setError(err instanceof Error ? err : new Error('Failed to create seed distribution'));
+        setError(err instanceof Error ? err : new Error('Failed to create seed distribution.'));
         return null;
       }
     },
@@ -327,7 +319,9 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
   );
 
   const plantDistribution = useCallback(
-    async (input: PlantSeedDistributionInput): Promise<SeedDistribution | null> => {
+    async (
+      input: PlantSeedDistributionInput & { distributionId: string }
+    ): Promise<SeedDistribution | null> => {
       setError(null);
       try {
         const response = await fetch(`/api/seed-distributions/${input.distributionId}/plant`, {
@@ -341,11 +335,7 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
             notes: input.notes,
           }),
         });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
+        if (!response.ok) throw await parseError(response);
         const updated = (await response.json()) as SeedDistribution;
         setDistributions((prev) =>
           prev.map((distribution) =>
@@ -355,17 +345,13 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
         setBatches((prev) =>
           prev.map((batch) =>
             batch.id === updated.batchId
-              ? {
-                  ...batch,
-                  status: 'planted',
-                  updatedAt: updated.updatedAt,
-                }
+              ? { ...batch, stage: 'planting', treeProfileId: updated.treeProfileId }
               : batch
           )
         );
         return updated;
       } catch (err) {
-        setError(err instanceof Error ? err : new Error('Failed to plant seed distribution'));
+        setError(err instanceof Error ? err : new Error('Failed to plant seed distribution.'));
         return null;
       }
     },
@@ -373,28 +359,8 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
   );
 
   const transitionBatchStatus = useCallback(
-    async (batchId: string, nextStatus: SeedBatchStatus): Promise<SeedBatch | null> => {
-      setError(null);
-      try {
-        const response = await fetch(`/api/seed-batches/${batchId}/status`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status: nextStatus }),
-        });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
-        const updated = (await response.json()) as SeedBatch;
-        setBatches((prev) => prev.map((batch) => (batch.id === batchId ? updated : batch)));
-        return updated;
-      } catch (err) {
-        setError(err instanceof Error ? err : new Error('Failed to update seed batch status'));
-        return null;
-      }
-    },
-    []
+    (batchId: string, nextStatus: SeedBatchStage) => advanceBatch(batchId, nextStatus),
+    [advanceBatch]
   );
 
   const transitionDistributionStatus = useCallback(
@@ -409,21 +375,15 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: nextStatus }),
         });
-
-        if (!response.ok) {
-          throw await parseError(response);
-        }
-
+        if (!response.ok) throw await parseError(response);
         const updated = (await response.json()) as SeedDistribution;
         setDistributions((prev) =>
-          prev.map((distribution) =>
-            distribution.id === distributionId ? updated : distribution
-          )
+          prev.map((distribution) => (distribution.id === distributionId ? updated : distribution))
         );
         return updated;
       } catch (err) {
         setError(
-          err instanceof Error ? err : new Error('Failed to update seed distribution status')
+          err instanceof Error ? err : new Error('Failed to update seed distribution status.')
         );
         return null;
       }
@@ -444,52 +404,57 @@ export function useSeedBatches(options: UseSeedBatchesOptions = {}): UseSeedBatc
   );
 
   const summary = useMemo<SeedBankInventorySummary>(() => {
-    if (batches.length === 0 && distributions.length === 0) {
-      return EMPTY_SUMMARY;
+    if (batches.length === 0 && distributions.length === 0) return EMPTY_SUMMARY;
+
+    const bySpecies: Record<string, number> = {};
+    const byStage: SeedBankInventorySummary['byStage'] = {
+      collection: 0,
+      storage: 0,
+      distribution: 0,
+      planting: 0,
+    };
+    let totalQuantityKg = 0;
+    let storedQuantityKg = 0;
+    let plantedQuantityKg = 0;
+    let inNurseryQuantityKg = 0;
+
+    for (const batch of batches) {
+      totalQuantityKg += batch.quantityKg;
+      bySpecies[batch.species] = (bySpecies[batch.species] ?? 0) + batch.quantityKg;
+      byStage[batch.stage] += 1;
+      if (batch.stage === 'storage') storedQuantityKg += batch.quantityKg;
+      if (batch.stage === 'planting') plantedQuantityKg += batch.quantityKg;
+      if (batch.stage === 'distribution') inNurseryQuantityKg += batch.quantityKg;
     }
 
-    const byStatus: Record<SeedBatchStatus, number> = {
-      collected: 0,
-      processing: 0,
-      stored: 0,
-      distributed: 0,
-      planted: 0,
-      depleted: 0,
-    };
-    const bySpecies: Record<string, number> = {};
-    let totalQuantity = 0;
-
-    batches.forEach((batch) => {
-      totalQuantity += batch.quantity || 0;
-      if (batch.status in byStatus) {
-        byStatus[batch.status] += 1;
-      }
-      const speciesKey = batch.species || 'unknown';
-      bySpecies[speciesKey] = (bySpecies[speciesKey] || 0) + (batch.quantity || 0);
-    });
-
     const activeDistributions = distributions.filter(
-      (distribution) =>
-        distribution.status === 'pending' || distribution.status === 'in_transit'
+      (distribution) => distribution.status === 'pending' || distribution.status === 'in_transit'
     ).length;
 
     return {
       totalBatches: batches.length,
-      totalQuantity,
-      byStatus,
-      bySpecies,
+      totalQuantityKg,
+      storedQuantityKg,
+      plantedQuantityKg,
+      inNurseryQuantityKg,
       activeDistributions,
+      bySpecies,
+      byStage,
+      capacityUsedPercentage: 0,
     };
   }, [batches, distributions]);
 
   return {
     batches,
     distributions,
+    seedBanks,
     summary,
     loading,
     error,
     refetch: fetchData,
     createBatch,
+    advanceBatch,
+    linkTreeProfile,
     appendProvenanceEvent,
     createDistribution,
     plantDistribution,

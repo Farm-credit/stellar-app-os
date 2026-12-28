@@ -1,6 +1,7 @@
 import { hexToBytes } from '@noble/hashes/utils';
 import { ed25519 } from '@noble/curves/ed25519';
 import { buildRegionHash } from '@/lib/geo/regionHash';
+import { invokeSurvivalVerification } from '@/lib/stellar/survival-verifier-client';
 import type { NdviSubmissionRequest, NdviSubmissionResponse } from '@/lib/types/oracle';
 
 function verifyOracleSignature(payload: string, signatureHex: string): boolean {
@@ -25,7 +26,6 @@ function ndviToSurvivalRate(ndvi: number): number {
  * Verifies the oracle signature, converts NDVI → survivalRate and invokes
  * the existing on-chain survival verification flow.
  */
-// eslint-disable-next-line require-await -- async for the future on-chain invocation (see TODO below)
 export async function submitNdviSurvival(
   req: NdviSubmissionRequest
 ): Promise<NdviSubmissionResponse> {
@@ -51,11 +51,21 @@ export async function submitNdviSurvival(
   const survivalRate = ndviToSurvivalRate(ndvi);
   const outcome = survivalRate >= 70 ? 'completed' : 'disputed';
 
-  return Promise.resolve({
+  const { transactionHash } = await invokeSurvivalVerification({
+    farmerPublicKey,
+    proofHash,
+    survivalRate,
+    contractType,
+    network,
+  });
+
+  if (!transactionHash) throw new Error('SURVIVAL_VERIFICATION_TX_HASH_MISSING');
+
+  return {
     outcome,
     amountReleased: outcome === 'completed' ? 'tranche2' : '0',
     survivalRate,
-    transactionHash: proofHash,
+    transactionHash,
     region: buildRegionHash({ lat, lon }),
-  });
+  };
 }

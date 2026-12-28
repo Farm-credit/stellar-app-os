@@ -40,6 +40,9 @@ describe('batch fee math (#1328)', () => {
 
   it('savings approach 80%+ for realistic batch sizes', () => {
     // individual: n × 3_700; batched: 3_600 + n × 100 → 78% at 5, 88% at 10
+    expect(computeSavingsPct(0)).toBe(0);
+    expect(estimateIndividualFees(0)).toBe(0);
+    expect(estimateBatchFees(0)).toBe(0);
     expect(computeSavingsPct(5)).toBe(78);
     expect(computeSavingsPct(10)).toBe(88);
     expect(computeSavingsPct(50)).toBe(95);
@@ -111,6 +114,54 @@ describe('PurchaseBatcher', () => {
     expect(first).not.toBeNull();
     expect(second).toBeNull();
     expect(onFlush).toHaveBeenCalledTimes(1);
+  });
+
+  it('flushes all pending asset queues via flushAll()', async () => {
+    const onFlush = vi.fn(async (batch: PurchaseBatch) => {
+      await Promise.resolve();
+      return processBatchResult(batch, `tx_${batch.asset}`);
+    });
+    const batcher = new PurchaseBatcher({ windowMs: 60_000, onFlush });
+
+    await batcher.add(makePurchase(1, 'USDC:A'));
+    await batcher.add(makePurchase(2, 'EURC:B'));
+
+    const results = await batcher.flushAll();
+    expect(results).toHaveLength(2);
+    expect(onFlush).toHaveBeenCalledTimes(2);
+    expect(batcher.pendingCount()).toBe(0);
+  });
+
+  it('deduplicates identical purchaseIds inside the same pending batch', async () => {
+    const onFlush = vi.fn(async (batch: PurchaseBatch) => {
+      await Promise.resolve();
+      return processBatchResult(batch, 'tx_dedup');
+    });
+    const batcher = new PurchaseBatcher({ windowMs: 1_000, onFlush });
+
+    await batcher.add(makePurchase(1));
+    await batcher.add(makePurchase(1));
+    expect(batcher.pendingCount('USDC:issuer1')).toBe(1);
+
+    await batcher.flush('USDC:issuer1');
+    const batch = onFlush.mock.calls[0][0] as PurchaseBatch;
+    expect(batch.purchases).toHaveLength(1);
+    expect(batch.totalQuantity).toBe(10);
+  });
+
+  it('generates distinct batchIds for same-asset batches in the same millisecond', async () => {
+    const onFlush = vi.fn(async (batch: PurchaseBatch) => {
+      await Promise.resolve();
+      return processBatchResult(batch, 'tx_seq');
+    });
+    const batcher = new PurchaseBatcher({ windowMs: 1_000, onFlush });
+
+    const b1 = await batcher.add(makePurchase(1));
+    await batcher.flush('USDC:issuer1');
+    const b2 = await batcher.add(makePurchase(2));
+    await batcher.flush('USDC:issuer1');
+
+    expect(b1.batchId).not.toBe(b2.batchId);
   });
 });
 

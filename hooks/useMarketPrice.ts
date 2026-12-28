@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { fetchMarketPrice } from '@/lib/stellar/listing';
 import type { MarketPriceData } from '@/lib/types/listing';
+import type { HistoricalAnalytics } from '@/lib/carbon/historical-analytics';
 
 export type HistoricalGranularity = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'yearly';
 
@@ -27,9 +28,9 @@ export interface HistoricalPricePoint {
 export interface HistoricalProjectPerformancePoint {
   timestamp: string;
   projectsActive: number;
-  creditsIssued: number;
-  creditsRetired: number;
   averagePrice: number;
+  listedVolume: number;
+  creditsRetired: number;
 }
 
 export interface HistoricalBuyerTrendPoint {
@@ -39,22 +40,19 @@ export interface HistoricalBuyerTrendPoint {
   volume: number;
 }
 
-export interface HistoricalCarbonData {
+/** Response of GET /api/carbon/historical (Issue #1285). */
+export type HistoricalCarbonData = Pick<
+  HistoricalAnalytics,
+  'range' | 'filters' | 'priceSeriesByProjectType' | 'projects' | 'breakdowns' | 'sources'
+> & {
   priceSeries: HistoricalPricePoint[];
   projectPerformance: HistoricalProjectPerformancePoint[];
   buyerTrends: HistoricalBuyerTrendPoint[];
-  region?: string;
-  projectType?: string;
-  granularity: HistoricalGranularity;
-  startDate: string;
-  endDate: string;
-}
+};
 
 const HISTORICAL_CARBON_DATA_ENDPOINT = '/api/carbon/historical';
 
-export function buildHistoricalCarbonDataQuery(
-  params: HistoricalCarbonDataParams,
-): string {
+export function buildHistoricalCarbonDataQuery(params: HistoricalCarbonDataParams): string {
   const searchParams = new URLSearchParams();
   searchParams.set('startDate', params.startDate);
   searchParams.set('endDate', params.endDate);
@@ -65,24 +63,22 @@ export function buildHistoricalCarbonDataQuery(
 }
 
 export async function fetchHistoricalCarbonData(
-  params: HistoricalCarbonDataParams,
+  params: HistoricalCarbonDataParams
 ): Promise<HistoricalCarbonData> {
   const response = await fetch(
-    `${HISTORICAL_CARBON_DATA_ENDPOINT}?${buildHistoricalCarbonDataQuery(params)}`,
+    `${HISTORICAL_CARBON_DATA_ENDPOINT}?${buildHistoricalCarbonDataQuery(params)}`
   );
 
   if (!response.ok) {
     throw new Error(
-      `Failed to fetch historical carbon data: ${response.status} ${response.statusText}`,
+      `Failed to fetch historical carbon data: ${response.status} ${response.statusText}`
     );
   }
 
   return (await response.json()) as HistoricalCarbonData;
 }
 
-export function historicalCarbonDataQueryKey(
-  params: HistoricalCarbonDataParams | undefined,
-) {
+export function historicalCarbonDataQueryKey(params: HistoricalCarbonDataParams | undefined) {
   return [
     'historical-carbon-data',
     params?.startDate ?? null,
@@ -93,9 +89,7 @@ export function historicalCarbonDataQueryKey(
   ] as const;
 }
 
-export function useHistoricalCarbonData(
-  params: HistoricalCarbonDataParams | undefined,
-) {
+export function useHistoricalCarbonData(params: HistoricalCarbonDataParams | undefined) {
   return useQuery({
     queryKey: historicalCarbonDataQueryKey(params),
     queryFn: (): Promise<HistoricalCarbonData> => {
@@ -125,13 +119,12 @@ export interface MarketPriceWithHistory extends MarketPriceData {
 
 export function useMarketPrice(
   creditType: string | undefined,
-  options: UseMarketPriceOptions = {},
+  options: UseMarketPriceOptions = {}
 ) {
   const { includeHistory = false, historyParams, projectType } = options;
 
   const effectiveProjectType = projectType ?? creditType;
-  const hasHistoryRange =
-    includeHistory && !!historyParams?.startDate && !!historyParams?.endDate;
+  const hasHistoryRange = includeHistory && !!historyParams?.startDate && !!historyParams?.endDate;
 
   const historicalParams: HistoricalCarbonDataParams | undefined = hasHistoryRange
     ? {

@@ -49,40 +49,6 @@ const QRCodeScanner: React.FC<QRCodeScannerProps> = ({
     setScanning(false);
   };
 
-  const startCamera = async (): Promise<void> => {
-    setError(null);
-    try {
-      const constraints: MediaStreamConstraints = { video: { facingMode: 'environment' } };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        // small play guard
-
-        videoRef.current.play();
-        void videoRef.current.play();
-      }
-      setScanning(true);
-      tick();
-    } catch (e) {
-      const err = e as Error & { name?: string };
-      if (err && err.name === 'NotAllowedError') {
-        setError('camera-denied');
-      } else {
-        setError('camera-error');
-      }
-      setScanning(false);
-    }
-  };
-
-  useEffect(() => {
-    if (autoStart) startCamera();
-    return () => {
-      stopCamera();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const tick = (): void => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
@@ -121,6 +87,37 @@ const QRCodeScanner: React.FC<QRCodeScannerProps> = ({
 
     rafRef.current = requestAnimationFrame(tick);
   };
+
+  const startCamera = async (): Promise<void> => {
+    setError(null);
+    try {
+      const constraints: MediaStreamConstraints = { video: { facingMode: 'environment' } };
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        void videoRef.current.play().catch(() => undefined);
+      }
+      setScanning(true);
+      tick();
+    } catch (e) {
+      const err = e as Error & { name?: string };
+      if (err && err.name === 'NotAllowedError') {
+        setError('camera-denied');
+      } else {
+        setError('camera-error');
+      }
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (autoStart) startCamera();
+    return () => {
+      stopCamera();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleManualSubmit = (): void => {
     if (!manualValue) return;

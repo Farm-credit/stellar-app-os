@@ -240,12 +240,15 @@ export function ProjectDetailView({ adminProject, carbonProject }: ProjectDetail
               </div>
             </section>
 
-            <section id="deforestation-prevention">
-              <ProjectProtectionImpact
-                projectName={adminProject.name}
-                coordinates={carbonProject.coordinates}
-              />
-            </section>
+            {adminProject.bufferZone && (
+              <section id="deforestation-prevention">
+                <ProjectProtectionImpact
+                  projectName={adminProject.name}
+                  bufferZone={adminProject.bufferZone}
+                  coordinates={carbonProject.coordinates}
+                />
+              </section>
+            )}
 
             <WaterImpactSection projectId={adminProject.id} projectName={adminProject.name} />
 

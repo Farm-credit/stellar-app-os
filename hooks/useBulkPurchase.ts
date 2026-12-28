@@ -5,6 +5,7 @@ import { useWalletContext } from '@/contexts/WalletContext';
 import { signTransactionWithFreighter, signTransactionWithAlbedo } from '@/lib/stellar/signing';
 import { submitTransaction } from '@/lib/stellar/transaction';
 import { showToast } from '@/lib/toast';
+import { recordCreditInventoryChange } from '@/lib/api/creditInventory';
 import type { BulkPurchaseOrder, BulkPurchaseResult, CorporateMetadata } from '@/lib/types/carbon';
 
 export type BulkPurchaseStatus =
@@ -85,6 +86,21 @@ export function useBulkPurchase() {
         // 3. Submit to Stellar network
         setState((prev) => ({ ...prev, status: 'submitting' }));
         const txHash = await submitTransaction(signedXdr, wallet.network);
+
+        try {
+          await recordCreditInventoryChange({
+            projectId,
+            quantity,
+            transactionHash: txHash,
+            type: 'purchase',
+          });
+        } catch (inventoryError) {
+          console.warn('Failed to record bulk purchase inventory change', inventoryError);
+        }
+
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem('portfolio_refresh', `${Date.now()}`);
+        }
 
         setState((prev) => ({ ...prev, status: 'success', transactionHash: txHash }));
         showToast('Bulk purchase submitted successfully!', 'success');

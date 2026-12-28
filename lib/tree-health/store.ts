@@ -12,7 +12,6 @@ export interface CreateHealthObservationPayload {
   heightCm: number;
   pestPresence: PestPresence;
   wateringStatus: WateringStatus;
-  soilMoisturePercent?: number;
   observerName: string;
   notes?: string;
   observedAt?: string;
@@ -194,7 +193,6 @@ export function addHealthObservation(payload: CreateHealthObservationPayload): {
     heightCm: payload.heightCm,
     pestPresence: payload.pestPresence,
     wateringStatus: payload.wateringStatus,
-    soilMoisturePercent: payload.soilMoisturePercent,
     notes: payload.notes?.trim() || undefined,
     healthScore: computed.score,
     healthStatus: computed.status,

@@ -117,7 +117,13 @@ export default async function SpeciesPage({ params }: Props) {
           </ul>
         </section>
 
-        <p>
+        <p className="flex flex-wrap gap-x-6 gap-y-2">
+          <Link
+            href={`/planter/handbook#species-${slug}`}
+            className="font-medium text-stellar-blue hover:underline"
+          >
+            Planting tips for {info.name} →
+          </Link>
           <Link
             href="/planting-locations"
             className="font-medium text-stellar-blue hover:underline"

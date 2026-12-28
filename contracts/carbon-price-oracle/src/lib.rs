@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Carbon Price Oracle — dynamic pricing based on carbon credit market rates
+//! Carbon Price Oracle â€” dynamic pricing based on carbon credit market rates
 //!
 //! Closes #1094
 //!
@@ -8,7 +8,7 @@
 //! real-time carbon credit market prices. Includes staleness checks and
 //! circuit-breaker fallback.
 
-use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
+use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, Symbol};
 
 // -- Constants ----------------------------------------------------------------
 const MAX_STALENESS_SECONDS: u64 = 3600; // 1 hour
@@ -106,8 +106,8 @@ impl CarbonPriceOracle {
     /// Calculate tree sponsorship price in stroops based on carbon price.
     /// Formula: base_tree_cost * carbon_price / PRICE_SCALE
     pub fn calculate_tree_price(env: Env, base_tree_cost_stroops: i128) -> SponsorPrice {
-        let price_data = Self::get_price(&env);
-        let is_stale = Self::is_stale(&env);
+        let price_data = Self::get_price(env.clone());
+        let is_stale = Self::is_stale(env.clone());
 
         if is_stale {
             // Circuit breaker: use fallback default rate
@@ -134,7 +134,7 @@ impl CarbonPriceOracle {
 
     /// Get the current carbon rate in basis points.
     pub fn get_carbon_rate_bps(env: Env) -> u32 {
-        if Self::is_stale(&env) {
+        if Self::is_stale(env.clone()) {
             return DEFAULT_PRICE_BPS;
         }
         let price: i128 = env.storage().instance().get(&symbol_short!("PRICE"))
@@ -153,7 +153,7 @@ impl CarbonPriceOracle {
         if new_rate_bps > BPS_DIVISOR as u32 {
             panic!("rate cannot exceed 10000");
         }
-        env.storage().instance().set(&symbol_short!("FALLBACK_RATE"), &new_rate_bps);
+        env.storage().instance().set(&Symbol::new(&env, "FALLBACK_RATE"), &new_rate_bps);
     }
 }
 

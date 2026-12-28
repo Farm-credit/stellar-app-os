@@ -24,7 +24,10 @@ interface AdminUserTableProps {
     action: 'suspend' | 'unsuspend' | 'delete',
     reason?: string
   ) => Promise<void>;
+  onRoleChange?: (userId: string, role: string) => Promise<void>;
 }
+
+async function noopRoleChange(): Promise<void> {}
 
 const DEFAULT_FILTERS: UserTableFilterState = {
   search: '',
@@ -64,11 +67,24 @@ const ACTION_CONFIG = {
   },
 };
 
-export function AdminUserTable({ users, onUserAction }: AdminUserTableProps): ReactNode {
+export function AdminUserTable({
+  users,
+  onUserAction,
+  onRoleChange,
+}: AdminUserTableProps): ReactNode {
   const [filters, setFilters] = useState<UserTableFilterState>(DEFAULT_FILTERS);
   const [actionModal, setActionModal] = useState<UserActionModalState>(DEFAULT_MODAL);
   const [detailUserId, setDetailUserId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+
+  const handleRoleChange = useCallback(
+    (userId: string, role: string) => {
+      void (onRoleChange ?? noopRoleChange)(userId, role).catch((err) => {
+        console.error('Role update failed:', err);
+      });
+    },
+    [onRoleChange]
+  );
 
   const filteredUsers = useMemo(() => filterUsers(users, filters), [users, filters]);
 
@@ -170,6 +186,11 @@ export function AdminUserTable({ users, onUserAction }: AdminUserTableProps): Re
                     <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider">
                       Credits
                     </th>
+                    {onRoleChange && (
+                      <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">
+                        Role
+                      </th>
+                    )}
                     <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">
                       Status
                     </th>
@@ -190,6 +211,7 @@ export function AdminUserTable({ users, onUserAction }: AdminUserTableProps): Re
                       onSuspend={(id) => openAction(id, 'suspend')}
                       onUnsuspend={(id) => openAction(id, 'unsuspend')}
                       onDelete={(id) => openAction(id, 'delete')}
+                      onRoleChange={onRoleChange ? handleRoleChange : undefined}
                     />
                   ))}
                 </tbody>

@@ -25,7 +25,9 @@ fn setup_with(target: i128) -> Ctx {
 
     let admin = Address::generate(&env);
     let creator = Address::generate(&env);
-    let payment = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     let credit = env.register_stellar_asset_contract_v2(admin).address();
 
     let contract = env.register(CommunityOffsetPool, ());
@@ -89,7 +91,9 @@ fn rejects_invalid_initialization() {
     env.ledger().with_mut(|l| l.timestamp = BASE);
     let admin = Address::generate(&env);
     let creator = Address::generate(&env);
-    let payment = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     let credit = env.register_stellar_asset_contract_v2(admin).address();
     let contract = env.register(CommunityOffsetPool, ());
     let client = CommunityOffsetPoolClient::new(&env, &contract);
@@ -141,7 +145,10 @@ fn reaching_the_target_flips_the_pool_to_funded() {
     assert_eq!(pool.status, PoolStatus::Funded);
     assert_eq!(pool.total_contributed, TARGET);
     assert_eq!(pool.member_count, 2);
-    assert_eq!(ctx.client.get_members(), soroban_sdk::vec![&ctx.env, alice, bob]);
+    assert_eq!(
+        ctx.client.get_members(),
+        soroban_sdk::vec![&ctx.env, alice, bob]
+    );
 }
 
 #[test]
@@ -243,6 +250,60 @@ fn claim_pays_proportional_shares_and_gives_the_remainder_to_the_last_member() {
     let pool = ctx.client.get_pool();
     assert_eq!(pool.members_claimed, 3);
     assert_eq!(pool.credits_claimed, 10);
+}
+
+#[test]
+fn configured_share_weights_pay_registered_wallets_proportionally() {
+    let ctx = setup();
+    let alice = Address::generate(&ctx.env);
+    let bob = Address::generate(&ctx.env);
+    ctx.client.set_share_weights(
+        &ctx.creator,
+        &soroban_sdk::vec![&ctx.env, alice.clone(), bob.clone()],
+        &soroban_sdk::vec![&ctx.env, 7_000_u32, 3_000_u32],
+    );
+
+    // The shares, rather than individual contribution amounts, define the
+    // allocation. A configured member does not need to contribute directly.
+    mint(&ctx.payment, &ctx.env, &alice, 100);
+    ctx.client.contribute(&alice, &100);
+    mint(&ctx.credit, &ctx.env, &ctx.creator, 11);
+    ctx.client.finalize(&ctx.creator, &11);
+
+    assert_eq!(ctx.client.get_share_weights().len(), 2);
+    assert_eq!(ctx.client.get_member(&bob).unwrap().contributed, 0);
+    assert_eq!(ctx.client.preview_claim(&alice), 7);
+    assert_eq!(ctx.client.preview_claim(&bob), 3);
+    assert_eq!(ctx.client.claim(&alice), 7);
+    assert_eq!(ctx.client.claim(&bob), 4);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &alice), 7);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &bob), 4);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &ctx.contract), 0);
+}
+
+#[test]
+fn share_weights_require_creator_and_exactly_one_hundred_percent() {
+    let ctx = setup();
+    let alice = Address::generate(&ctx.env);
+    let bob = Address::generate(&ctx.env);
+    let wallets = soroban_sdk::vec![&ctx.env, alice.clone(), bob.clone()];
+
+    assert_eq!(
+        ctx.client.try_set_share_weights(
+            &Address::generate(&ctx.env),
+            &wallets,
+            &soroban_sdk::vec![&ctx.env, 5_000_u32, 5_000_u32],
+        ),
+        Err(Ok(PoolError::Unauthorized.into()))
+    );
+    assert_eq!(
+        ctx.client.try_set_share_weights(
+            &ctx.creator,
+            &wallets,
+            &soroban_sdk::vec![&ctx.env, 5_000_u32, 4_999_u32],
+        ),
+        Err(Ok(PoolError::InvalidShareWeights.into()))
+    );
 }
 
 #[test]
@@ -362,4 +423,127 @@ fn views_report_unknown_members_consistently() {
     let stranger = Address::generate(&ctx.env);
     assert!(ctx.client.get_member(&stranger).is_none());
     assert_eq!(ctx.client.preview_claim(&stranger), 0);
+}
+
+#[test]
+fn initialize_records_the_matching_pool_configuration() {
+    let ctx = setup();
+    let pool = ctx.client.get_pool();
+
+    // The creation workflow configures a 1:1 matching pool: the creator's
+    // matching budget equals the community target.
+    assert_eq!(pool.creator, ctx.creator);
+    assert_eq!(pool.target_amount, TARGET);
+    assert_eq!(pool.deadline, DEADLINE);
+    assert_eq!(pool.status, PoolStatus::Open);
+    assert_eq!(pool.total_contributed, 0);
+    assert_eq!(pool.total_credits, 0);
+    assert_eq!(pool.member_count, 0);
+    assert_eq!(pool.members_claimed, 0);
+    assert_eq!(pool.credits_claimed, 0);
+}
+
+#[test]
+fn matching_pool_creation_rejects_zero_and_negative_targets() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = BASE);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let credit = env.register_stellar_asset_contract_v2(admin).address();
+    let contract = env.register(CommunityOffsetPool, ());
+    let client = CommunityOffsetPoolClient::new(&env, &contract);
+
+    assert_eq!(
+        client.try_initialize(&creator, &payment, &credit, &0, &DEADLINE),
+        Err(Ok(PoolError::InvalidAmount.into()))
+    );
+    assert_eq!(
+        client.try_initialize(&creator, &payment, &credit, &-1, &DEADLINE),
+        Err(Ok(PoolError::InvalidAmount.into()))
+    );
+}
+
+#[test]
+fn matching_pool_creation_rejects_past_and_current_deadlines() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = BASE);
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let payment = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let credit = env.register_stellar_asset_contract_v2(admin).address();
+    let contract = env.register(CommunityOffsetPool, ());
+    let client = CommunityOffsetPoolClient::new(&env, &contract);
+
+    // A deadline equal to the current ledger time is already expired.
+    assert_eq!(
+        client.try_initialize(&creator, &payment, &credit, &TARGET, &BASE),
+        Err(Ok(PoolError::InvalidDeadline.into()))
+    );
+    assert_eq!(
+        client.try_initialize(&creator, &payment, &credit, &TARGET, &(BASE - 1)),
+        Err(Ok(PoolError::InvalidDeadline.into()))
+    );
+
+    // The smallest valid deadline is one second in the future.
+    client.initialize(&creator, &payment, &credit, &TARGET, &(BASE + 1));
+    assert_eq!(client.get_pool().deadline, BASE + 1);
+}
+
+#[test]
+fn matching_pool_funding_requires_the_full_target_before_finalize() {
+    let ctx = setup();
+    let alice = contribute_new(&ctx, 60);
+    mint(&ctx.credit, &ctx.env, &ctx.creator, 100);
+
+    // Partially funded pools cannot be finalized.
+    assert_eq!(
+        ctx.client.try_finalize(&ctx.creator, &100),
+        Err(Ok(PoolError::NotFunded.into()))
+    );
+
+    let bob = contribute_new(&ctx, 40);
+    assert_eq!(ctx.client.get_pool().status, PoolStatus::Funded);
+    assert_eq!(ctx.client.get_pool().total_contributed, TARGET);
+
+    ctx.client.finalize(&ctx.creator, &100);
+    let pool = ctx.client.get_pool();
+    assert_eq!(pool.status, PoolStatus::Purchased);
+    assert_eq!(pool.total_credits, 100);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &ctx.contract), 100);
+
+    // A 1:1 match pays each contributor back in credits equal to their share.
+    assert_eq!(ctx.client.claim(&alice), 60);
+    assert_eq!(ctx.client.claim(&bob), 40);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &alice), 60);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &bob), 40);
+    assert_eq!(balance(&ctx.credit, &ctx.env, &ctx.contract), 0);
+}
+
+#[test]
+fn matching_pool_deadline_blocks_contributions_and_enables_refunds() {
+    let ctx = setup();
+    let alice = contribute_new(&ctx, 40);
+
+    // One second before the deadline the pool still accepts contributions.
+    advance(&ctx.env, 999);
+    let bob = contribute_new(&ctx, 10);
+    assert_eq!(ctx.client.get_pool().total_contributed, 50);
+
+    // At the deadline contributions close and refunds open.
+    advance(&ctx.env, 1);
+    assert_eq!(
+        ctx.client.try_contribute(&bob, &10),
+        Err(Ok(PoolError::DeadlinePassed.into()))
+    );
+    assert_eq!(ctx.client.refund(&alice), 40);
+    assert_eq!(ctx.client.refund(&bob), 10);
+    assert_eq!(balance(&ctx.payment, &ctx.env, &ctx.contract), 0);
+    assert_eq!(ctx.client.get_pool().total_contributed, 0);
 }

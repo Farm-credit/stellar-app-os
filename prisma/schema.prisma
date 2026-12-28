@@ -854,3 +854,42 @@ model SeedDistribution {
   @@index([status])
   @@map("seed_distributions")
 }
+
+// ── MarketplaceListing ──────────────────────────────────────────────────────
+//
+// Carbon credit marketplace listing created by a farmer or land manager from
+// a verified project (Issue #1258). A listing is created in "draft", moves to
+// "pending" while the Stellar listing transaction is submitted, and becomes
+// "published" once the transaction is confirmed (or "failed" if it is not).
+// `stellarListingId` and `stellarTxHash` record the on-chain references.
+//
+// Schema is for documentation; production uses raw SQL migrations (see note above).
+// TODO: create db/migrations/029_marketplace_listings.sql mirroring this model,
+// including indexes on seller_id, status, project_type and listed_at.
+model MarketplaceListing {
+  id                 String    @id @default(cuid())
+  sellerId           String    @map("seller_id")
+  sellerName         String    @map("seller_name") @db.VarChar(200)
+  projectId          String    @map("project_id")
+  projectName        String    @map("project_name") @db.VarChar(200)
+  projectType        String    @map("project_type") @db.VarChar(100)
+  creditType         String    @map("credit_type") @db.VarChar(100)
+  quantity           Float     @db.DoublePrecision
+  pricePerTon        Float     @map("price_per_ton") @db.DoublePrecision
+  verificationMethod String    @map("verification_method") @db.VarChar(200)
+  vintageYear        Int       @map("vintage_year")
+  location           String    @db.VarChar(200)
+  status             String    @default("draft") @db.VarChar(20) // draft | pending | published | failed
+  stellarListingId   String?   @map("stellar_listing_id") @db.VarChar(100)
+  stellarTxHash      String?   @map("stellar_tx_hash") @db.VarChar(64)
+  listedAt           DateTime? @map("listed_at")
+  closingAt          DateTime? @map("closing_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  @@index([sellerId])
+  @@index([status])
+  @@index([projectType])
+  @@index([listedAt])
+  @@map("marketplace_listings")
+}

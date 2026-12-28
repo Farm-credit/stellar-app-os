@@ -12,6 +12,7 @@ import {
   type ContractEventType,
 } from '@/lib/indexer/event-upsert';
 import type { NetworkType } from '@/lib/types/wallet';
+import type { ActivityEvent, ActivityEventType } from '@/lib/types/ticker';
 
 const NETWORK = (process.env.STELLAR_NETWORK ?? 'testnet') as NetworkType;
 const SOROBAN_RPC_URL =
@@ -49,6 +50,15 @@ export async function pollContractEvents() {
   }
 
   for (const event of response.events) {
+    const parsed = parseActivityEvent({
+      id: event.id,
+      ledger: event.ledger,
+      ledgerClosedAt: event.ledgerClosedAt,
+      contractId: event.contractId,
+      topic: event.topic,
+      value: event.value,
+    });
+
     await upsertContractEvent(pool, {
       id: event.id,
       ledger: event.ledger,
@@ -62,6 +72,19 @@ export async function pollContractEvents() {
       valueXdr: null,
       pagingToken: event.pagingToken ?? null,
     });
+
+    if (parsed) {
+      activities.push({
+        id: event.id,
+        type: parsed.activityType,
+        projectId: parsed.projectId,
+        txHash: parsed.txHash,
+        ledger: parsed.ledger,
+        timestamp: parsed.timestamp,
+        amount: parsed.amount,
+        actor: parsed.actor,
+      });
+    }
   }
 }
 

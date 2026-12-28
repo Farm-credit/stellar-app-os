@@ -24,6 +24,7 @@
 //! being fully drained back to zero and raises the cost of a first-depositor
 //! share-price manipulation attack.
 
+use harvesta_errors::{standard, HarvestaError};
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
     Address, Env,
@@ -31,38 +32,111 @@ use soroban_sdk::{
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
+/// Index of this crate in [`standard::CRATE_NAMES`]; its error block starts at
+/// `standard::global_code(CRATE_INDEX, 0)`.
+pub const CRATE_INDEX: usize = 7;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Error {
+    // Shared canonical codes (namespace 0): identical meaning in every contract.
     AlreadyInitialized = 1,
     NotInitialized = 2,
     ContractPaused = 4,
     AlreadyPaused = 5,
     NotPaused = 6,
-    AmountMustBePositive = 7,
-    SharesMustBePositive = 8,
-    PoolNotFound = 9,
-    InsufficientShares = 10,
-    ZeroSharesMinted = 11,
-    WithdrawalAmountTooSmall = 12,
-    DepositBelowMinimumLiquidity = 13,
-    ArithmeticError = 14,
-    PairAlreadyExists = 15,
-    PairNotFound = 16,
-    IdenticalTokens = 17,
-    InvalidFee = 18,
-    InsufficientLiquidity = 19,
-    InsufficientOutput = 20,
-    SlippageExceeded = 21,
-    InsufficientLpShares = 22,
-    FlashLoanGuardActive = 23,
-    FlashLoanManipulationDetected = 24,
-    InvalidGuardConfiguration = 25,
-    SameBlockManipulationRejected = 26,
-    PriceDivergenceExceeded = 27,
-    ObservationWindowTooShort = 28,
+    AmountMustBePositive = 9,
+
+    // Contract-specific codes live in this crate's block (namespace 8,
+    // base 0x80000); local codes keep their pre-standardisation values.
+    SharesMustBePositive = 524_296,
+    PoolNotFound = 524_297,
+    InsufficientShares = 524_298,
+    ZeroSharesMinted = 524_299,
+    WithdrawalAmountTooSmall = 524_300,
+    DepositBelowMinimumLiquidity = 524_301,
+    ArithmeticError = 524_302,
+    PairAlreadyExists = 524_303,
+    PairNotFound = 524_304,
+    IdenticalTokens = 524_305,
+    InvalidFee = 524_306,
+    InsufficientLiquidity = 524_307,
+    InsufficientOutput = 524_308,
+    SlippageExceeded = 524_309,
+    InsufficientLpShares = 524_310,
+    FlashLoanGuardActive = 524_311,
+    FlashLoanManipulationDetected = 524_312,
+    InvalidGuardConfiguration = 524_313,
+    SameBlockManipulationRejected = 524_314,
+    PriceDivergenceExceeded = 524_315,
+    ObservationWindowTooShort = 524_316,
 }
+
+// Checked against the workspace allocation at compile time: shared variants must
+// equal their canonical registry code, and every contract-specific variant must
+// sit at its documented local offset inside this crate's block.
+const _: () = {
+    assert!(Error::AlreadyInitialized as u32 == HarvestaError::AlreadyInitialized as u32);
+    assert!(Error::NotInitialized as u32 == HarvestaError::NotInitialized as u32);
+    assert!(Error::ContractPaused as u32 == HarvestaError::ContractPaused as u32);
+    assert!(Error::AlreadyPaused as u32 == HarvestaError::AlreadyPaused as u32);
+    assert!(Error::NotPaused as u32 == HarvestaError::NotPaused as u32);
+    assert!(Error::AmountMustBePositive as u32 == HarvestaError::AmountMustBePositive as u32);
+
+    assert!(Error::SharesMustBePositive as u32 == standard::global_code(CRATE_INDEX, 8));
+    assert!(Error::PoolNotFound as u32 == standard::global_code(CRATE_INDEX, 9));
+    assert!(Error::InsufficientShares as u32 == standard::global_code(CRATE_INDEX, 10));
+    assert!(Error::ZeroSharesMinted as u32 == standard::global_code(CRATE_INDEX, 11));
+    assert!(Error::WithdrawalAmountTooSmall as u32 == standard::global_code(CRATE_INDEX, 12));
+    assert!(Error::DepositBelowMinimumLiquidity as u32 == standard::global_code(CRATE_INDEX, 13));
+    assert!(Error::ArithmeticError as u32 == standard::global_code(CRATE_INDEX, 14));
+    assert!(Error::PairAlreadyExists as u32 == standard::global_code(CRATE_INDEX, 15));
+    assert!(Error::PairNotFound as u32 == standard::global_code(CRATE_INDEX, 16));
+    assert!(Error::IdenticalTokens as u32 == standard::global_code(CRATE_INDEX, 17));
+    assert!(Error::InvalidFee as u32 == standard::global_code(CRATE_INDEX, 18));
+    assert!(Error::InsufficientLiquidity as u32 == standard::global_code(CRATE_INDEX, 19));
+    assert!(Error::InsufficientOutput as u32 == standard::global_code(CRATE_INDEX, 20));
+    assert!(Error::SlippageExceeded as u32 == standard::global_code(CRATE_INDEX, 21));
+    assert!(Error::InsufficientLpShares as u32 == standard::global_code(CRATE_INDEX, 22));
+    assert!(Error::FlashLoanGuardActive as u32 == standard::global_code(CRATE_INDEX, 23));
+    assert!(Error::FlashLoanManipulationDetected as u32 == standard::global_code(CRATE_INDEX, 24));
+    assert!(Error::InvalidGuardConfiguration as u32 == standard::global_code(CRATE_INDEX, 25));
+    assert!(Error::SameBlockManipulationRejected as u32 == standard::global_code(CRATE_INDEX, 26));
+    assert!(Error::PriceDivergenceExceeded as u32 == standard::global_code(CRATE_INDEX, 27));
+    assert!(Error::ObservationWindowTooShort as u32 == standard::global_code(CRATE_INDEX, 28));
+};
+
+/// Every variant of [`Error`], in declaration order.
+pub const ALL_ERRORS: &[Error] = &[
+    Error::AlreadyInitialized,
+    Error::NotInitialized,
+    Error::ContractPaused,
+    Error::AlreadyPaused,
+    Error::NotPaused,
+    Error::AmountMustBePositive,
+    Error::SharesMustBePositive,
+    Error::PoolNotFound,
+    Error::InsufficientShares,
+    Error::ZeroSharesMinted,
+    Error::WithdrawalAmountTooSmall,
+    Error::DepositBelowMinimumLiquidity,
+    Error::ArithmeticError,
+    Error::PairAlreadyExists,
+    Error::PairNotFound,
+    Error::IdenticalTokens,
+    Error::InvalidFee,
+    Error::InsufficientLiquidity,
+    Error::InsufficientOutput,
+    Error::SlippageExceeded,
+    Error::InsufficientLpShares,
+    Error::FlashLoanGuardActive,
+    Error::FlashLoanManipulationDetected,
+    Error::InvalidGuardConfiguration,
+    Error::SameBlockManipulationRejected,
+    Error::PriceDivergenceExceeded,
+    Error::ObservationWindowTooShort,
+];
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -1235,6 +1309,9 @@ impl CarbonDexContract {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
+mod test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use soroban_sdk::testutils::{Address as _, Ledger as _};
@@ -1328,7 +1405,7 @@ mod tests {
     // ── deposit: failure / edge cases ────────────────────────────────────
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #7)")]
+    #[should_panic(expected = "Error(Contract, #9)")]
     fn test_deposit_zero_amount_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1336,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #7)")]
+    #[should_panic(expected = "Error(Contract, #9)")]
     fn test_deposit_negative_amount_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1344,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #13)")]
+    #[should_panic(expected = "Error(Contract, #524301)")]
     fn test_deposit_below_minimum_liquidity_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1376,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #14)")]
+    #[should_panic(expected = "Error(Contract, #524302)")]
     fn test_deposit_overflow_protection_triggers_error() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1454,7 +1531,7 @@ mod tests {
     // ── withdraw: failure / edge cases ───────────────────────────────────
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #9)")]
+    #[should_panic(expected = "Error(Contract, #524297)")]
     fn test_withdraw_nonexistent_pool_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1462,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #8)")]
+    #[should_panic(expected = "Error(Contract, #524296)")]
     fn test_withdraw_zero_shares_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1473,7 +1550,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #10)")]
+    #[should_panic(expected = "Error(Contract, #524298)")]
     fn test_withdraw_more_than_owned_rejected() {
         let (env, _, token, client) = setup();
         let provider = Address::generate(&env);
@@ -1620,14 +1697,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #17)")]
+    #[should_panic(expected = "Error(Contract, #524305)")]
     fn test_pair_rejects_identical_tokens() {
         let (_, _, token, client) = setup();
         client.create_pair(&token, &token, &30);
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #21)")]
+    #[should_panic(expected = "Error(Contract, #524309)")]
     fn test_swap_enforces_slippage_limit() {
         let (env, _, token_a, token_b, client) = setup_pair();
         let provider = Address::generate(&env);
@@ -1685,7 +1762,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #24)")]
+    #[should_panic(expected = "Error(Contract, #524312)")]
     fn test_quote_swap_guarded_detects_single_block_flash_loan_manipulation() {
         let (env, _, token_a, token_b, client) = setup_pair();
         let attacker = Address::generate(&env);
@@ -1702,7 +1779,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #26)")]
+    #[should_panic(expected = "Error(Contract, #524314)")]
     fn test_quote_swap_guarded_strict_mode_rejects_any_same_block_swap() {
         let (env, _admin, token_a, token_b, client) = setup_pair();
         let provider = Address::generate(&env);
@@ -1787,7 +1864,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #25)")]
+    #[should_panic(expected = "Error(Contract, #524313)")]
     fn test_configure_flash_loan_guard_rejects_invalid_divergence() {
         let (_, _admin, token_a, token_b, client) = setup_pair();
         let invalid_config = FlashLoanGuardConfig {
@@ -1800,7 +1877,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #25)")]
+    #[should_panic(expected = "Error(Contract, #524313)")]
     fn test_configure_flash_loan_guard_rejects_zero_cooldown() {
         let (_, _admin, token_a, token_b, client) = setup_pair();
         let invalid_config = FlashLoanGuardConfig {
@@ -1866,5 +1943,23 @@ mod tests {
         let (accumulated_a, accumulated_b) = client.get_twap_price(&token_a, &token_b);
         assert!(accumulated_a > initial_a);
         assert!(accumulated_b > initial_b);
+    }
+
+    #[test]
+    fn error_codes_are_unique_and_owned_by_this_crate() {
+        let block = standard::crate_range(CRATE_INDEX);
+        for error in ALL_ERRORS {
+            let code = *error as u32;
+            assert!(
+                standard::is_shared(code) || block.contains(code),
+                "error code {} is neither shared nor inside this crate's block",
+                code
+            );
+        }
+        for (index, error) in ALL_ERRORS.iter().enumerate() {
+            for other in &ALL_ERRORS[index + 1..] {
+                assert_ne!(*error as u32, *other as u32, "duplicate error code");
+            }
+        }
     }
 }

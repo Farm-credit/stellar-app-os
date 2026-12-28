@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   slugifyBrand,
   isValidBrandSlug,
+  isValidHexColor,
+  isValidHttpUrl,
   getBenefactorLandingPage,
   getBenefactorConfigByWallet,
   saveBenefactorConfig,
@@ -128,6 +130,28 @@ describe('Benefactor Landing API & Resolver', () => {
       const res = saveBenefactorConfig(acmeWallet, { brandName: '   ' });
       expect(res.success).toBe(false);
       expect(res.error).toMatch(/cannot be empty/i);
+    });
+
+    it('validates primaryColor hex format and rejects invalid colors', () => {
+      expect(isValidHexColor('#10B981')).toBe(true);
+      expect(isValidHexColor('green')).toBe(false);
+
+      const bad = saveBenefactorConfig(acmeWallet, { primaryColor: 'not-hex' });
+      expect(bad.success).toBe(false);
+      expect(bad.error).toMatch(/hex color/i);
+
+      const ok = saveBenefactorConfig(acmeWallet, { primaryColor: '#10B981' });
+      expect(ok.success).toBe(true);
+      expect(ok.config?.primaryColor).toBe('#10B981');
+    });
+
+    it('validates optional URLs and rejects non-http protocols', () => {
+      expect(isValidHttpUrl('https://acme.example.com/logo.png')).toBe(true);
+      expect(isValidHttpUrl('javascript:alert(1)')).toBe(false);
+
+      const bad = saveBenefactorConfig(acmeWallet, { websiteUrl: 'javascript:alert(1)' });
+      expect(bad.success).toBe(false);
+      expect(bad.error).toMatch(/http:\/\/ or https:\/\//i);
     });
   });
 

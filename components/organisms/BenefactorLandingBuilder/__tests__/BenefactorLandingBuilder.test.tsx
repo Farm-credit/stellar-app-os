@@ -78,4 +78,24 @@ describe('BenefactorLandingBuilder Component', () => {
     expect(screen.getByText('Acme Corp')).toBeInTheDocument();
     expect(screen.queryByText('Discarded Name')).not.toBeInTheDocument();
   });
+
+  it('allows customizing brand accent color and announces status accessibly', () => {
+    const onSaved = vi.fn();
+    render(<BenefactorLandingBuilder onSaved={onSaved} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /Customize Landing Page/i }));
+
+    const colorInput = screen.getByLabelText(/Brand Accent Color/i);
+    fireEvent.change(colorInput, { target: { value: '#0EA5E9' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(/Landing page branding updated successfully/i);
+    expect(onSaved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        primaryColor: '#0EA5E9',
+      })
+    );
+  });
 });

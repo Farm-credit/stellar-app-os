@@ -103,7 +103,13 @@ export default function PlanterRegisterPage() {
         <p className="mt-6 text-center text-sm text-muted-foreground">
           Already registered?{' '}
           <a href="/farmer" className="text-stellar-blue hover:underline font-medium">
-            Go to your dashboard →
+            Go to your dashboard →+
+          </a>
+        </p>
+        <p className="mt-2 text-center text-sm text-muted-foreground">
+          Want to check your eligibility first?{' '}
+          <a href="/planter/blacklist" className="text-stellar-blue hover:underline font-medium">
+            Check blacklist status or appeal a flag
           </a>
         </p>
       </section>

@@ -5,7 +5,6 @@ import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol";
 import "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol";
 import "@openzeppelin/contracts/access/AccessControl.sol";
-import "@openzeppelin/contracts/utils/Counters.sol";
 import "@openzeppelin/contracts/utils/Strings.sol";
 
 /**
@@ -28,7 +27,6 @@ contract CarbonCreditNFT is
     ERC721URIStorage,
     AccessControl
 {
-    using Counters for Counters.Counter;
     using Strings for uint256;
 
     // ── Roles ────────────────────────────────────────────────────────────────
@@ -57,7 +55,7 @@ contract CarbonCreditNFT is
 
     // ── Counter ──────────────────────────────────────────────────────────────
 
-    Counters.Counter private _tokenIdCounter;
+    uint256 private _nextTokenId = 1;
 
     // ── On-chain credit metadata ─────────────────────────────────────────────
 
@@ -256,7 +254,6 @@ contract CarbonCreditNFT is
         _grantRole(MINTER_ROLE, oracleWallet);
         _grantRole(ORACLE_ROLE, oracleWallet);
         contractBaseURI = baseURI;
-        _tokenIdCounter.increment();
     }
 
     // ── Internal helpers ─────────────────────────────────────────────────────
@@ -270,7 +267,7 @@ contract CarbonCreditNFT is
 
     function _hashSerial(
         bytes32 protocol,
-        string calldata serialNumber
+        string memory serialNumber
     ) internal pure returns (bytes32) {
         return keccak256(abi.encodePacked(protocol, serialNumber));
     }
@@ -373,8 +370,7 @@ contract CarbonCreditNFT is
             "CarbonCreditNFT: certification expired"
         );
 
-        tokenId = _tokenIdCounter.current();
-        _tokenIdCounter.increment();
+        tokenId = _nextTokenId++;
 
         _safeMint(recipient, tokenId);
         _setTokenURI(tokenId, metadataUri);

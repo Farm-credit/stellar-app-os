@@ -38,10 +38,10 @@
 //! - **Emergency pause**: admin can halt proof submission without wiping state.
 //! - **Storage TTL**: instance storage is bumped on every write to stay live.
 
-use crate::groth16::{groth16_verify, is_valid_field_element};
+use crate::groth16::groth16_verify;
 use soroban_sdk::{
-    contract, contractimpl, contracterror, contracttype, panic_with_error, symbol_short,
-    Address, Bytes, BytesN, Env, Vec,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, Address,
+    Bytes, BytesN, Env, Vec,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -237,12 +237,7 @@ impl ZkRangeVerifier {
     /// - [`RangeProofError::TreeAlreadyRegistered`] — tree_id already exists
     /// - [`RangeProofError::InvalidHeightBounds`]   — min >= max or bounds
     ///   outside the global [MIN_HEIGHT_MM, MAX_HEIGHT_MM] range
-    pub fn register_tree(
-        env: Env,
-        tree_id: BytesN<32>,
-        min_height_mm: u32,
-        max_height_mm: u32,
-    ) {
+    pub fn register_tree(env: Env, tree_id: BytesN<32>, min_height_mm: u32, max_height_mm: u32) {
         Self::require_admin_auth(&env);
 
         if min_height_mm < MIN_HEIGHT_MM
@@ -311,7 +306,7 @@ impl ZkRangeVerifier {
 
         config.min_height_mm = min_height_mm;
         config.max_height_mm = max_height_mm;
-        config.range_hash = Self::compute_range_hash(&env, min_height_mm, max_height_mm);
+        config.range_hash = Self::range_hash_internal(&env, min_height_mm, max_height_mm);
 
         env.storage().persistent().set(&cfg_key, &config);
         bump_persistent(&env, &cfg_key);
@@ -451,16 +446,12 @@ impl ZkRangeVerifier {
 
     /// Returns the latest verified growth record for a tree, if any.
     pub fn get_growth_record(env: Env, tree_id: BytesN<32>) -> Option<GrowthRecord> {
-        env.storage()
-            .persistent()
-            .get(&growth_key(&env, &tree_id))
+        env.storage().persistent().get(&growth_key(&env, &tree_id))
     }
 
     /// Returns the height configuration for a registered tree, if any.
     pub fn get_tree_config(env: Env, tree_id: BytesN<32>) -> Option<TreeHeightConfig> {
-        env.storage()
-            .persistent()
-            .get(&config_key(&env, &tree_id))
+        env.storage().persistent().get(&config_key(&env, &tree_id))
     }
 
     /// Returns true if a proof ID (nullifier) has already been spent.
@@ -533,7 +524,7 @@ impl ZkRangeVerifier {
         let tree_id_arr = Self::bytes32_to_array(&inputs.tree_id);
         let public_inputs: [[u8; 32]; 3] = [commitment_arr, range_hash_arr, tree_id_arr];
 
-        if !groth16_verify(&proof_a, &proof_b, &proof_c, &public_inputs) {
+        if !groth16_verify(env, &proof_a, &proof_b, &proof_c, &public_inputs) {
             panic_with_error!(env, RangeProofError::InvalidProof);
         }
 
@@ -569,21 +560,12 @@ impl ZkRangeVerifier {
     fn validate_proof_inputs(
         env: &Env,
         proof: &RangeProof,
-        inputs: &RangeProofInputs,
+        _inputs: &RangeProofInputs,
         _proof_id: &BytesN<32>,
     ) {
-        let commitment_arr = Self::bytes32_to_array(&inputs.height_commitment);
-        let range_hash_arr = Self::bytes32_to_array(&inputs.range_hash);
-        let tree_id_arr = Self::bytes32_to_array(&inputs.tree_id);
-
-        if !is_valid_field_element(&commitment_arr)
-            || !is_valid_field_element(&range_hash_arr)
-            || !is_valid_field_element(&tree_id_arr)
-        {
-            panic_with_error!(env, RangeProofError::InvalidFieldElement);
-        }
-
-        // Validate G1/G2 points in proof
+        // Public inputs are 32-byte hashes/identifiers reduced modulo the
+        // BN254 scalar field by the host; they are not constrained to < p.
+        // Validate proof point coordinates before invoking host precompiles.
         let proof_a = Self::bytes64_to_array(&proof.a);
         let proof_b = Self::bytes128_to_array(&proof.b);
         let proof_c = Self::bytes64_to_array(&proof.c);
@@ -662,6 +644,7 @@ impl ZkRangeVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::groth16::test_fixtures::{ProofFixture, RANGE_0, RANGE_1, RANGE_2};
     use soroban_sdk::{testutils::Address as _, Address, BytesN, Env};
 
     // ── Setup helpers ─────────────────────────────────────────────────────────
@@ -676,19 +659,46 @@ mod tests {
         (env, admin, client)
     }
 
-    /// Returns a valid proof with field elements safely below BN254_P.
-    fn valid_proof(env: &Env) -> RangeProof {
-        let mut a = [0x10u8; 64];
-        a[0] = 0x10;
-        let mut b = [0x10u8; 128];
-        b[0] = 0x10;
-        let mut c = [0x10u8; 64];
-        c[0] = 0x10;
-        RangeProof {
-            a: BytesN::from_array(env, &a),
-            b: BytesN::from_array(env, &b),
-            c: BytesN::from_array(env, &c),
+    fn fixture(which: u8) -> &'static ProofFixture {
+        match which {
+            0 => &RANGE_0,
+            1 => &RANGE_1,
+            _ => &RANGE_2,
         }
+    }
+
+    fn proof_from_fixture(env: &Env, which: u8) -> RangeProof {
+        let f = fixture(which);
+        RangeProof {
+            a: BytesN::from_array(env, &f.a),
+            b: BytesN::from_array(env, &f.b),
+            c: BytesN::from_array(env, &f.c),
+        }
+    }
+
+    fn tree_id_for_fixture(env: &Env, which: u8) -> BytesN<32> {
+        let mut arr = [0x10u8; 32];
+        arr[31] = match which {
+            0 => 30,
+            1 => 40,
+            _ => 41,
+        };
+        BytesN::from_array(env, &arr)
+    }
+
+    fn inputs_for_fixture(env: &Env, which: u8, range_hash: &BytesN<32>) -> RangeProofInputs {
+        let mut commitment = [0x12u8; 32];
+        commitment[31] = which + 1;
+        RangeProofInputs {
+            height_commitment: BytesN::from_array(env, &commitment),
+            range_hash: range_hash.clone(),
+            tree_id: tree_id_for_fixture(env, which),
+        }
+    }
+
+    /// Returns a real Groth16 range proof fixture.
+    fn valid_proof(env: &Env) -> RangeProof {
+        proof_from_fixture(env, 0)
     }
 
     /// Returns an invalid proof (zero G1 points fail is_valid_g1).
@@ -731,7 +741,7 @@ mod tests {
 
     #[test]
     fn test_initialize_sets_admin() {
-        let (env, _, client) = setup();
+        let (_, _, client) = setup();
         assert!(!client.is_paused());
     }
 
@@ -761,7 +771,6 @@ mod tests {
         let tid = tree_id(&env, 2);
         client.register_tree(&tid, &200, &10_000);
         let config = client.get_tree_config(&tid).unwrap();
-        // Verify the stored hash matches what compute_range_hash would produce
         let expected = client.compute_range_hash(&200, &10_000);
         assert_eq!(config.range_hash, expected);
     }
@@ -793,7 +802,6 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #10)")]
     fn test_register_tree_below_global_min_panics() {
         let (env, _, client) = setup();
-        // min < MIN_HEIGHT_MM (10)
         client.register_tree(&tree_id(&env, 6), &5, &5000);
     }
 
@@ -801,7 +809,6 @@ mod tests {
     #[should_panic(expected = "Error(Contract, #10)")]
     fn test_register_tree_above_global_max_panics() {
         let (env, _, client) = setup();
-        // max > MAX_HEIGHT_MM (50_000)
         client.register_tree(&tree_id(&env, 7), &100, &60_000);
     }
 
@@ -840,7 +847,7 @@ mod tests {
 
     #[test]
     fn test_pause_and_unpause() {
-        let (env, _, client) = setup();
+        let (_, _, client) = setup();
         assert!(!client.is_paused());
         client.pause();
         assert!(client.is_paused());
@@ -869,22 +876,19 @@ mod tests {
     fn test_submit_growth_proof_success() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        let tid = tree_id(&env, 30);
+        let tid = tree_id_for_fixture(&env, 0);
         client.register_tree(&tid, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
-        let proof = valid_proof(&env);
+        let proof = proof_from_fixture(&env, 0);
         let pid = proof_id(&env, 30);
-        let inputs = build_inputs(&env, &tid, &rh, 30);
+        let inputs = inputs_for_fixture(&env, 0, &rh);
 
         client.submit_growth_proof(&oracle, &proof, &inputs, &pid);
 
-        // Record stored
         let record = client.get_growth_record(&tid).unwrap();
         assert_eq!(record.height_commitment, inputs.height_commitment);
         assert_eq!(record.proof_id, pid);
-
-        // Nullifier spent
         assert!(client.is_proof_spent(&pid));
     }
 
@@ -893,18 +897,16 @@ mod tests {
     fn test_replay_same_proof_id_panics() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        let tid = tree_id(&env, 31);
+        let tid = tree_id_for_fixture(&env, 0);
         client.register_tree(&tid, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
-        let proof = valid_proof(&env);
+        let proof = proof_from_fixture(&env, 0);
         let pid = proof_id(&env, 31);
-        let inputs1 = build_inputs(&env, &tid, &rh, 31);
-        let inputs2 = build_inputs(&env, &tid, &rh, 32);
+        let inputs = inputs_for_fixture(&env, 0, &rh);
 
-        client.submit_growth_proof(&oracle, &proof, &inputs1, &pid);
-        // Same proof_id second time
-        client.submit_growth_proof(&oracle, &proof, &inputs2, &pid);
+        client.submit_growth_proof(&oracle, &proof, &inputs, &pid);
+        client.submit_growth_proof(&oracle, &proof, &inputs, &pid);
     }
 
     #[test]
@@ -912,13 +914,13 @@ mod tests {
     fn test_invalid_proof_rejected() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        let tid = tree_id(&env, 32);
+        let tid = tree_id_for_fixture(&env, 0);
         client.register_tree(&tid, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
         let bad = invalid_proof(&env);
-        let inputs = build_inputs(&env, &tid, &rh, 33);
-        client.submit_growth_proof(&oracle, &bad, &inputs, &proof_id(&env, 33));
+        let inputs = inputs_for_fixture(&env, 0, &rh);
+        client.submit_growth_proof(&oracle, &bad, &inputs, &proof_id(&env, 32));
     }
 
     #[test]
@@ -926,14 +928,13 @@ mod tests {
     fn test_wrong_range_hash_panics() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        let tid = tree_id(&env, 34);
+        let tid = tree_id_for_fixture(&env, 0);
         client.register_tree(&tid, &100, &5000);
 
-        // Build inputs with a mismatched range_hash
         let wrong_rh = client.compute_range_hash(&200, &8000);
-        let proof = valid_proof(&env);
-        let inputs = build_inputs(&env, &tid, &wrong_rh, 34);
-        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 34));
+        let proof = proof_from_fixture(&env, 0);
+        let inputs = inputs_for_fixture(&env, 0, &wrong_rh);
+        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 33));
     }
 
     #[test]
@@ -941,26 +942,24 @@ mod tests {
     fn test_unregistered_tree_proof_panics() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        // No register_tree call
-        let tid = tree_id(&env, 35);
         let rh = client.compute_range_hash(&100, &5000);
-        let proof = valid_proof(&env);
-        let inputs = build_inputs(&env, &tid, &rh, 35);
-        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 35));
+        let proof = proof_from_fixture(&env, 0);
+        let inputs = inputs_for_fixture(&env, 0, &rh);
+        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 34));
     }
 
     #[test]
     fn test_different_trees_can_each_have_proof() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
+        let rh = client.compute_range_hash(&100, &5000);
 
-        for seed in 40u8..43u8 {
-            let tid = tree_id(&env, seed);
+        for which in 0u8..3u8 {
+            let tid = tree_id_for_fixture(&env, which);
             client.register_tree(&tid, &100, &5000);
-            let rh = client.compute_range_hash(&100, &5000);
-            let proof = valid_proof(&env);
-            let inputs = build_inputs(&env, &tid, &rh, seed);
-            client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, seed));
+            let proof = proof_from_fixture(&env, which);
+            let inputs = inputs_for_fixture(&env, which, &rh);
+            client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 40 + which));
             assert!(client.get_growth_record(&tid).is_some());
         }
     }
@@ -969,20 +968,18 @@ mod tests {
     fn test_latest_proof_overwrites_previous_growth_record() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-        let tid = tree_id(&env, 50);
+        let tid = tree_id_for_fixture(&env, 0);
         client.register_tree(&tid, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
-        let proof = valid_proof(&env);
-        let inputs1 = build_inputs(&env, &tid, &rh, 50);
-        let inputs2 = build_inputs(&env, &tid, &rh, 51);
+        let proof = proof_from_fixture(&env, 0);
+        let inputs = inputs_for_fixture(&env, 0, &rh);
 
-        client.submit_growth_proof(&oracle, &proof, &inputs1, &proof_id(&env, 50));
-        client.submit_growth_proof(&oracle, &proof, &inputs2, &proof_id(&env, 51));
+        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 50));
+        client.submit_growth_proof(&oracle, &proof, &inputs, &proof_id(&env, 51));
 
         let record = client.get_growth_record(&tid).unwrap();
-        // Second proof's commitment should be stored
-        assert_eq!(record.height_commitment, inputs2.height_commitment);
+        assert_eq!(record.height_commitment, inputs.height_commitment);
         assert_eq!(record.proof_id, proof_id(&env, 51));
     }
 
@@ -990,7 +987,7 @@ mod tests {
 
     #[test]
     fn test_compute_range_hash_is_deterministic() {
-        let (env, _, client) = setup();
+        let (_, _, client) = setup();
         let h1 = client.compute_range_hash(&100, &5000);
         let h2 = client.compute_range_hash(&100, &5000);
         assert_eq!(h1, h2);
@@ -998,7 +995,7 @@ mod tests {
 
     #[test]
     fn test_compute_range_hash_different_bounds_differ() {
-        let (env, _, client) = setup();
+        let (_, _, client) = setup();
         let h1 = client.compute_range_hash(&100, &5000);
         let h2 = client.compute_range_hash(&200, &5000);
         let h3 = client.compute_range_hash(&100, &6000);
@@ -1013,26 +1010,26 @@ mod tests {
     fn test_batch_submit_three_proofs_success() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
+        let rh = client.compute_range_hash(&100, &5000);
 
         let mut proofs = soroban_sdk::vec![&env];
         let mut inputs_vec = soroban_sdk::vec![&env];
         let mut pids = soroban_sdk::vec![&env];
 
-        for seed in 60u8..63u8 {
-            let tid = tree_id(&env, seed);
+        for which in 0u8..3u8 {
+            let tid = tree_id_for_fixture(&env, which);
             client.register_tree(&tid, &100, &5000);
-            let rh = client.compute_range_hash(&100, &5000);
-            proofs.push_back(valid_proof(&env));
-            inputs_vec.push_back(build_inputs(&env, &tid, &rh, seed));
-            pids.push_back(proof_id(&env, seed));
+            proofs.push_back(proof_from_fixture(&env, which));
+            inputs_vec.push_back(inputs_for_fixture(&env, which, &rh));
+            pids.push_back(proof_id(&env, 60 + which));
         }
 
         client.batch_submit_growth_proofs(&oracle, &proofs, &inputs_vec, &pids);
 
-        for seed in 60u8..63u8 {
-            let tid = tree_id(&env, seed);
+        for which in 0u8..3u8 {
+            let tid = tree_id_for_fixture(&env, which);
             assert!(client.get_growth_record(&tid).is_some());
-            assert!(client.is_proof_spent(&proof_id(&env, seed)));
+            assert!(client.is_proof_spent(&proof_id(&env, 60 + which)));
         }
     }
 
@@ -1070,58 +1067,34 @@ mod tests {
     fn test_batch_one_invalid_proof_aborts_all() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-
-        // Register two trees
-        let tid1 = tree_id(&env, 80);
-        let tid2 = tree_id(&env, 81);
-        client.register_tree(&tid1, &100, &5000);
-        client.register_tree(&tid2, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
-        let proofs = soroban_sdk::vec![
-            &env,
-            valid_proof(&env),
-            invalid_proof(&env) // this will fail
-        ];
+        let proofs = soroban_sdk::vec![&env, proof_from_fixture(&env, 0), invalid_proof(&env)];
         let inputs_vec = soroban_sdk::vec![
             &env,
-            build_inputs(&env, &tid1, &rh, 80),
-            build_inputs(&env, &tid2, &rh, 81)
+            inputs_for_fixture(&env, 0, &rh),
+            inputs_for_fixture(&env, 1, &rh)
         ];
         let pids = soroban_sdk::vec![&env, proof_id(&env, 80), proof_id(&env, 81)];
 
         client.batch_submit_growth_proofs(&oracle, &proofs, &inputs_vec, &pids);
     }
 
-    /// Atomicity: a batch with a valid first proof and invalid second proof must
-    /// reject the entire batch.  We verify this by checking the validation-phase
-    /// panic occurs before any state is written (the invalid proof is detected
-    /// during the validate-all pass, which runs before the write pass).
     #[test]
     #[should_panic(expected = "Error(Contract, #6)")]
     fn test_batch_atomicity_no_partial_writes() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
-
-        let tid1 = tree_id(&env, 82);
-        let tid2 = tree_id(&env, 83);
-        client.register_tree(&tid1, &100, &5000);
-        client.register_tree(&tid2, &100, &5000);
         let rh = client.compute_range_hash(&100, &5000);
 
-        let proofs = soroban_sdk::vec![
-            &env,
-            valid_proof(&env),
-            invalid_proof(&env) // detected in validation phase → full batch rejected
-        ];
+        let proofs = soroban_sdk::vec![&env, proof_from_fixture(&env, 0), invalid_proof(&env)];
         let inputs_vec = soroban_sdk::vec![
             &env,
-            build_inputs(&env, &tid1, &rh, 82),
-            build_inputs(&env, &tid2, &rh, 83)
+            inputs_for_fixture(&env, 0, &rh),
+            inputs_for_fixture(&env, 1, &rh)
         ];
         let pids = soroban_sdk::vec![&env, proof_id(&env, 82), proof_id(&env, 83)];
 
-        // This panics before any state is written because validate-all runs first
         client.batch_submit_growth_proofs(&oracle, &proofs, &inputs_vec, &pids);
     }
 
@@ -1130,17 +1103,15 @@ mod tests {
     fn test_batch_too_large_panics() {
         let (env, _, client) = setup();
         let oracle = Address::generate(&env);
+        let rh = client.compute_range_hash(&100, &5000);
 
         let mut proofs = soroban_sdk::vec![&env];
         let mut inputs_vec = soroban_sdk::vec![&env];
         let mut pids = soroban_sdk::vec![&env];
 
-        // Register MAX_BATCH_RANGE + 1 trees
         for seed in 90u8..(90 + MAX_BATCH_RANGE as u8 + 1) {
             let tid = tree_id(&env, seed);
-            client.register_tree(&tid, &100, &5000);
-            let rh = client.compute_range_hash(&100, &5000);
-            proofs.push_back(valid_proof(&env));
+            proofs.push_back(proof_from_fixture(&env, 0));
             inputs_vec.push_back(build_inputs(&env, &tid, &rh, seed));
             pids.push_back(proof_id(&env, seed));
         }

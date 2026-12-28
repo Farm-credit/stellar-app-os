@@ -85,17 +85,10 @@ pub enum EscrowError {
     // ── Pausable interface ─────────────────────────────────────────────────
     Paused = 22,
     NotPaused = 23,
-    InsufficientDonation = 8,
-    NoPlantersAvailable = 9,
-    InvalidSpecies = 10,
-    TreeRegistryNotSet = 11,
-    PlanterRegistryNotSet = 12,
-    TreeMintingFailed = 13,
-    PlatformFeeBpsOutOfRange = 14,
-    PlatformFeeTreasuryNotSet = 15,
-    UnauthorizedAdmin = 16,
-    BatchEmpty = 17,
-    BatchTooLarge = 18,
+    BatchEmpty = 24,
+    BatchTooLarge = 25,
+    BatchAmountMismatch = 26,
+    BatchMixedTokens = 27,
 }
 
 #[contracttype]
@@ -120,6 +113,19 @@ pub struct EscrowRecord {
     pub is_anonymous: bool,
     pub has_insurance: bool,
     pub insurance_fee: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SponsorshipRequest {
+    /// Planter who receives the escrow release.
+    pub planter: Address,
+    /// Unique tree identifier to fund.
+    pub tree_id: u64,
+    /// Token contract used for this sponsorship.
+    pub token: Address,
+    /// Gross amount held for the tree.
+    pub amount: i128,
 }
 
 #[contract]
@@ -245,6 +251,88 @@ impl Escrow {
         amount: i128,
     ) {
         Self::deposit_internal(env, sponsor, planter, tree_id, token, amount, true);
+    }
+
+    /// Funds multiple trees in one atomic transaction.
+    ///
+    /// All requests must use the same token and `total_amount` must equal the
+    /// checked sum of their individual amounts. A failed validation, transfer,
+    /// duplicate tree, or storage write reverts the complete transaction.
+    pub fn batch_sponsor(
+        env: Env,
+        sponsor: Address,
+        requests: Vec<SponsorshipRequest>,
+        total_amount: i128,
+    ) -> Vec<u64> {
+        Self::assert_not_paused(&env);
+        sponsor.require_auth();
+        if requests.is_empty() {
+            panic_with_error!(&env, EscrowError::BatchEmpty);
+        }
+        if requests.len() > 64 {
+            panic_with_error!(&env, EscrowError::BatchTooLarge);
+        }
+        if total_amount <= 0 {
+            panic_with_error!(&env, EscrowError::AmountMustBePositive);
+        }
+
+        let first = requests.get(0).unwrap();
+        let mut sum = 0i128;
+        for request in requests.iter() {
+            if request.amount <= 0 {
+                panic_with_error!(&env, EscrowError::AmountMustBePositive);
+            }
+            if request.token != first.token {
+                panic_with_error!(&env, EscrowError::BatchMixedTokens);
+            }
+            if env.storage().persistent().has(&Self::escrow_key(&env, request.tree_id)) {
+                panic_with_error!(&env, EscrowError::EscrowAlreadyFunded);
+            }
+            sum = sum.checked_add(request.amount).unwrap_or_else(|| {
+                panic_with_error!(&env, EscrowError::BatchAmountMismatch)
+            });
+        }
+        if sum != total_amount {
+            panic_with_error!(&env, EscrowError::BatchAmountMismatch);
+        }
+
+        token::Client::new(&env, &first.token).transfer(
+            &sponsor,
+            &env.current_contract_address(),
+            &total_amount,
+        );
+
+        let now = env.ledger().timestamp();
+        let mut tree_ids = Vec::new(&env);
+        for request in requests.iter() {
+            let key = Self::escrow_key(&env, request.tree_id);
+            env.storage().persistent().set(
+                &key,
+                &EscrowRecord {
+                    sponsor: Some(sponsor.clone()),
+                    planter: request.planter.clone(),
+                    token: request.token.clone(),
+                    amount: request.amount,
+                    deposit_time: now,
+                    status: EscrowStatus::Pending,
+                    species: None,
+                    region: None,
+                    is_anonymous: false,
+                    has_insurance: false,
+                    insurance_fee: 0,
+                },
+            );
+            tree_ids.push_back(request.tree_id);
+            env.events().publish(
+                (symbol_short!("FundsDep"), request.tree_id),
+                (sponsor.clone(), request.token, request.amount),
+            );
+        }
+        env.events().publish(
+            (symbol_short!("BatchSpn"),),
+            (sponsor, tree_ids.len(), total_amount),
+        );
+        tree_ids
     }
 
     fn deposit_internal(

@@ -17,6 +17,7 @@ import {
 import { buildRetirementTransaction } from '@/lib/stellar/retire';
 import { submitTransaction } from '@/lib/stellar/transaction';
 import { signTransactionWithAlbedo, signTransactionWithFreighter } from '@/lib/stellar/signing';
+import { recordCreditInventoryChange } from '@/lib/api/creditInventory';
 import type { RetirementSelection, RetirementTransactionStatus } from '@/lib/types/retire';
 
 function getInitialIdempotencyKey(): string {
@@ -124,6 +125,17 @@ function RetireConfirmContent(): JSX.Element {
       const hash = await submitTransaction(signedXdr, wallet.network);
       setTransactionHash(hash);
       setStatus('success');
+
+      try {
+        await recordCreditInventoryChange({
+          projectId: selection.projectId,
+          quantity: selection.quantity,
+          transactionHash: hash,
+          type: 'retirement',
+        });
+      } catch (inventoryError) {
+        console.warn('Failed to record retirement inventory change', inventoryError);
+      }
 
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('portfolio_refresh', `${Date.now()}`);

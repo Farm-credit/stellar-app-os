@@ -8,6 +8,9 @@ import {
   CameraOff,
   Info,
   Ruler,
+  RotateCcw,
+  RotateCw,
+  Share2,
   Sparkles,
   TreePine,
   Wind,
@@ -22,6 +25,8 @@ import {
 } from '@/lib/ar/projection';
 import type { ARCameraStatus, TreeARProjection } from '@/lib/types/tree-ar';
 import { cn } from '@/lib/utils';
+import { getARAssetForSpecies } from '@/components/ar/arSpeciesData';
+import { ProceduralTreeCanvas } from './ProceduralTreeCanvas';
 
 interface ARTreeViewerProps {
   projection: TreeARProjection;
@@ -96,13 +101,21 @@ function Metric({ icon: Icon, label, value }: { icon: LucideIcon; label: string;
 export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTreeViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const modelCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [cameraStatus, setCameraStatus] = useState<ARCameraStatus>('idle');
   const [year, setYear] = useState(projection.defaultYear);
   const [tilt, setTilt] = useState(0);
   const [captured, setCaptured] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
+  const [modelRotation, setModelRotation] = useState(0);
 
   const activeYear = useMemo(() => projectionYearAt(projection, year), [projection, year]);
+  const speciesModel = useMemo(
+    () => getARAssetForSpecies(projection.species),
+    [projection.species]
+  );
 
   const stopCamera = useCallback(() => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -154,26 +167,64 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
     return () => window.removeEventListener('deviceorientation', handleOrientation);
   }, []);
 
-  const handleCapture = useCallback(() => {
+  const handleCapture = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || cameraStatus !== 'active') return;
+    const viewport = viewportRef.current;
+    if (!video || !viewport || cameraStatus !== 'active') return;
 
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth || 720;
-      canvas.height = video.videoHeight || 1280;
+      const viewportRect = viewport.getBoundingClientRect();
+      const pixelRatio = 2;
+      canvas.width = Math.round((viewportRect.width || video.videoWidth || 720) * pixelRatio);
+      canvas.height = Math.round((viewportRect.height || video.videoHeight || 1280) * pixelRatio);
       const context = canvas.getContext('2d');
-      if (!context) return;
+      if (!context) throw new Error('Screenshot canvas is unavailable.');
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const link = document.createElement('a');
-      link.href = canvas.toDataURL('image/png');
-      link.download = `${projection.treeId}-year-${activeYear.year}.png`;
-      link.click();
+      const modelCanvas = modelCanvasRef.current;
+      if (modelCanvas) {
+        const modelRect = modelCanvas.getBoundingClientRect();
+        const x = ((modelRect.left - viewportRect.left) / (viewportRect.width || 1)) * canvas.width;
+        const y = ((modelRect.top - viewportRect.top) / (viewportRect.height || 1)) * canvas.height;
+        const width = (modelRect.width / (viewportRect.width || 1)) * canvas.width;
+        const height = (modelRect.height / (viewportRect.height || 1)) * canvas.height;
+        context.drawImage(modelCanvas, x, y, width, height);
+      }
+      context.fillStyle = 'rgba(2, 6, 23, 0.72)';
+      context.fillRect(0, 0, canvas.width, 52 * pixelRatio);
+      context.fillStyle = '#ffffff';
+      context.font = `600 ${16 * pixelRatio}px sans-serif`;
+      context.fillText(
+        `${projection.species} · ${projection.treeId} · Year ${activeYear.year}`,
+        16 * pixelRatio,
+        33 * pixelRatio
+      );
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((result) => {
+          if (result) resolve(result);
+          else reject(new Error('Could not encode the AR screenshot.'));
+        }, 'image/png');
+      });
+      const file = new File([blob], `${projection.treeId}-year-${activeYear.year}.png`, {
+        type: 'image/png',
+      });
+      if (navigator.share && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ title: `My ${projection.species} tree in AR`, files: [file] });
+      } else {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = file.name;
+        link.click();
+        URL.revokeObjectURL(link.href);
+      }
       setCaptured(true);
-    } catch {
-      setCameraStatus('error');
+      setCaptureError(null);
+    } catch (error) {
+      setCaptureError(
+        error instanceof Error ? error.message : 'Could not create a shareable AR screenshot.'
+      );
     }
-  }, [activeYear.year, cameraStatus, projection.treeId]);
+  }, [activeYear.year, cameraStatus, projection.species, projection.treeId]);
 
   const personBarPx = 90;
   const treeBarPx = Math.max(
@@ -209,7 +260,10 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
         </Text>
       </header>
 
-      <div className="relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-border bg-slate-950">
+      <div
+        ref={viewportRef}
+        className="relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-border bg-slate-950"
+      >
         <video
           ref={videoRef}
           autoPlay
@@ -242,8 +296,14 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
           className="absolute inset-x-0 bottom-[14%] flex items-end justify-center transition-all duration-500 ease-out"
           style={{ height: overlayHeight, transform: `rotate(${tilt}deg)` }}
         >
-          <div style={{ height: overlayHeight, width: overlayWidth }}>
-            <TreeSilhouette species={projection.species} year={activeYear.year} />
+          <div className="relative" style={{ height: overlayHeight, width: overlayWidth }}>
+            <ProceduralTreeCanvas
+              species={projection.species}
+              scale={activeYear.scale}
+              rotation={modelRotation}
+              canvasRef={modelCanvasRef}
+              fallback={<TreeSilhouette species={projection.species} year={activeYear.year} />}
+            />
           </div>
         </div>
 
@@ -270,6 +330,11 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
               Studio preview — point your camera at the room to place the tree
             </span>
           ) : null}
+          <span className="self-start rounded-full bg-slate-950/70 px-3 py-1 text-xs text-emerald-200 backdrop-blur">
+            {speciesModel
+              ? `3D species model · ${speciesModel.name}`
+              : '3D species preview · generic tree'}
+          </span>
         </div>
 
         <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-2 p-3">
@@ -304,7 +369,7 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
           disabled={cameraStatus !== 'active'}
           className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60"
         >
-          <Camera className="h-4 w-4" aria-hidden />
+          <Share2 className="h-4 w-4" aria-hidden />
           Capture photo
         </button>
 
@@ -317,6 +382,22 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
             Stop camera
           </button>
         ) : null}
+        <button
+          type="button"
+          onClick={() => setModelRotation((current) => (current - 25 + 360) % 360)}
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
+          aria-label="Rotate 3D tree left"
+        >
+          <RotateCcw className="h-4 w-4" aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={() => setModelRotation((current) => (current + 25) % 360)}
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium transition-colors hover:bg-muted"
+          aria-label="Rotate 3D tree right"
+        >
+          <RotateCw className="h-4 w-4" aria-hidden />
+        </button>
       </div>
 
       <p
@@ -331,7 +412,12 @@ export function ARTreeViewer({ projection, backHref = '/dashboard/trees' }: ARTr
 
       {captured ? (
         <p role="status" className="mt-1 text-sm text-stellar-green">
-          Photo saved — check your downloads.
+          AR image shared or saved successfully.
+        </p>
+      ) : null}
+      {captureError ? (
+        <p role="alert" className="mt-1 text-sm text-destructive">
+          {captureError}
         </p>
       ) : null}
 

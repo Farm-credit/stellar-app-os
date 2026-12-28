@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Button } from '@/components/atoms/Button';
 import { Input } from '@/components/atoms/Input';
 import { Text } from '@/components/atoms/Text';
@@ -13,14 +13,14 @@ import type { CarbonProject } from '@/lib/types/carbon';
 import type { MetadataStorageType } from '@/lib/types/carbon';
 import { Building2, Leaf, ExternalLink, AlertCircle, CheckCircle2 } from 'lucide-react';
 
-const PRICE_PER_TOKEN = 15; // USDC per carbon credit token
-
 interface BulkPurchaseFormProps {
   projects: CarbonProject[];
+  onPurchaseSuccess?: (transactionHash: string) => void;
 }
 
-export function BulkPurchaseForm({ projects }: BulkPurchaseFormProps) {
+export function BulkPurchaseForm({ projects, onPurchaseSuccess }: BulkPurchaseFormProps) {
   const { state, submit, reset, isProcessing, wallet } = useBulkPurchase();
+  const notifiedHashRef = useRef<string | null>(null);
 
   // Order fields
   const [projectId, setProjectId] = useState('');
@@ -35,17 +35,43 @@ export function BulkPurchaseForm({ projects }: BulkPurchaseFormProps) {
 
   const parsedQty = parseInt(quantity, 10);
   const isValidQty = !isNaN(parsedQty) && parsedQty >= BULK_PURCHASE_MIN_QUANTITY;
-  const totalPrice = isValidQty ? parsedQty * PRICE_PER_TOKEN : 0;
   const selectedProject = projects.find((p) => p.id === projectId);
+  const totalPrice = isValidQty && selectedProject ? parsedQty * selectedProject.pricePerTon : 0;
 
-  const validateQuantity = useCallback((value: string) => {
-    const n = parseInt(value, 10);
-    if (!value) return setQuantityError('');
-    if (isNaN(n) || n <= 0) return setQuantityError('Enter a valid number');
-    if (n < BULK_PURCHASE_MIN_QUANTITY)
-      return setQuantityError(`Minimum is ${BULK_PURCHASE_MIN_QUANTITY.toLocaleString()} tokens`);
-    setQuantityError('');
-  }, []);
+  const validateQuantity = useCallback(
+    (value: string, project: CarbonProject | undefined = selectedProject) => {
+      const n = parseInt(value, 10);
+      if (!value) return setQuantityError('');
+      if (isNaN(n) || n <= 0) return setQuantityError('Enter a valid number');
+      if (n < BULK_PURCHASE_MIN_QUANTITY)
+        return setQuantityError(`Minimum is ${BULK_PURCHASE_MIN_QUANTITY.toLocaleString()} tokens`);
+      if (project && n > project.availableSupply)
+        return setQuantityError(
+          `Maximum available is ${project.availableSupply.toLocaleString()} tokens`
+        );
+      setQuantityError('');
+    },
+    [selectedProject]
+  );
+
+  useEffect(() => {
+    if (
+      state.status === 'success' &&
+      state.transactionHash &&
+      notifiedHashRef.current !== state.transactionHash
+    ) {
+      notifiedHashRef.current = state.transactionHash;
+      onPurchaseSuccess?.(state.transactionHash);
+    }
+  }, [state.status, state.transactionHash, onPurchaseSuccess]);
+
+  const handleProjectChange = (nextProjectId: string) => {
+    setProjectId(nextProjectId);
+    validateQuantity(
+      quantity,
+      projects.find((project) => project.id === nextProjectId)
+    );
+  };
 
   const metadataRequired = storageType !== 'none';
   const metadataValid =
@@ -53,8 +79,11 @@ export function BulkPurchaseForm({ projects }: BulkPurchaseFormProps) {
 
   const canSubmit =
     !!wallet &&
-    !!projectId &&
+    !!selectedProject &&
+    !selectedProject.isOutOfStock &&
     isValidQty &&
+    parsedQty <= selectedProject.availableSupply &&
+    totalPrice > 0 &&
     !quantityError &&
     metadataValid &&
     !isProcessing &&
@@ -134,7 +163,7 @@ export function BulkPurchaseForm({ projects }: BulkPurchaseFormProps) {
             <select
               id="project-select"
               value={projectId}
-              onChange={(e) => setProjectId(e.target.value)}
+              onChange={(e) => handleProjectChange(e.target.value)}
               className="flex h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue disabled:opacity-50"
               disabled={isProcessing}
               aria-required="true"
@@ -186,10 +215,15 @@ export function BulkPurchaseForm({ projects }: BulkPurchaseFormProps) {
           </div>
 
           {/* Price summary */}
-          {isValidQty && (
+          {isValidQty && selectedProject && (
             <div className="rounded-lg bg-muted/50 px-4 py-3 flex justify-between items-center">
               <Text className="text-muted-foreground">
-                Total ({parsedQty.toLocaleString()} × ${PRICE_PER_TOKEN} USDC)
+                Total ({parsedQty.toLocaleString()} × $
+                {selectedProject.pricePerTon.toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}{' '}
+                USDC)
               </Text>
               <Text className="text-stellar-green">${totalPrice.toLocaleString()} USDC</Text>
             </div>

@@ -39,10 +39,8 @@ import {
   type PortfolioSourceContext,
   type SourcePosition,
 } from '@/lib/api/offset-aggregation';
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
 import { getPool } from '@/lib/db/client';
 import logger from '@/lib/logger';
-import type { CarbonProject } from '@/lib/types/carbon';
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -178,19 +176,30 @@ export function mapRetirementRow(row: LedgerRetirementRow): LedgerRetirement {
   };
 }
 
-const CATALOGUE_BY_ID = new Map<string, CarbonProject>(
-  mockCarbonProjects.map((project) => [project.id, project])
-);
+/**
+ * Project metadata row aggregated from PostgreSQL tables (`retirement_receipts`,
+ * `auctions`, and `indexed_transactions`) for projects without a buyer-local
+ * retirement receipt.
+ */
+export interface LedgerProjectCatalogueRow {
+  project_id: string;
+  project_name: string | null;
+  project_type: string | null;
+  project_location: string | null;
+  vintage_year: number | null;
+  co_benefits: unknown;
+  verification_status?: string | null;
+}
 
 /**
  * Resolves display metadata for every project the buyer has ever touched.
  *
  * Retirement receipts copy the project details at retirement time so later
- * project edits cannot rewrite history, so they win over the catalogue; the
+ * project edits cannot rewrite history, so they win over the DB catalogue; the
  * most recent receipt is used because it reflects the project as it stood at
- * the last surrender. The catalogue is consulted for projects that were never
- * retired, and for metadata the receipts do not carry — most importantly the
- * registry platform, which receipts do not record.
+ * the last surrender. The optional `projectCatalogue` (loaded from PostgreSQL)
+ * is consulted for projects that were never retired by this buyer, and for
+ * metadata the receipts do not carry.
  *
  * Co-benefits are unioned across every receipt, so a benefit claimed against
  * the project at any retirement is still reported, falling back to the
@@ -198,7 +207,8 @@ const CATALOGUE_BY_ID = new Map<string, CarbonProject>(
  */
 export function buildProjectMetadata(
   retirements: LedgerRetirement[],
-  purchasedProjectIds: string[] = []
+  purchasedProjectIds: string[] = [],
+  projectCatalogue: Map<string, Partial<ProjectMetadata>> = new Map()
 ): Map<string, ProjectMetadata> {
   const retirementsByProject = new Map<string, LedgerRetirement[]>();
   for (const retirement of retirements) {
@@ -211,7 +221,7 @@ export function buildProjectMetadata(
   const metadata = new Map<string, ProjectMetadata>();
 
   for (const projectId of projectIds) {
-    const catalogue = CATALOGUE_BY_ID.get(projectId);
+    const catalogue = projectCatalogue.get(projectId);
     const receipts = (retirementsByProject.get(projectId) ?? [])
       .slice()
       .sort(
@@ -233,7 +243,7 @@ export function buildProjectMetadata(
       location: latest?.projectLocation ?? catalogue?.location ?? null,
       vintageYear: latest?.vintageYear ?? catalogue?.vintageYear ?? null,
       coBenefits: coBenefits.length > 0 ? coBenefits : [...(catalogue?.coBenefits ?? [])],
-      platform: normalizeOffsetPlatform(catalogue?.verificationStatus),
+      platform: catalogue?.platform ?? normalizeOffsetPlatform(undefined),
     });
   }
 
@@ -438,18 +448,119 @@ async function loadPurchases(wallet: string, to?: string): Promise<LedgerPurchas
  * receipts written earlier, and cutting those off would under-report its
  * retired tonnage.
  */
-async function loadRetirements(wallet: string, asOf?: string): Promise<LedgerRetirement[]> {
+async function loadRetirements(
+  wallet: string,
+  asOf?: string,
+  region?: string
+): Promise<LedgerRetirement[]> {
   const pool = getPool();
+  const normalizedRegion = region?.trim() || null;
   const result = await pool.query<LedgerRetirementRow>(
     `SELECT retirement_key, project_id, project_name, project_location, project_type,
             vintage_year, co_benefits, credit_amount, tx_hash, created_at, buyer_email
      FROM retirement_receipts
      WHERE buyer_wallet = $1
        AND ($2::timestamptz IS NULL OR created_at <= $2)
+       AND ($3::text IS NULL OR project_location ILIKE '%' || $3 || '%')
      ORDER BY created_at ASC`,
-    [wallet, asOf ?? null]
+    [wallet, asOf ?? null, normalizedRegion]
   );
   return result.rows.map(mapRetirementRow);
+}
+
+/**
+ * Loads project metadata from PostgreSQL (`retirement_receipts` and `auctions`)
+ * for projects referenced by purchases, avoiding any static mock catalogue.
+ */
+export async function loadProjectCatalogueFromDb(
+  projectIds: string[],
+  region?: string
+): Promise<Map<string, Partial<ProjectMetadata>>> {
+  const uniqueIds = [...new Set(projectIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  const pool = getPool();
+  const normalizedRegion = region?.trim() || null;
+  const result = await pool.query<LedgerProjectCatalogueRow>(
+    `SELECT DISTINCT ON (project_id)
+            project_id,
+            project_name,
+            project_type,
+            project_location,
+            vintage_year,
+            co_benefits
+     FROM (
+       SELECT project_id,
+              project_name,
+              project_type,
+              project_location,
+              vintage_year,
+              co_benefits,
+              created_at
+       FROM retirement_receipts
+       WHERE project_id = ANY($1::text[])
+         AND ($2::text IS NULL OR project_location ILIKE '%' || $2 || '%')
+       UNION ALL
+       SELECT project_id,
+              project_id AS project_name,
+              project_type,
+              region AS project_location,
+              NULL::int AS vintage_year,
+              '[]'::jsonb AS co_benefits,
+              created_at
+       FROM auctions
+       WHERE project_id = ANY($1::text[])
+         AND ($2::text IS NULL OR region ILIKE '%' || $2 || '%')
+     ) combined
+     ORDER BY project_id, created_at DESC`,
+    [uniqueIds, normalizedRegion]
+  );
+
+  const catalogue = new Map<string, Partial<ProjectMetadata>>();
+  for (const row of result.rows) {
+    catalogue.set(row.project_id, {
+      name: row.project_name || row.project_id,
+      type: row.project_type ?? null,
+      location: row.project_location ?? null,
+      vintageYear: toOptionalNumber(row.vintage_year),
+      coBenefits: parseCoBenefits(row.co_benefits),
+      platform: normalizeOffsetPlatform(row.verification_status ?? undefined),
+    });
+  }
+  return catalogue;
+}
+
+/**
+ * Queries `indexed_transactions` for on-chain transactions associated with the
+ * buyer wallet within an optional date window.
+ */
+export async function loadIndexedTransactionsForBuyer(
+  wallet: string,
+  from?: string,
+  to?: string
+): Promise<Array<{ txHash: string; txType: string; amount: number; createdAt: string }>> {
+  const pool = getPool();
+  const result = await pool.query<{
+    tx_hash: string;
+    tx_type: string;
+    amount: string | number | null;
+    created_at: string | Date;
+  }>(
+    `SELECT tx_hash, tx_type, amount, created_at
+     FROM indexed_transactions
+     WHERE (source_account = $1 OR destination = $1)
+       AND ($2::timestamptz IS NULL OR created_at >= $2)
+       AND ($3::timestamptz IS NULL OR created_at <= $3)
+     ORDER BY created_at ASC`,
+    [wallet, from ?? null, to ?? null]
+  );
+
+  return result.rows.map((row) => ({
+    txHash: row.tx_hash,
+    txType: row.tx_type,
+    amount: toNumber(row.amount),
+    createdAt: toIsoString(row.created_at),
+  }));
 }
 
 // ── Loader ────────────────────────────────────────────────────────────────────
@@ -466,6 +577,7 @@ export interface LoadBuyerLedgerOptions {
   account?: string;
   from?: string;
   to?: string;
+  region?: string;
   asOf?: Date;
 }
 
@@ -480,7 +592,7 @@ export async function loadBuyerLedger(options: LoadBuyerLedgerOptions): Promise<
 
   const [allPurchases, retirements] = await Promise.all([
     loadPurchases(wallet, options.to),
-    loadRetirements(wallet, options.asOf?.toISOString()),
+    loadRetirements(wallet, options.asOf?.toISOString(), options.region),
   ]);
 
   const { byPositionId, unallocatedTonnes } = allocateRetirements(allPurchases, retirements);
@@ -493,11 +605,31 @@ export async function loadBuyerLedger(options: LoadBuyerLedgerOptions): Promise<
       ? allPurchases
       : allPurchases.filter((purchase) => Date.parse(purchase.purchasedAt) >= fromTime);
 
+  const missingMetadataProjectIds = purchases
+    .map((purchase) => purchase.projectId)
+    .filter((projectId) => !retirements.some((retirement) => retirement.projectId === projectId));
+
+  let projectCatalogue = new Map<string, Partial<ProjectMetadata>>();
+  if (missingMetadataProjectIds.length > 0) {
+    try {
+      projectCatalogue = await loadProjectCatalogueFromDb(
+        missingMetadataProjectIds,
+        options.region
+      );
+    } catch (error) {
+      logger.warn('[buyer-offset-ledger] project catalogue lookup failed, using defaults', {
+        wallet,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   // Purchased projects are included so a lot that has never been retired still
-  // reports its catalogue name, registry platform, and co-benefits.
+  // reports its DB-resolved name, registry platform, and co-benefits.
   const metadata = buildProjectMetadata(
     retirements,
-    purchases.map((purchase) => purchase.projectId)
+    purchases.map((purchase) => purchase.projectId),
+    projectCatalogue
   );
 
   if (unallocatedTonnes > 0) {
@@ -507,11 +639,19 @@ export async function loadBuyerLedger(options: LoadBuyerLedgerOptions): Promise<
     });
   }
 
+  const normalizedRegion = options.region?.trim().toLowerCase();
+  const positions = purchases
+    .map((purchase) =>
+      mapPurchaseToPosition(purchase, byPositionId.get(purchase.positionId), metadata)
+    )
+    .filter((position) => {
+      if (!normalizedRegion) return true;
+      return (position.location ?? '').toLowerCase().includes(normalizedRegion);
+    });
+
   return {
     wallet,
-    positions: purchases.map((purchase) =>
-      mapPurchaseToPosition(purchase, byPositionId.get(purchase.positionId), metadata)
-    ),
+    positions,
     unallocatedRetiredTonnes: unallocatedTonnes,
   };
 }

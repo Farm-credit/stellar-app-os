@@ -75,10 +75,12 @@ export const BASE_TX_FEE_STROOPS = 3_600;
 export const PER_OP_FEE_STROOPS = 100;
 
 export function estimateIndividualFees(count: number): number {
+  if (count <= 0) return 0;
   return count * (BASE_TX_FEE_STROOPS + PER_OP_FEE_STROOPS);
 }
 
 export function estimateBatchFees(count: number): number {
+  if (count <= 0) return 0;
   // One tx with `count` payment ops: per-op fee plus one fixed overhead.
   return BASE_TX_FEE_STROOPS + count * PER_OP_FEE_STROOPS;
 }
@@ -101,6 +103,15 @@ export interface BatcherOptions {
   onFlush: (batch: PurchaseBatch) => Promise<BatchSubmissionResult>;
 }
 
+let nextBatchSeq = 0;
+
+function generateBatchId(asset: string): string {
+  nextBatchSeq = (nextBatchSeq + 1) % 1_000_000;
+  // Keep batch_id within the DB column limit (VARCHAR(120)) and collision-free
+  // even when multiple batches for the same asset are created in the same ms.
+  return `batch_${asset.slice(0, 80)}_${Date.now()}_${nextBatchSeq}`;
+}
+
 export class PurchaseBatcher {
   private pending = new Map<string, PurchaseBatch>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -120,7 +131,7 @@ export class PurchaseBatcher {
     let batch = this.pending.get(purchase.asset);
     if (!batch) {
       batch = {
-        batchId: `batch_${purchase.asset}_${Date.now()}`,
+        batchId: generateBatchId(purchase.asset),
         asset: purchase.asset,
         purchases: [],
         createdAt: Date.now(),
@@ -129,6 +140,11 @@ export class PurchaseBatcher {
       };
       this.pending.set(purchase.asset, batch);
       this.scheduleFlush(batch);
+    }
+
+    // Deduplicate identical purchaseIds within the same pending batch.
+    if (batch.purchases.some((p) => p.purchaseId === purchase.purchaseId)) {
+      return batch;
     }
 
     batch.purchases.push(purchase);
@@ -162,6 +178,17 @@ export class PurchaseBatcher {
     } finally {
       this.flushing.delete(batch.batchId);
     }
+  }
+
+  /** Flush all pending asset batches immediately and return their results. */
+  async flushAll(): Promise<BatchSubmissionResult[]> {
+    const assets = [...this.pending.keys()];
+    const results: BatchSubmissionResult[] = [];
+    for (const asset of assets) {
+      const result = await this.flush(asset);
+      if (result) results.push(result);
+    }
+    return results;
   }
 
   /** Pending count per asset — for tests/metrics. */
@@ -202,7 +229,7 @@ export function processBatchResult(
     opCount,
     feeStroops: batched,
     individualFeeStroops: individual,
-    savingsPct: Math.round(((individual - batched) / individual) * 100),
+    savingsPct: computeSavingsPct(opCount),
     results: batch.purchases.map((p) =>
       failedPurchaseIds.has(p.purchaseId)
         ? { purchaseId: p.purchaseId, status: 'failed' as const, error: 'op rejected' }

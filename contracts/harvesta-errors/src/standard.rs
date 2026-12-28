@@ -25,6 +25,12 @@
 //!   primitives a contract or an SDK client uses to build and decode codes.
 //! * [`CRATE_ERROR_RANGES`] is the machine-readable allocation table. It is
 //!   checked for disjointness at compile time via a const assertion.
+//! * The table is append-only: a crate's position is its namespace, so new
+//!   crates are added at the end to keep previously allocated blocks stable.
+//! * Variants that mean exactly the same thing in several contracts reuse the
+//!   shared registry code instead of taking a local one (see
+//!   [`crate::HarvestaError`]); everything contract-specific comes from the
+//!   owning crate's block.
 //!
 //! This module intentionally depends only on `core` so that it can be reused by
 //! contracts, off-chain tooling and TypeScript bindings generators alike.
@@ -158,6 +164,10 @@ pub const CRATE_NAMES: &[&str] = &[
     "zk-verifier",
     "impact-certificate-fractionalization",
     "planter-reputation",
+    // ── Appended allocations ─────────────────────────────────────────────────
+    // A crate's index is its namespace, so the list is append-only: sorting a
+    // new name into the middle would silently renumber every crate after it.
+    "endowment-stream",
 ];
 
 /// Number of crates covered by the standard.
@@ -237,6 +247,7 @@ pub const CRATE_ERROR_RANGES: &[(&str, ErrorRange)] = &[
     ("zk-verifier", crate_range(55)),
     ("impact-certificate-fractionalization", crate_range(56)),
     ("planter-reputation", crate_range(57)),
+    ("endowment-stream", crate_range(58)),
 ];
 
 /// Builds a globally unique `u32` error code for `crate_index` and its local code.
@@ -416,5 +427,37 @@ mod tests {
             origin_of(global_code(57, 1)),
             ErrorOrigin::Contract("planter-reputation")
         );
+    }
+
+    #[test]
+    fn endowment_stream_block_is_appended() {
+        assert_eq!(CRATE_NAMES[58], "endowment-stream");
+        let range = crate_range_by_name("endowment-stream").unwrap();
+        assert_eq!(range, crate_range(58));
+        assert_eq!(range.first, 3_866_624);
+        assert_eq!(
+            origin_of(range.first),
+            ErrorOrigin::Contract("endowment-stream")
+        );
+    }
+
+    #[test]
+    fn every_workspace_crate_has_an_allocated_block() {
+        let manifest = include_str!("../../Cargo.toml");
+        let members = manifest
+            .split("members = [")
+            .nth(1)
+            .and_then(|rest| rest.split(']').next())
+            .expect("workspace members list");
+        let mut checked = 0;
+        for name in members.split('"').skip(1).step_by(2) {
+            assert!(
+                crate_range_by_name(name).is_some(),
+                "workspace crate {} has no allocated error block",
+                name
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "no workspace members parsed");
     }
 }

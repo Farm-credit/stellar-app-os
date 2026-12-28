@@ -285,6 +285,42 @@ impl PublicSeal {
             .instance()
             .set(&DataKey::RevokedSigner(signer.clone()), &true);
 
+        // Invalidate the revoked signer's pending approvals on all open
+        // requests. Finalised requests are untouched: revocation after
+        // finalisation does not unseal.
+        let next_id: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextRequestId)
+            .unwrap_or(0);
+        let mut id = 0;
+        while id < next_id {
+            if let Some(mut request) = env
+                .storage()
+                .instance()
+                .get::<_, SealRequest>(&DataKey::Request(id))
+            {
+                if request.state == RequestState::Open
+                    && env
+                        .storage()
+                        .instance()
+                        .get::<_, bool>(&DataKey::Approval(id, signer.clone()))
+                        .unwrap_or(false)
+                {
+                    env.storage()
+                        .instance()
+                        .remove(&DataKey::Approval(id, signer.clone()));
+                    if request.approval_count > 0 {
+                        request.approval_count -= 1;
+                    }
+                    env.storage()
+                        .instance()
+                        .set(&DataKey::Request(id), &request);
+                }
+            }
+            id += 1;
+        }
+
         env.events()
             .publish((symbol_short!("SigRvke"),), (signer,));
     }
@@ -307,12 +343,17 @@ impl PublicSeal {
     ///
     /// `evidence_hash` is an opaque 32-byte content hash (e.g. IPFS CID digest).
     /// The caller must be a signer in the active policy. Returns the new request ID.
-    pub fn propose(env: Env, evidence_hash: BytesN<32>) -> u32 {
-        let caller: Address = env
+    pub fn propose(env: Env, caller: Address, evidence_hash: BytesN<32>) -> u32 {
+        caller.require_auth();
+
+        if env
             .storage()
             .instance()
-            .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::NotInitialized));
+            .get::<_, bool>(&DataKey::RevokedSigner(caller.clone()))
+            .unwrap_or(false)
+        {
+            panic_with_error!(&env, HarvestaError::NotAPolicySigner);
+        }
 
         let current_version: u32 = env
             .storage()
@@ -329,6 +370,8 @@ impl PublicSeal {
         if policy.state != PolicyState::Active {
             panic_with_error!(&env, HarvestaError::PolicySuperseded);
         }
+
+        Self::assert_signer_in_policy(&env, &caller, &policy);
 
         // Bound check on open requests.
         let open_count: u32 = env
@@ -353,7 +396,8 @@ impl PublicSeal {
             0
         };
 
-        let request = SealRequest {
+        // The proposer is a policy signer and counts as the first approval.
+        let mut request = SealRequest {
             id,
             policy_version: current_version,
             evidence_hash: evidence_hash.clone(),
@@ -361,21 +405,36 @@ impl PublicSeal {
             state: RequestState::Open,
             proposed_at: now,
             expires_at,
-            approval_count: 0,
+            approval_count: 1,
         };
 
         env.storage()
             .instance()
-            .set(&DataKey::Request(id), &request);
+            .set(&DataKey::Approval(id, caller.clone()), &true);
         env.storage()
             .instance()
             .set(&DataKey::NextRequestId, &(id + 1));
-        env.storage()
-            .instance()
-            .set(&DataKey::OpenRequestCount, &(open_count + 1));
 
         env.events()
             .publish((symbol_short!("ReqPrps"),), (id, current_version));
+
+        if policy.threshold <= 1 {
+            request.state = RequestState::Finalised;
+            env.storage()
+                .instance()
+                .set(&DataKey::Request(id), &request);
+            env.events().publish(
+                (symbol_short!("ReqFnls"),),
+                (id, current_version, request.approval_count),
+            );
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::Request(id), &request);
+            env.storage()
+                .instance()
+                .set(&DataKey::OpenRequestCount, &(open_count + 1));
+        }
 
         id
     }
@@ -384,12 +443,8 @@ impl PublicSeal {
     /// policy, must not have already approved, and must not be revoked.
     /// Approvals are idempotent — duplicate calls are rejected.
     /// When the threshold is reached, the request is atomically finalised.
-    pub fn approve(env: Env, request_id: u32) {
-        let caller: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::NotInitialized));
+    pub fn approve(env: Env, caller: Address, request_id: u32) {
+        caller.require_auth();
 
         // Check not revoked.
         let revoked: bool = env
@@ -483,12 +538,8 @@ impl PublicSeal {
 
     /// Cancel an open seal request. Only the original requester or the admin
     /// may cancel.
-    pub fn cancel(env: Env, request_id: u32) {
-        let caller: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::NotInitialized));
+    pub fn cancel(env: Env, caller: Address, request_id: u32) {
+        caller.require_auth();
 
         let mut request: SealRequest = env
             .storage()
@@ -572,6 +623,24 @@ impl PublicSeal {
             approval_count: request.approval_count,
             threshold: policy.threshold,
         }
+    }
+
+    /// Verify a sealed evidence hash against a finalised request.
+    ///
+    /// Returns `true` only when the request exists, is in `Finalised` state,
+    /// and `evidence_hash` exactly matches the hash recorded at proposal time.
+    /// Tampered metadata and non-finalised (open/cancelled) requests return
+    /// `false`. Revocation after finalisation does not unseal the request.
+    pub fn verify_seal(env: Env, request_id: u32, evidence_hash: BytesN<32>) -> bool {
+        let request: SealRequest = match env
+            .storage()
+            .instance()
+            .get(&DataKey::Request(request_id))
+        {
+            Some(r) => r,
+            None => return false,
+        };
+        request.state == RequestState::Finalised && request.evidence_hash == evidence_hash
     }
 
     /// Check whether a specific signer has approved a request.
@@ -662,9 +731,9 @@ impl PublicSeal {
 
 #[cfg(test)]
 mod tests {
-    use soroban_sdk::{testutils::Address as _, Address, Env};
+    use soroban_sdk::{testutils::Address as _, vec, Address, Env};
 
-    use crate::{PolicyState, PublicSeal, PublicSealClient, RequestState};
+    use crate::{PolicyState, PublicSeal, PublicSealClient, RequestState, MAX_POLICY_VERSIONS};
 
     struct Ctx {
         env: Env,
@@ -682,10 +751,10 @@ mod tests {
         let sa = Address::generate(&env);
         let sb = Address::generate(&env);
         let sc = Address::generate(&env);
-        let contract = env.register_contract(None, PublicSeal);
+        let contract = env.register(PublicSeal, ());
         let client = PublicSealClient::new(&env, &contract);
 
-        let signers = soroban_sdk::vec![&env, sa.clone(), sb.clone(), sc.clone()];
+        let signers = vec![&env, sa.clone(), sb.clone(), sc.clone()];
         client.initialize(&admin, &signers, &2, &3600);
 
         Ctx {
@@ -702,18 +771,19 @@ mod tests {
         soroban_sdk::BytesN::from_array(env, &[0xAB; 32])
     }
 
-    // ── Happy path ────────────────────────────────────────────────────────────
-
     #[test]
     fn test_propose_and_approve_finalises() {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
 
-        let req_id = client.propose(&hash);
+        let req_id = client.propose(&ctx.sa, &hash);
         assert_eq!(req_id, 0);
+        let open = client.get_request(&req_id);
+        assert_eq!(open.state, RequestState::Open);
+        assert_eq!(open.approval_count, 1);
 
-        client.approve(&req_id);
+        client.approve(&ctx.sb, &req_id);
 
         let snap = client.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Finalised);
@@ -729,26 +799,21 @@ mod tests {
         let sa = Address::generate(&env);
         let sb = Address::generate(&env);
         let sc = Address::generate(&env);
-        let contract = env.register_contract(None, PublicSeal);
+        let contract = env.register(PublicSeal, ());
         let client = PublicSealClient::new(&env, &contract);
 
-        let signers = soroban_sdk::vec![&env, sa.clone(), sb.clone(), sc.clone()];
+        let signers = vec![&env, sa.clone(), sb.clone(), sc.clone()];
         client.initialize(&admin, &signers, &3, &0);
 
         let hash = make_hash(&env);
-        let req_id = client.propose(&hash);
+        let req_id = client.propose(&sa, &hash);
 
-        client.approve(&req_id);
-        let snap = client.get_request(&req_id);
-        assert_eq!(snap.state, RequestState::Open);
-        assert_eq!(snap.approval_count, 1);
-
-        client.approve(&req_id);
+        client.approve(&sb, &req_id);
         let snap = client.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Open);
         assert_eq!(snap.approval_count, 2);
 
-        client.approve(&req_id);
+        client.approve(&sc, &req_id);
         let snap = client.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Finalised);
         assert_eq!(snap.approval_count, 3);
@@ -760,8 +825,8 @@ mod tests {
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
 
-        let req_id = client.propose(&hash);
-        client.cancel(&req_id);
+        let req_id = client.propose(&ctx.sa, &hash);
+        client.cancel(&ctx.sa, &req_id);
 
         let snap = client.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Cancelled);
@@ -772,12 +837,7 @@ mod tests {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
 
-        let new_signers = soroban_sdk::vec![
-            &ctx.env,
-            ctx.sa.clone(),
-            ctx.sb.clone(),
-            ctx.sc.clone()
-        ];
+        let new_signers = vec![&ctx.env, ctx.sa.clone(), ctx.sb.clone(), ctx.sc.clone()];
         client.replace_policy(&new_signers, &2, &7200);
 
         assert_eq!(client.current_policy_version(), 2);
@@ -796,10 +856,13 @@ mod tests {
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
 
-        let _req_id = client.propose(&hash);
+        let req_id = client.propose(&ctx.sa, &hash);
+        assert!(client.has_approved(&req_id, &ctx.sa));
         client.revoke_signer(&ctx.sa);
 
         assert!(client.is_signer_revoked(&ctx.sa));
+        assert!(!client.has_approved(&req_id, &ctx.sa));
+        assert_eq!(client.get_request(&req_id).approval_count, 0);
     }
 
     #[test]
@@ -808,11 +871,12 @@ mod tests {
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
 
-        let req_id = client.propose(&hash);
-        assert!(!client.has_approved(&req_id, &ctx.sa));
-
-        client.approve(&req_id);
+        let req_id = client.propose(&ctx.sa, &hash);
         assert!(client.has_approved(&req_id, &ctx.sa));
+        assert!(!client.has_approved(&req_id, &ctx.sb));
+
+        client.approve(&ctx.sb, &req_id);
+        assert!(client.has_approved(&req_id, &ctx.sb));
     }
 
     #[test]
@@ -823,10 +887,10 @@ mod tests {
         assert_eq!(client.open_request_count(), 0);
 
         let hash = make_hash(&ctx.env);
-        let req_id = client.propose(&hash);
+        let req_id = client.propose(&ctx.sa, &hash);
         assert_eq!(client.open_request_count(), 1);
 
-        client.cancel(&req_id);
+        client.cancel(&ctx.sa, &req_id);
         assert_eq!(client.open_request_count(), 0);
     }
 
@@ -836,27 +900,19 @@ mod tests {
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
 
-        let req_id = client.propose(&hash);
-        // Admin cancels (not the original requester).
-        client.cancel(&req_id);
+        let req_id = client.propose(&ctx.sa, &hash);
+        client.cancel(&ctx.admin, &req_id);
 
         let snap = client.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Cancelled);
     }
-
-    // ── Error paths ───────────────────────────────────────────────────────────
 
     #[test]
     #[should_panic(expected = "Error(Contract, #1)")]
     fn test_double_init_rejected() {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
-        let signers = soroban_sdk::vec![
-            &ctx.env,
-            ctx.sa.clone(),
-            ctx.sb.clone(),
-            ctx.sc.clone()
-        ];
+        let signers = vec![&ctx.env, ctx.sa.clone(), ctx.sb.clone(), ctx.sc.clone()];
         client.initialize(&ctx.admin, &signers, &2, &0);
     }
 
@@ -867,8 +923,8 @@ mod tests {
         env.mock_all_auths();
         let admin = Address::generate(&env);
         let sa = Address::generate(&env);
-        let contract = env.register_contract(None, PublicSeal);
-        let signers = soroban_sdk::vec![&env, sa];
+        let contract = env.register(PublicSeal, ());
+        let signers = vec![&env, sa];
         PublicSealClient::new(&env, &contract).initialize(&admin, &signers, &0, &0);
     }
 
@@ -878,8 +934,8 @@ mod tests {
         let env = Env::default();
         env.mock_all_auths();
         let admin = Address::generate(&env);
-        let contract = env.register_contract(None, PublicSeal);
-        let signers = soroban_sdk::vec![&env];
+        let contract = env.register(PublicSeal, ());
+        let signers = vec![&env];
         PublicSealClient::new(&env, &contract).initialize(&admin, &signers, &1, &0);
     }
 
@@ -890,8 +946,8 @@ mod tests {
         env.mock_all_auths();
         let admin = Address::generate(&env);
         let sa = Address::generate(&env);
-        let contract = env.register_contract(None, PublicSeal);
-        let signers = soroban_sdk::vec![&env, sa.clone(), sa];
+        let contract = env.register(PublicSeal, ());
+        let signers = vec![&env, sa.clone(), sa];
         PublicSealClient::new(&env, &contract).initialize(&admin, &signers, &1, &0);
     }
 
@@ -901,20 +957,19 @@ mod tests {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
-        let req_id = client.propose(&hash);
-        client.approve(&req_id);
-        client.approve(&req_id); // duplicate
+        let req_id = client.propose(&ctx.sa, &hash);
+        client.approve(&ctx.sa, &req_id);
     }
 
     #[test]
-    #[should_panic(expected = "Error(Contract, #110)")]
+    #[should_panic(expected = "Error(Contract, #111)")]
     fn test_cancel_finalised_rejected() {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
-        let req_id = client.propose(&hash);
-        client.approve(&req_id); // finalises
-        client.cancel(&req_id); // should panic
+        let req_id = client.propose(&ctx.sa, &hash);
+        client.approve(&ctx.sb, &req_id);
+        client.cancel(&ctx.sa, &req_id);
     }
 
     #[test]
@@ -922,47 +977,27 @@ mod tests {
     fn test_replace_policy_must_increment_version() {
         let ctx = setup();
         let client = PublicSealClient::new(&ctx.env, &ctx.contract);
-        // replace_policy always increments, but we test the bound
-        // by filling all 64 versions.
-        // This is a simplified version — just verify the first replace works.
-        let signers = soroban_sdk::vec![
-            &ctx.env,
-            ctx.sa.clone(),
-            ctx.sb.clone(),
-            ctx.sc.clone()
-        ];
-        client.replace_policy(&signers, &2, &0);
-        // Now at v2, verify we can still replace.
-        client.replace_policy(&signers, &3, &0);
-        assert_eq!(client.current_policy_version(), 3);
+        let signers = vec![&ctx.env, ctx.sa.clone(), ctx.sb.clone(), ctx.sc.clone()];
+        for _ in 0..MAX_POLICY_VERSIONS {
+            client.replace_policy(&signers, &2, &0);
+        }
     }
 
     #[test]
     fn test_proposer_is_also_approver() {
         let ctx = setup();
-        let _client = PublicSealClient::new(&ctx.env, &ctx.contract);
         let hash = make_hash(&ctx.env);
-
-        // Admin proposes (is also a signer via admin role).
-        // But admin is not in the signer set by default, so this tests
-        // that the requester must be a signer.
-        // We need to make admin a signer too.
-        let signers = soroban_sdk::vec![
-            &ctx.env,
-            ctx.admin.clone(),
-            ctx.sa.clone(),
-            ctx.sc.clone()
-        ];
-        // Reinitialize with admin as signer.
-        let contract2 = ctx.env.register_contract(None, PublicSeal);
+        let signers = vec![&ctx.env, ctx.admin.clone(), ctx.sa.clone(), ctx.sc.clone()];
+        let contract2 = ctx.env.register(PublicSeal, ());
         let client2 = PublicSealClient::new(&ctx.env, &contract2);
         client2.initialize(&ctx.admin, &signers, &2, &0);
 
-        let req_id = client2.propose(&hash);
-        // Admin already proposed, now admin can also approve.
-        client2.approve(&req_id);
+        let req_id = client2.propose(&ctx.admin, &hash);
+        assert!(client2.has_approved(&req_id, &ctx.admin));
+        client2.approve(&ctx.sa, &req_id);
         let snap = client2.get_request(&req_id);
         assert_eq!(snap.state, RequestState::Finalised);
+        assert_eq!(snap.approval_count, 2);
     }
 
     #[test]
@@ -984,3 +1019,6 @@ mod tests {
         assert!(!client.is_signer_revoked(&ctx.sa));
     }
 }
+
+#[cfg(test)]
+mod test;

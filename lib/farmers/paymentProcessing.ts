@@ -9,7 +9,16 @@
  * - Crypto Wallets: Stellar public keys with optional memo & on-chain verification
  * - Bank Transfers: ACH (US), SEPA (EU), Faster Payments (UK), NUBAN (Nigeria), SWIFT (International)
  * - Payment Apps & Mobile Money: M-Pesa (Kenya/East Africa), Chipper Cash, Flutterwave / Paystack, PayPal, Venmo, Revolut
+ *
+ * Issue #2026 adds live off-ramp status tracking (NGN, KES, GHS), retry and
+ * support-escalation metadata on payout records.
  */
+
+import {
+  buildOffRampTracker,
+  type OffRampTracker,
+  type OffRampTrackerStatus,
+} from '@/lib/stellar/offramp-tracker';
 
 export type CryptoAsset = 'XLM' | 'USDC' | 'EURC' | 'NGNT';
 
@@ -118,6 +127,21 @@ export interface FarmerPayoutRecord {
   errorMessage?: string;
   createdAt: string;
   completedAt?: string;
+  /** Off-ramp / anchor tracking fields (Issue #2026) */
+  anchorTransactionId?: string;
+  offrampStatus?: OffRampTrackerStatus;
+  statusMessage?: string;
+  failureCode?: string;
+  retryCount?: number;
+  escalated?: boolean;
+  escalationNote?: string;
+  statusHistory?: PayoutStatusHistoryEntry[];
+}
+
+export interface PayoutStatusHistoryEntry {
+  status: OffRampTrackerStatus | PayoutStatus;
+  message?: string;
+  timestamp: string;
 }
 
 // ── Real-time Base Exchange Rates (Target units per 1 USD) ───────────────────
@@ -476,3 +500,287 @@ export function listFarmerPayouts(filters?: {
 
   return list;
 }
+
+// ── Off-ramp Status Tracking, Retry & Escalation (Issue #2026) ───────────────
+
+function toOffRampCurrency(currency: PayoutCurrency): 'NGN' | 'KES' | 'GHS' | undefined {
+  return currency === 'NGN' || currency === 'KES' || currency === 'GHS' ? currency : undefined;
+}
+
+function payoutStatusToTrackerStatus(
+  payout: FarmerPayoutRecord
+): OffRampTrackerStatus {
+  if (payout.offrampStatus) return payout.offrampStatus;
+  switch (payout.status) {
+    case 'pending':
+      return 'pending_kyc';
+    case 'quoted':
+      return 'pending_transfer';
+    case 'processing':
+      return 'processing';
+    case 'completed':
+      return 'settled';
+    case 'failed':
+      return 'failed';
+    case 'refunded':
+      return 'refunded';
+    default:
+      return 'processing';
+  }
+}
+
+function appendHistory(
+  record: FarmerPayoutRecord,
+  entry: PayoutStatusHistoryEntry
+): void {
+  if (!record.statusHistory) record.statusHistory = [];
+  record.statusHistory.push(entry);
+}
+
+/**
+ * Returns the payout together with its step-by-step off-ramp tracker.
+ */
+export function getFarmerPayoutTracker(
+  id: string
+): { payout: FarmerPayoutRecord; tracker: OffRampTracker } | undefined {
+  const payout = payoutsStore.get(id);
+  if (!payout) return undefined;
+  const trackerStatus = payoutStatusToTrackerStatus(payout);
+  const tracker = buildOffRampTracker(trackerStatus, {
+    currency: toOffRampCurrency(payout.targetCurrency),
+    message: payout.statusMessage ?? payout.errorMessage,
+    retryCount: payout.retryCount,
+    updatedAt:
+      payout.statusHistory?.[payout.statusHistory.length - 1]?.timestamp ??
+      payout.completedAt ??
+      payout.createdAt,
+  });
+  return { payout, tracker };
+}
+
+/**
+ * Update a payout's off-ramp status (used by anchor callbacks / reconciliation).
+ */
+export function updateFarmerPayoutStatus(
+  id: string,
+  status: OffRampTrackerStatus,
+  options: {
+    message?: string;
+    anchorTransactionId?: string;
+    externalTransactionId?: string;
+  } = {}
+): FarmerPayoutRecord {
+  const record = payoutsStore.get(id);
+  if (!record) {
+    throw new Error(`Payout not found: ${id}`);
+  }
+
+  const now = new Date().toISOString();
+  record.offrampStatus = status;
+  record.statusMessage = options.message ?? record.statusMessage;
+  if (options.anchorTransactionId) record.anchorTransactionId = options.anchorTransactionId;
+  if (options.externalTransactionId) record.bankReference = options.externalTransactionId;
+
+  if (status === 'settled') {
+    record.status = 'completed';
+    record.completedAt = now;
+    record.errorMessage = undefined;
+  } else if (status === 'failed') {
+    record.status = 'failed';
+    record.errorMessage = options.message ?? record.errorMessage ?? 'Off-ramp transfer failed';
+  } else if (status === 'refunded') {
+    record.status = 'refunded';
+    record.errorMessage = options.message ?? record.errorMessage;
+  } else if (status === 'pending_kyc') {
+    record.status = 'pending';
+  } else {
+    record.status = 'processing';
+  }
+
+  appendHistory(record, { status, message: options.message, timestamp: now });
+  return record;
+}
+
+/**
+ * Retry a failed payout. Resets it to the processing stage and increments the
+ * retry counter. Throws when the payout is not in a failed state.
+ */
+export function retryFarmerPayout(id: string): FarmerPayoutRecord {
+  const record = payoutsStore.get(id);
+  if (!record) {
+    throw new Error(`Payout not found: ${id}`);
+  }
+
+  const trackerStatus = payoutStatusToTrackerStatus(record);
+  if (trackerStatus !== 'failed') {
+    throw new Error('Only failed payouts can be retried');
+  }
+
+  const now = new Date().toISOString();
+  record.status = 'processing';
+  record.offrampStatus = 'processing';
+  record.retryCount = (record.retryCount ?? 0) + 1;
+  record.failureCode = undefined;
+  record.errorMessage = undefined;
+  record.completedAt = undefined;
+  record.statusMessage = `Retry #${record.retryCount} submitted to anchor`;
+  appendHistory(record, { status: 'processing', message: record.statusMessage, timestamp: now });
+  return record;
+}
+
+/**
+ * Escalate a failed or refunded payout to support for manual review.
+ */
+export function escalateFarmerPayout(id: string, note?: string): FarmerPayoutRecord {
+  const record = payoutsStore.get(id);
+  if (!record) {
+    throw new Error(`Payout not found: ${id}`);
+  }
+
+  const trackerStatus = payoutStatusToTrackerStatus(record);
+  if (trackerStatus === 'settled') {
+    throw new Error('Settled payouts cannot be escalated');
+  }
+  if (trackerStatus !== 'failed' && trackerStatus !== 'refunded') {
+    throw new Error('Only failed or refunded payouts can be escalated to support');
+  }
+
+  const now = new Date().toISOString();
+  record.escalated = true;
+  record.escalationNote = note?.trim() || 'Farmer requested manual support review';
+  appendHistory(record, {
+    status: trackerStatus,
+    message: `Escalated to support: ${record.escalationNote}`,
+    timestamp: now,
+  });
+  return record;
+}
+
+/**
+ * Retrieve the retry / escalation actions available for a payout.
+ */
+export function getPayoutSupportActions(id: string): {
+  canRetry: boolean;
+  canEscalate: boolean;
+  retryCount: number;
+  escalated: boolean;
+} | null {
+  const record = payoutsStore.get(id);
+  if (!record) return null;
+  const status = payoutStatusToTrackerStatus(record);
+  return {
+    canRetry: status === 'failed',
+    canEscalate: status === 'failed' || status === 'refunded',
+    retryCount: record.retryCount ?? 0,
+    escalated: Boolean(record.escalated),
+  };
+}
+
+/**
+ * Finds a payout by anchor transaction id (SEP-24 / SEP-31).
+ */
+export function getFarmerPayoutByAnchorTransactionId(
+  anchorTransactionId: string
+): FarmerPayoutRecord | undefined {
+  for (const payout of payoutsStore.values()) {
+    if (payout.anchorTransactionId === anchorTransactionId) return payout;
+  }
+  return undefined;
+}
+
+/**
+ * Apply an anchor callback status to the in-memory payout record matching the
+ * anchor transaction id. No-op when no matching payout exists (DB remains the
+ * source of truth for callback persistence).
+ */
+export function applyAnchorStatusToMatchingPayout(
+  anchorTransactionId: string,
+  status: OffRampTrackerStatus,
+  options: {
+    message?: string;
+    externalTransactionId?: string;
+    rawStatus?: string;
+  } = {}
+): FarmerPayoutRecord | undefined {
+  const record = getFarmerPayoutByAnchorTransactionId(anchorTransactionId);
+  if (!record) return undefined;
+  return updateFarmerPayoutStatus(record.id, status, {
+    ...options,
+    anchorTransactionId,
+  });
+}
+
+/**
+ * Register or update an in-memory off-ramp payout record for a SEP-24/SEP-31
+ * anchor transaction so the UI can poll live status by payout id.
+ */
+export function registerAnchorOffRampPayout(params: {
+  payoutId: string;
+  farmerId: string;
+  farmerName: string;
+  sourceAmount: number;
+  targetCurrency: PayoutCurrency;
+  destination: PayoutDestination;
+  anchorTransactionId: string;
+  initialStatus: OffRampTrackerStatus;
+  statusMessage?: string;
+  narration?: string;
+}): FarmerPayoutRecord {
+  const now = new Date().toISOString();
+  const existing = payoutsStore.get(params.payoutId);
+  if (existing) {
+    existing.anchorTransactionId = params.anchorTransactionId;
+    existing.offrampStatus = params.initialStatus;
+    existing.statusMessage = params.statusMessage ?? existing.statusMessage;
+    return existing;
+  }
+
+  const quote = calculatePayoutQuote({
+    farmerId: params.farmerId,
+    sourceCurrency: 'USDC',
+    sourceAmount: params.sourceAmount,
+    targetCurrency: params.targetCurrency,
+    channel: params.destination.channel,
+  });
+
+  const record: FarmerPayoutRecord = {
+    id: params.payoutId,
+    farmerId: params.farmerId,
+    farmerName: params.farmerName,
+    status:
+      params.initialStatus === 'settled'
+        ? 'completed'
+        : params.initialStatus === 'failed'
+          ? 'failed'
+          : params.initialStatus === 'refunded'
+            ? 'refunded'
+            : params.initialStatus === 'pending_kyc'
+              ? 'pending'
+              : 'processing',
+    sourceCurrency: 'USDC',
+    sourceAmount: params.sourceAmount,
+    targetCurrency: params.targetCurrency,
+    targetAmount: quote.estimatedTargetAmount,
+    exchangeRate: quote.exchangeRate,
+    feeAmountSource: quote.feeAmountSource,
+    channel: params.destination.channel,
+    destinationSummary:
+      params.destination.channel === 'crypto_wallet'
+        ? `Stellar (${params.destination.crypto?.stellarAddress ?? 'wallet'})`
+        : params.destination.channel === 'bank_transfer'
+          ? `${params.destination.bank?.bankName ?? 'Bank'} (${params.destination.bank?.accountNumber?.slice(-4) ?? '****'})`
+          : `${params.destination.paymentApp?.provider ?? 'app'} (${params.destination.paymentApp?.accountIdentifier ?? ''})`,
+    destination: params.destination,
+    narration: params.narration || `Off-ramp payout to ${params.farmerName}`,
+    createdAt: now,
+    anchorTransactionId: params.anchorTransactionId,
+    offrampStatus: params.initialStatus,
+    statusMessage: params.statusMessage,
+    statusHistory: [
+      { status: params.initialStatus, message: params.statusMessage, timestamp: now },
+    ],
+  };
+  payoutsStore.set(record.id, record);
+  return record;
+}
+

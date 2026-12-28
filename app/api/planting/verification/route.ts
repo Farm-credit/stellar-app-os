@@ -121,6 +121,7 @@ export async function POST(request: Request) {
         treeId,
         species,
         co2KgPerYear,
+        source: 'api',
       }).catch((err) => console.error('[planting/verification] email error:', err));
     }
 

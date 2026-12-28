@@ -18,6 +18,7 @@ interface UserTableRowProps {
   onSuspend: (userId: string) => void;
   onUnsuspend: (userId: string) => void;
   onDelete: (userId: string) => void;
+  onRoleChange?: (userId: string, role: string) => void;
 }
 
 export function UserTableRow({
@@ -26,6 +27,7 @@ export function UserTableRow({
   onSuspend,
   onUnsuspend,
   onDelete,
+  onRoleChange,
 }: UserTableRowProps): ReactNode {
   return (
     <tr className="border-b border-border transition-colors hover:bg-muted/50">
@@ -67,6 +69,22 @@ export function UserTableRow({
           {user.totalCredits.toLocaleString()}
         </Text>
       </td>
+
+      {/* Role */}
+      {onRoleChange && (
+        <td className="px-4 py-3">
+          <select
+            value={user.role ?? 'user'}
+            onChange={(event) => onRoleChange(user.id, event.target.value)}
+            aria-label={`Role for user ${user.id}`}
+            className="rounded border bg-background px-2 py-1 text-xs"
+          >
+            <option value="user">User</option>
+            <option value="moderator">Moderator</option>
+            <option value="admin">Admin</option>
+          </select>
+        </td>
+      )}
 
       {/* Status */}
       <td className="px-4 py-3">

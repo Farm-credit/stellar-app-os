@@ -11,6 +11,7 @@
 
 -- Dispute status lifecycle:
 --   open → under_review → resolved | escalated → closed
+-- (Rollback: DROP INDEX IF EXISTS idx_disputes_one_open_per_tree; then drop table/types.)
 CREATE TYPE dispute_status AS ENUM (
   'open',
   'under_review',
@@ -59,6 +60,9 @@ CREATE TABLE IF NOT EXISTS disputes (
   -- Stellar tx hash of any on-chain action taken to resolve (e.g. refund)
   resolution_tx_hash  TEXT              REFERENCES indexed_transactions (tx_hash),
 
+  -- Stellar tx hash of the Soroban escrow freeze invoked when the dispute opened
+  transaction_hash    TEXT,
+
   -- Timestamps
   created_at          TIMESTAMPTZ       NOT NULL DEFAULT NOW(),
   updated_at          TIMESTAMPTZ       NOT NULL DEFAULT NOW(),
@@ -72,3 +76,7 @@ CREATE INDEX IF NOT EXISTS idx_disputes_raised_by   ON disputes (raised_by);
 CREATE INDEX IF NOT EXISTS idx_disputes_assigned    ON disputes (assigned_to) WHERE assigned_to IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_disputes_open        ON disputes (created_at DESC) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS idx_disputes_category    ON disputes (category);
+
+-- At most one open dispute per tree — prevents duplicate open disputes at the DB layer.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_disputes_one_open_per_tree
+  ON disputes (tree_id) WHERE status = 'open';

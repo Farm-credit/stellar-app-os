@@ -28,6 +28,8 @@ import {
   setBridgeFeeBps,
   setBridgePaused,
   setBridgeTreeEscrow,
+  isValidBridgeSourceAddress,
+  isValidEvmAddress,
 } from '@/lib/stellar/xlm-bridge';
 import type { NetworkType } from '@/lib/types/wallet';
 
@@ -59,9 +61,20 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (lockId !== null) {
       const id = Number(lockId);
       if (!Number.isInteger(id) || id <= 0) return badRequest('lockId must be a positive integer');
+      const destination = url.searchParams.get('destination');
+      if (destination !== null && !isValidEvmAddress(destination)) {
+        return badRequest('destination must be a valid EVM address');
+      }
       const lock = await getBridgeLock(id, network);
       if (!lock) return json({ error: 'lock not found' }, 404);
-      return json({ lock });
+      return json({
+        lock,
+        portal: {
+          destination: destination ?? lock.sourceSender,
+          attestationStatus: lock.status === 'Executed' ? 'confirmed' : 'pending',
+          finality: lock.finality ?? (lock.status === 'Locked' ? 'pending' : 'final'),
+        },
+      });
     }
 
     const sender = url.searchParams.get('sender');
@@ -96,6 +109,9 @@ type PostBody = {
   lockId?: number;
   feeBps?: number;
   escrow?: string;
+  destination?: string;
+  sourceChain?: string;
+  sourceSender?: string;
 };
 
 export async function POST(request: Request): Promise<NextResponse> {
@@ -107,6 +123,21 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
 
   const network: NetworkType = body.network === 'mainnet' ? 'mainnet' : 'testnet';
+
+  if (body.destination !== undefined && !isValidEvmAddress(body.destination)) {
+    return badRequest('destination must be a valid EVM address');
+  }
+  if (body.sourceChain !== undefined || body.sourceSender !== undefined) {
+    if (
+      typeof body.sourceChain !== 'string' ||
+      typeof body.sourceSender !== 'string' ||
+      !isValidBridgeSourceAddress(body.sourceChain, body.sourceSender)
+    ) {
+      return badRequest(
+        'sourceChain must be supported and sourceSender must be a valid EVM address'
+      );
+    }
+  }
 
   try {
     switch (body.action) {

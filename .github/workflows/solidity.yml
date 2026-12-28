@@ -1,0 +1,44 @@
+name: Solidity contracts
+
+on:
+  pull_request:
+    paths:
+      - "contracts/solidity/**"
+      - "scripts/export-solidity-abis.mjs"
+      - ".github/workflows/solidity.yml"
+  push:
+    branches: [main, 'test/**']
+    paths:
+      - "contracts/solidity/**"
+      - "scripts/export-solidity-abis.mjs"
+      - ".github/workflows/solidity.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  foundry:
+    name: Foundry tests and ABI export
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.3.1
+      - name: Install Solidity dependencies
+        working-directory: contracts/solidity
+        run: |
+          forge install OpenZeppelin/openzeppelin-contracts@v5.0.2
+          forge install foundry-rs/forge-std@v1.9.7
+      - name: Run Solidity tests
+        run: forge test --root contracts/solidity -vvv
+      - name: Compile and export ABI
+        run: node scripts/export-solidity-abis.mjs
+      - name: Upload generated ABI
+        uses: actions/upload-artifact@v4
+        with:
+          name: carbon-credit-nft-abi
+          path: contracts/solidity/abi/CarbonCreditNFT.json
+          if-no-files-found: error
+          retention-days: 30

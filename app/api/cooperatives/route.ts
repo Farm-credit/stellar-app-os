@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
-import { createCooperative, listCooperatives } from '@/lib/api/cooperatives';
+import {
+  createCooperative,
+  listCooperatives,
+  loadCooperativeStoreFromDatabase,
+  persistCooperativeToDatabase,
+} from '@/lib/api/cooperatives';
 import {
   cooperativeErrorResponse,
   invalidJsonResponse,
@@ -17,6 +22,7 @@ export const runtime = 'nodejs';
  */
 export async function GET(request: Request) {
   try {
+    await loadCooperativeStoreFromDatabase();
     const { searchParams } = new URL(request.url);
     const cooperatives = listCooperatives({
       region: searchParams.get('region') ?? undefined,
@@ -42,10 +48,12 @@ export async function GET(request: Request) {
  */
 export async function POST(request: Request) {
   try {
+    await loadCooperativeStoreFromDatabase();
     const body = await readJsonBody<CreateCooperativeInput>(request);
     if (!body) return invalidJsonResponse();
 
     const cooperative = createCooperative(body);
+    await persistCooperativeToDatabase(cooperative.id);
     return NextResponse.json({ success: true, cooperative }, { status: 201 });
   } catch (error) {
     return cooperativeErrorResponse(error);

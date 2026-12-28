@@ -9,13 +9,16 @@
  *  - evaluating the pool against a tiered volume-discount curve
  *  - running bargaining rounds: buyer offers, member voting, quorum resolution
  *
- * Persistence is an in-process Map so the feature works in dev and unit tests
- * without a database. Every public function below is storage agnostic — swap
- * the `store` for the Postgres/Prisma layer in production without changing the
- * routes or the hooks.
+ * Domain functions remain synchronous for unit-test compatibility. API routes
+ * hydrate and persist the aggregate through PostgreSQL at request boundaries;
+ * optimistic revisions prevent stale server instances from silently overwriting
+ * a newer aggregate snapshot.
  */
 
-import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
+import { randomUUID } from 'node:crypto';
+import { getPool } from '@/lib/db/client';
+import { StrKey } from '@stellar/stellar-sdk';
+import type { ProjectType, VerificationStatus } from '@/lib/types/carbon';
 import type {
   AddMemberInput,
   AddPooledProjectInput,
@@ -23,6 +26,8 @@ import type {
   CollectiveBargainingTerms,
   Cooperative,
   CooperativeMember,
+  CooperativeMemberShareInput,
+  CooperativePayout,
   CooperativeStatus,
   CooperativeSummary,
   CreateBargainingRoundInput,
@@ -30,6 +35,7 @@ import type {
   DiscountTier,
   ListCooperativesFilter,
   PooledProject,
+  RecordCooperativePayoutInput,
   SubmitBuyerOfferInput,
   VoteOnOfferInput,
 } from '@/lib/types/cooperative';
@@ -90,16 +96,80 @@ const store: { cooperatives: Map<string, Cooperative>; seq: number } = {
   cooperatives: new Map(),
   seq: 0,
 };
+const storeRevisions = new Map<string, number>();
+
+/** Hydrate the process cache from durable cooperative snapshots when configured. */
+export async function loadCooperativeStoreFromDatabase(): Promise<void> {
+  if (!process.env.DATABASE_URL) return;
+  const { rows } = await getPool().query<{
+    cooperative_id: string;
+    payload: Cooperative;
+    revision: number;
+  }>('SELECT cooperative_id, payload, revision FROM cooperative_documents ORDER BY cooperative_id');
+  store.cooperatives.clear();
+  storeRevisions.clear();
+  for (const row of rows) {
+    const cooperative =
+      typeof row.payload === 'string' ? (JSON.parse(row.payload) as Cooperative) : row.payload;
+    store.cooperatives.set(row.cooperative_id, cooperative);
+    storeRevisions.set(row.cooperative_id, Number(row.revision));
+  }
+}
+
+/** Persist a changed aggregate using compare-and-swap to detect stale writers. */
+export async function persistCooperativeToDatabase(cooperativeId: string): Promise<void> {
+  if (!process.env.DATABASE_URL) return;
+  const cooperative = store.cooperatives.get(cooperativeId);
+  if (!cooperative) throw notFound(`Cooperative ${cooperativeId} not found`);
+  const expectedRevision = storeRevisions.get(cooperativeId) ?? 0;
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      `INSERT INTO cooperatives (id, name, description, region, founder_id, status, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description,
+         region = EXCLUDED.region, status = EXCLUDED.status, updated_at = NOW()`,
+      [
+        cooperative.id,
+        cooperative.name,
+        cooperative.description,
+        cooperative.region,
+        cooperative.founderId,
+        cooperative.status,
+        cooperative.createdAt,
+      ]
+    );
+    const { rowCount, rows } = await client.query<{ revision: number }>(
+      `INSERT INTO cooperative_documents (cooperative_id, payload, revision)
+       VALUES ($1, $2::jsonb, 1)
+       ON CONFLICT (cooperative_id) DO UPDATE
+         SET payload = EXCLUDED.payload, revision = cooperative_documents.revision + 1,
+             updated_at = NOW()
+         WHERE cooperative_documents.revision = $3
+       RETURNING revision`,
+      [cooperativeId, JSON.stringify(cooperative), expectedRevision]
+    );
+    if (!rowCount) throw conflict('Cooperative changed in another request; refresh and retry.');
+    await client.query('COMMIT');
+    storeRevisions.set(cooperativeId, Number(rows[0].revision));
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 /** Clears all cooperative state. Used by tests; never call in production code. */
 export function resetCooperativeStore(): void {
   store.cooperatives.clear();
+  storeRevisions.clear();
   store.seq = 0;
 }
 
 function nextId(prefix: string): string {
-  store.seq += 1;
-  return `${prefix}-${store.seq}`;
+  return `${prefix}-${randomUUID()}`;
 }
 
 function nowIso(): string {
@@ -116,6 +186,28 @@ function round2(value: number): number {
 
 function round4(value: number): number {
   return Math.round(value * 10_000) / 10_000;
+}
+
+function round7(value: number): number {
+  return Math.round(value * 10_000_000) / 10_000_000;
+}
+
+function setEqualShareWeights(members: CooperativeMember[]): void {
+  const baseWeight = Math.floor(10_000 / members.length);
+  let remainder = 10_000 - baseWeight * members.length;
+  for (const member of members) {
+    const weight = baseWeight + (remainder > 0 ? 1 : 0);
+    if (remainder > 0) remainder -= 1;
+    member.shareWeightPercent = weight / 100;
+  }
+}
+
+function requireValidWallet(walletAddress: string | undefined, userId: string): string {
+  const wallet = walletAddress?.trim() ?? '';
+  if (!wallet || !StrKey.isValidEd25519PublicKey(wallet)) {
+    throw invalid(`Member ${userId} must have a valid Stellar wallet address`);
+  }
+  return wallet;
 }
 
 // ── Tier helpers ──────────────────────────────────────────────────────────────
@@ -246,6 +338,9 @@ export function createCooperative(input: CreateCooperativeInput): Cooperative {
 
   const founderId = (input.founderId ?? '').trim();
   if (!founderId) throw invalid('founderId is required');
+  if (input.walletAddress && !StrKey.isValidEd25519PublicKey(input.walletAddress.trim())) {
+    throw invalid('walletAddress must be a valid Stellar public key');
+  }
 
   const minMembers = input.minMembersToBargain ?? DEFAULT_MIN_MEMBERS_TO_BARGAIN;
   if (!Number.isInteger(minMembers) || minMembers < 2) {
@@ -263,6 +358,7 @@ export function createCooperative(input: CreateCooperativeInput): Cooperative {
     name: (input.founderName ?? founderId).trim() || founderId,
     role: 'founder',
     walletAddress: input.walletAddress,
+    shareWeightPercent: 100,
     joinedAt: timestamp,
     contributedTons: 0,
   };
@@ -275,6 +371,7 @@ export function createCooperative(input: CreateCooperativeInput): Cooperative {
     status: 'forming',
     founderId,
     members: [founder],
+    payouts: [],
     pooledProjects: [],
     bargainingRounds: [],
     minMembersToBargain: minMembers,
@@ -338,8 +435,15 @@ export function getCooperativeSummary(cooperative: Cooperative): CooperativeSumm
   };
 }
 
-export function addMember(cooperativeId: string, input: AddMemberInput): Cooperative {
+export function addMember(
+  cooperativeId: string,
+  input: AddMemberInput,
+  requesterId?: string
+): Cooperative {
   const cooperative = requireCooperative(cooperativeId);
+  if (requesterId && !isAdmin(cooperative, requesterId)) {
+    throw forbidden('Only a cooperative admin can add members');
+  }
 
   const userId = (input.userId ?? '').trim();
   if (!userId) throw invalid('userId is required');
@@ -347,22 +451,39 @@ export function addMember(cooperativeId: string, input: AddMemberInput): Coopera
     throw conflict(`User ${userId} is already a member of this cooperative`);
   }
 
+  if (
+    input.walletAddress !== undefined &&
+    (typeof input.walletAddress !== 'string' ||
+      !StrKey.isValidEd25519PublicKey(input.walletAddress.trim()))
+  ) {
+    throw invalid('walletAddress must be a valid Stellar public key');
+  }
+
   cooperative.members.push({
     userId,
     name: (input.name ?? userId).trim() || userId,
     role: input.role === 'admin' ? 'admin' : 'member',
-    walletAddress: input.walletAddress,
+    walletAddress: input.walletAddress?.trim(),
+    shareWeightPercent: 0,
     joinedAt: nowIso(),
     contributedTons: 0,
   });
+  setEqualShareWeights(cooperative.members);
 
   recomputeStatus(cooperative);
   cooperative.updatedAt = nowIso();
   return clone(cooperative);
 }
 
-export function removeMember(cooperativeId: string, memberId: string): Cooperative {
+export function removeMember(
+  cooperativeId: string,
+  memberId: string,
+  requesterId?: string
+): Cooperative {
   const cooperative = requireCooperative(cooperativeId);
+  if (requesterId && !isAdmin(cooperative, requesterId)) {
+    throw forbidden('Only a cooperative admin can remove members');
+  }
   const member = findMember(cooperative, memberId);
   if (!member) throw notFound(`Member ${memberId} not found in this cooperative`);
   if (member.role === 'founder')
@@ -374,9 +495,137 @@ export function removeMember(cooperativeId: string, memberId: string): Cooperati
   }
 
   cooperative.members = cooperative.members.filter((candidate) => candidate.userId !== memberId);
+  setEqualShareWeights(cooperative.members);
   recomputeStatus(cooperative);
   cooperative.updatedAt = nowIso();
   return clone(cooperative);
+}
+
+/** Updates every member's payout weight in one operation to preserve a 100% split. */
+export function setCooperativeMemberShares(
+  cooperativeId: string,
+  requesterId: string,
+  shares: CooperativeMemberShareInput[]
+): Cooperative {
+  const cooperative = requireCooperative(cooperativeId);
+  if (!isAdmin(cooperative, requesterId)) {
+    throw forbidden('Only a cooperative admin can update payout shares');
+  }
+  if (!Array.isArray(shares) || shares.length !== cooperative.members.length) {
+    throw invalid('Shares must include every cooperative member exactly once');
+  }
+
+  const byId = new Map<string, CooperativeMemberShareInput>();
+  for (const share of shares) {
+    if (!share || typeof share.userId !== 'string' || !share.userId || byId.has(share.userId)) {
+      throw invalid('Shares must include each member exactly once');
+    }
+    if (share.walletAddress !== undefined && typeof share.walletAddress !== 'string') {
+      throw invalid(`walletAddress for member ${share.userId} must be a string`);
+    }
+    const weightBps = Math.round(share.shareWeightPercent * 100);
+    if (
+      !Number.isFinite(share.shareWeightPercent) ||
+      share.shareWeightPercent <= 0 ||
+      share.shareWeightPercent > 100 ||
+      Math.abs(weightBps / 100 - share.shareWeightPercent) > 0.00000001
+    ) {
+      throw invalid('Each share weight must be between 0.01 and 100 with at most 2 decimals');
+    }
+    byId.set(share.userId, share);
+  }
+
+  const totalBps = cooperative.members.reduce((sum, member) => {
+    const share = byId.get(member.userId);
+    if (!share) throw invalid(`Missing share weight for member ${member.userId}`);
+    return sum + Math.round(share.shareWeightPercent * 100);
+  }, 0);
+  if (totalBps !== 10_000) throw invalid('Member share weights must sum to exactly 100%');
+
+  const updatedMembers = cooperative.members.map((member) => {
+    const share = byId.get(member.userId);
+    if (!share) throw invalid(`Missing share weight for member ${member.userId}`);
+    const walletAddress =
+      share.walletAddress === undefined ? member.walletAddress : share.walletAddress.trim();
+    return {
+      ...member,
+      walletAddress: requireValidWallet(walletAddress, member.userId),
+      shareWeightPercent: share.shareWeightPercent,
+    };
+  });
+  cooperative.members = updatedMembers;
+  cooperative.updatedAt = nowIso();
+  return clone(cooperative);
+}
+
+/** Records an incoming confirmed pool payout against the configured member shares. */
+export function recordCooperativePayout(
+  cooperativeId: string,
+  input: RecordCooperativePayoutInput
+): CooperativePayout {
+  const cooperative = requireCooperative(cooperativeId);
+  if (typeof input.requesterId !== 'string' || !input.requesterId.trim()) {
+    throw invalid('requesterId is required');
+  }
+  if (!isAdmin(cooperative, input.requesterId)) {
+    throw forbidden('Only a cooperative admin can record a pool payout');
+  }
+  if (!Number.isFinite(input.amount) || input.amount <= 0) {
+    throw invalid('Payout amount must be greater than zero');
+  }
+  if (typeof input.assetCode !== 'string') throw invalid('A valid payout asset code is required');
+  const assetCode = input.assetCode.trim();
+  if (!assetCode || assetCode.length > 12) throw invalid('A valid payout asset code is required');
+  if (typeof input.transactionHash !== 'string') {
+    throw invalid('A valid Stellar transaction hash is required');
+  }
+  const transactionHash = input.transactionHash.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/i.test(transactionHash)) {
+    throw invalid('transactionHash must be a 64-character Stellar transaction hash');
+  }
+  if (cooperative.payouts.some((payout) => payout.transactionHash === transactionHash)) {
+    throw conflict('This transaction has already been recorded');
+  }
+
+  const members = cooperative.members.map((member) => ({
+    member,
+    walletAddress: requireValidWallet(member.walletAddress, member.userId),
+  }));
+  const amount = round7(input.amount);
+  if (amount <= 0) throw invalid('Payout amount must be at least 0.0000001');
+  const payoutStroops = Math.round(amount * 10_000_000);
+  if (!Number.isSafeInteger(payoutStroops)) {
+    throw invalid('Payout amount exceeds the supported precision range');
+  }
+  let allocatedStroops = 0;
+  const allocations = members.map(({ member, walletAddress }, index) => {
+    const memberStroops =
+      index === members.length - 1
+        ? payoutStroops - allocatedStroops
+        : Math.min(
+            payoutStroops - allocatedStroops,
+            Math.floor(payoutStroops * (Math.round(member.shareWeightPercent * 100) / 10_000))
+          );
+    allocatedStroops += memberStroops;
+    return {
+      userId: member.userId,
+      walletAddress,
+      shareWeightPercent: member.shareWeightPercent,
+      amount: memberStroops / 10_000_000,
+    };
+  });
+
+  const payout: CooperativePayout = {
+    id: nextId('payout'),
+    amount,
+    assetCode,
+    transactionHash,
+    createdAt: nowIso(),
+    allocations,
+  };
+  cooperative.payouts.push(payout);
+  cooperative.updatedAt = payout.createdAt;
+  return clone(payout);
 }
 
 // ── Project pooling ───────────────────────────────────────────────────────────
@@ -387,10 +636,143 @@ function pooledForProject(cooperative: Cooperative, projectId: string): number {
     .reduce((sum, item) => sum + item.quantityTons, 0);
 }
 
-export function addPooledProject(
+export interface CooperativeMarketplaceProject {
+  id: string;
+  name: string;
+  type: ProjectType;
+  pricePerTon: number;
+  availableSupply: number;
+  isOutOfStock: boolean;
+  verificationStatus: VerificationStatus;
+}
+
+export interface CooperativeProjectQueryFilters {
+  from?: string;
+  to?: string;
+  region?: string;
+}
+
+interface CooperativeProjectDbRow {
+  project_id: string;
+  project_name: string | null;
+  project_type: string | null;
+  project_location: string | null;
+  price_per_ton: string | number | null;
+  available_supply: string | number | null;
+  verification_status: string | null;
+}
+
+function toFiniteNumber(value: string | number | null | undefined): number {
+  if (value === null || value === undefined) return 0;
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Resolves a marketplace project and its available supply by aggregating
+ * PostgreSQL tables (`indexed_transactions`, `corporate_offset_purchases`,
+ * `retirement_receipts`, and `auctions`) via parameterized SQL.
+ */
+export async function loadMarketplaceProjectFromDb(
+  projectId: string,
+  filters: CooperativeProjectQueryFilters = {}
+): Promise<CooperativeMarketplaceProject | null> {
+  const normalizedId = projectId.trim();
+  if (!normalizedId) return null;
+
+  const pool = getPool();
+  const normalizedRegion = filters.region?.trim() || null;
+
+  const result = await pool.query<CooperativeProjectDbRow>(
+    `WITH purchase_stats AS (
+       SELECT project_id,
+              COALESCE(SUM(quantity_tco2e), 0) AS purchased_tons,
+              AVG(unit_price) AS avg_unit_price
+       FROM corporate_offset_purchases
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR purchase_date >= $2)
+         AND ($3::timestamptz IS NULL OR purchase_date <= $3)
+       GROUP BY project_id
+     ),
+     retirement_stats AS (
+       SELECT project_id,
+              MAX(project_name) AS project_name,
+              MAX(project_type) AS project_type,
+              MAX(project_location) AS project_location,
+              COALESCE(SUM(credit_amount), 0) AS retired_tons
+       FROM retirement_receipts
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+         AND ($4::text IS NULL OR project_location ILIKE '%' || $4 || '%')
+       GROUP BY project_id
+     ),
+     tx_stats AS (
+       SELECT $1::text AS project_id,
+              COALESCE(SUM(amount), 0) AS minted_tons
+       FROM indexed_transactions
+       WHERE tx_type = 'token_mint'
+         AND memo = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+     ),
+     auction_stats AS (
+       SELECT project_id,
+              MAX(project_type) AS project_type,
+              MAX(region) AS region,
+              COALESCE(SUM(quantity), 0) AS listed_tons,
+              AVG(reserve_price) AS avg_reserve_price
+       FROM auctions
+       WHERE project_id = $1
+         AND ($2::timestamptz IS NULL OR created_at >= $2)
+         AND ($3::timestamptz IS NULL OR created_at <= $3)
+         AND ($4::text IS NULL OR region ILIKE '%' || $4 || '%')
+       GROUP BY project_id
+     )
+     SELECT $1::text AS project_id,
+            COALESCE(r.project_name, $1::text) AS project_name,
+            COALESCE(r.project_type, a.project_type, 'Reforestation') AS project_type,
+            COALESCE(r.project_location, a.region) AS project_location,
+            COALESCE(p.avg_unit_price, a.avg_reserve_price, 0) AS price_per_ton,
+            GREATEST(
+              0,
+              COALESCE(t.minted_tons, 0) + COALESCE(a.listed_tons, 0)
+                - COALESCE(p.purchased_tons, 0) - COALESCE(r.retired_tons, 0)
+            ) AS available_supply,
+            CASE
+              WHEN r.project_id IS NOT NULL THEN 'Gold Standard'
+              ELSE 'Verra (VCS)'
+            END AS verification_status
+     FROM tx_stats t
+     LEFT JOIN purchase_stats p ON p.project_id = t.project_id
+     LEFT JOIN retirement_stats r ON r.project_id = t.project_id
+     LEFT JOIN auction_stats a ON a.project_id = t.project_id
+     WHERE p.project_id IS NOT NULL
+        OR r.project_id IS NOT NULL
+        OR a.project_id IS NOT NULL
+        OR t.minted_tons > 0`,
+    [normalizedId, filters.from ?? null, filters.to ?? null, normalizedRegion]
+  );
+
+  const row = result.rows[0];
+  if (!row) return null;
+
+  const availableSupply = round4(toFiniteNumber(row.available_supply));
+  return {
+    id: row.project_id,
+    name: row.project_name || row.project_id,
+    type: (row.project_type || 'Reforestation') as ProjectType,
+    pricePerTon: round2(toFiniteNumber(row.price_per_ton)),
+    availableSupply,
+    isOutOfStock: availableSupply <= 0,
+    verificationStatus: (row.verification_status || 'Verra (VCS)') as VerificationStatus,
+  };
+}
+
+export async function addPooledProject(
   cooperativeId: string,
   input: AddPooledProjectInput
-): PooledProject {
+): Promise<PooledProject> {
   const cooperative = requireCooperative(cooperativeId);
 
   const contributorId = (input.contributorId ?? '').trim();
@@ -402,7 +784,7 @@ export function addPooledProject(
     throw invalid('quantityTons must be greater than zero');
   }
 
-  const project = mockCarbonProjects.find((candidate) => candidate.id === input.projectId);
+  const project = await loadMarketplaceProjectFromDb(input.projectId);
   if (!project) throw invalid(`Project ${input.projectId} was not found in the marketplace`);
   if (project.isOutOfStock) throw invalid(`Project ${project.id} is out of stock`);
 
@@ -489,6 +871,13 @@ export function createBargainingRound(
     throw invalid('targetQuantityTons must be greater than zero');
   }
 
+  const defaultFloorPrice = buildTerms(cooperative, target).effectivePricePerTon;
+  const floorPricePerTon =
+    input.floorPricePerTon === undefined ? defaultFloorPrice : Number(input.floorPricePerTon);
+  if (!Number.isFinite(floorPricePerTon) || floorPricePerTon <= 0) {
+    throw invalid('floorPricePerTon must be greater than zero');
+  }
+
   const deadlineHours = input.deadlineHours ?? DEFAULT_BARGAINING_DEADLINE_HOURS;
   if (!Number.isFinite(deadlineHours) || deadlineHours <= 0) {
     throw invalid('deadlineHours must be greater than zero');
@@ -499,6 +888,7 @@ export function createBargainingRound(
     id: nextId('round'),
     cooperativeId,
     targetQuantityTons: round2(target),
+    floorPricePerTon: round2(floorPricePerTon),
     status: 'open',
     offer: null,
     votes: [],
@@ -538,6 +928,9 @@ export function submitBuyerOffer(
   const pricePerTon = Number(input.pricePerTon);
   if (!Number.isFinite(pricePerTon) || pricePerTon <= 0) {
     throw invalid('pricePerTon must be greater than zero');
+  }
+  if (pricePerTon < round.floorPricePerTon) {
+    throw invalid(`pricePerTon must meet the cooperative floor of ${round.floorPricePerTon}`);
   }
 
   const quantityTons = Number(input.quantityTons);

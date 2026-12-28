@@ -45,6 +45,11 @@ const WHOLESALE_THRESHOLD_UNITS: i128 = 10_000;
 /// Bounded storage guard on the approver set size.
 const MAX_APPROVERS: u32 = 16;
 
+/// Persistent storage TTL threshold (~1 day at 5s/ledger).
+const PERSISTENT_TTL_THRESHOLD: u32 = 17_280;
+/// Persistent storage TTL extension target (~30 days at 5s/ledger).
+const PERSISTENT_TTL_EXTEND_TO: u32 = 518_400;
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -137,6 +142,41 @@ pub struct WholesaleOrder {
     pub created_at: u64,
 }
 
+/// Lifecycle status of an escrow dispute.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub enum DisputeStatus {
+    /// Dispute is open and awaiting admin resolution.
+    Open,
+    /// Dispute was upheld; the refundable dispute fee was returned to the disputant.
+    Upheld,
+    /// Dispute was dismissed as invalid/spam; the dispute fee was forfeited to the admin.
+    Dismissed,
+}
+
+/// On-chain record of a dispute filed against an active escrow, backed by a
+/// refundable dispute fee deposit to deter spam claims.
+#[contracttype]
+#[derive(Clone, Debug)]
+pub struct DisputeRecord {
+    /// Farmer address identifying the disputed escrow.
+    pub farmer: Address,
+    /// Party (donor or farmer) who opened the dispute and deposited the fee.
+    pub disputant: Address,
+    /// Payment token in which the dispute fee was deposited.
+    pub token: Address,
+    /// Refundable dispute fee amount locked in the contract.
+    pub fee_amount: i128,
+    /// SHA-256 hash of off-chain dispute evidence or claim details.
+    pub reason_hash: BytesN<32>,
+    /// Ledger timestamp when the dispute was opened.
+    pub opened_at: u64,
+    /// Current resolution state of the dispute.
+    pub status: DisputeStatus,
+    /// Ledger timestamp when the dispute was resolved (0 while open).
+    pub resolved_at: u64,
+}
+
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -153,6 +193,10 @@ enum DataKey {
     ApprovalThreshold,
     WholesaleOrderSeq,
     WholesaleOrder(u64),
+    /// Configured refundable dispute fee amount (i128) in instance storage.
+    DisputeFee,
+    /// Per-farmer dispute record in persistent storage.
+    Dispute(Address),
 }
 
 /// A single slot in a batch deposit: one farmer address and the amount for that tree.
@@ -800,6 +844,9 @@ impl TreeEscrow {
         if rec.status != EscrowStatus::Funded {
             panic_with_error!(&env, HarvestaError::PlantingAlreadyVerified);
         }
+        if Self::has_open_dispute(&env, &farmer) {
+            panic_with_error!(&env, HarvestaError::DisputeAlreadyOpen);
+        }
         if verified_tree_count > rec.tree_count {
             panic_with_error!(&env, HarvestaError::VerifiedCountExceedsDonation);
         }
@@ -866,6 +913,9 @@ impl TreeEscrow {
         if rec.status != EscrowStatus::Planted {
             panic_with_error!(&env, HarvestaError::PlantingNotVerified);
         }
+        if Self::has_open_dispute(&env, &farmer) {
+            panic_with_error!(&env, HarvestaError::DisputeAlreadyOpen);
+        }
         if env.ledger().timestamp() < rec.planted_at + SIX_MONTHS_SECS {
             panic_with_error!(&env, HarvestaError::SurvivalPeriodNotElapsed);
         }
@@ -913,6 +963,9 @@ impl TreeEscrow {
 
         if rec.status != EscrowStatus::Funded {
             panic_with_error!(&env, HarvestaError::RefundAfterPlanting);
+        }
+        if Self::has_open_dispute(&env, &farmer) {
+            panic_with_error!(&env, HarvestaError::DisputeAlreadyOpen);
         }
 
         let refund_amount = rec.total_amount;
@@ -1035,6 +1088,211 @@ impl TreeEscrow {
             .publish((symbol_short!("refund"), farmer), refund_amount);
     }
 
+    // ── Refundable Dispute Fee ────────────────────────────────────────────────
+
+    /// Configures the refundable dispute fee required to open a dispute.
+    ///
+    /// # Arguments
+    /// * `fee_amount` — Strictly positive token amount that disputing parties must
+    ///   deposit when calling [`open_dispute`].
+    ///
+    /// # Authorization
+    /// Only the contract `admin` may call this function.
+    ///
+    /// # Errors
+    /// * `HarvestaError::NotInitialized` — if the contract has not been initialized.
+    /// * `HarvestaError::InvalidDisputeFee` — if `fee_amount <= 0`.
+    pub fn configure_dispute_fee(env: Env, fee_amount: i128) {
+        let (admin, _) = Self::config(&env);
+        admin.require_auth();
+
+        if fee_amount <= 0 {
+            panic_with_error!(&env, HarvestaError::InvalidDisputeFee);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::DisputeFee, &fee_amount);
+        env.storage()
+            .instance()
+            .extend_ttl(PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+
+        env.events()
+            .publish((symbol_short!("dsp_fee"),), fee_amount);
+    }
+
+    /// Returns the currently configured refundable dispute fee, or `0` if unset.
+    pub fn get_dispute_fee(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .get(&DataKey::DisputeFee)
+            .unwrap_or(0)
+    }
+
+    /// Opens a dispute against an active escrow, requiring the disputing party
+    /// (`donor` or `farmer`) to deposit the configured refundable dispute fee.
+    ///
+    /// The fee is held in escrow until the admin resolves the dispute via
+    /// [`resolve_dispute`]. If upheld, the fee is refunded to `disputant`; if
+    /// dismissed as spam, the fee is forfeited to the admin.
+    ///
+    /// # Arguments
+    /// * `disputant` — Address opening the dispute (must be the escrow's `donor` or `farmer`).
+    /// * `farmer` — Farmer address identifying the disputed escrow.
+    /// * `reason_hash` — 32-byte hash of off-chain dispute evidence.
+    ///
+    /// # Authorization
+    /// `disputant` must sign the transaction.
+    ///
+    /// # Errors
+    /// * `HarvestaError::DisputeFeeNotConfigured` — if no positive dispute fee is configured.
+    /// * `HarvestaError::EscrowNotFound` — if no escrow exists for `farmer`.
+    /// * `HarvestaError::EscrowAlreadyFinalised` — if the escrow is already completed/refunded/dead/expired.
+    /// * `HarvestaError::NotEscrowParty` — if `disputant` is neither the donor nor the farmer.
+    /// * `HarvestaError::DisputeAlreadyOpen` — if an open dispute already exists for `farmer`.
+    pub fn open_dispute(env: Env, disputant: Address, farmer: Address, reason_hash: BytesN<32>) {
+        let _guard = ReentrancyGuard::acquire(&env);
+        disputant.require_auth();
+
+        let fee_amount: i128 = env
+            .storage()
+            .instance()
+            .get(&DataKey::DisputeFee)
+            .unwrap_or(0);
+        if fee_amount <= 0 {
+            panic_with_error!(&env, HarvestaError::DisputeFeeNotConfigured);
+        }
+
+        let rec: EscrowRecord = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Escrow(farmer.clone()))
+            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::EscrowNotFound));
+
+        if matches!(
+            rec.status,
+            EscrowStatus::Completed
+                | EscrowStatus::Refunded
+                | EscrowStatus::Dead
+                | EscrowStatus::JobExpired
+        ) {
+            panic_with_error!(&env, HarvestaError::EscrowAlreadyFinalised);
+        }
+
+        if disputant != rec.donor && disputant != rec.farmer {
+            panic_with_error!(&env, HarvestaError::NotEscrowParty);
+        }
+
+        if Self::has_open_dispute(&env, &farmer) {
+            panic_with_error!(&env, HarvestaError::DisputeAlreadyOpen);
+        }
+
+        let dispute_key = DataKey::Dispute(farmer.clone());
+        let record = DisputeRecord {
+            farmer: farmer.clone(),
+            disputant: disputant.clone(),
+            token: rec.token.clone(),
+            fee_amount,
+            reason_hash,
+            opened_at: env.ledger().timestamp(),
+            status: DisputeStatus::Open,
+            resolved_at: 0,
+        };
+
+        // CEI: persist dispute state before external token transfer
+        env.storage().persistent().set(&dispute_key, &record);
+        env.storage().persistent().extend_ttl(
+            &dispute_key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        // Collect refundable dispute fee from disputant
+        token::Client::new(&env, &rec.token).transfer(
+            &disputant,
+            &env.current_contract_address(),
+            &fee_amount,
+        );
+
+        env.events().publish(
+            (symbol_short!("dsp_open"), farmer),
+            (disputant, fee_amount),
+        );
+    }
+
+    /// Resolves an open dispute for `farmer`'s escrow.
+    ///
+    /// When `uphold` is `true`, the dispute is upheld and the deposited dispute fee
+    /// is refunded in full to the disputant. When `uphold` is `false`, the dispute
+    /// is dismissed as invalid/spam and the fee is forfeited to the admin.
+    ///
+    /// # Arguments
+    /// * `farmer` — Farmer address identifying the disputed escrow.
+    /// * `uphold` — `true` to uphold the dispute and refund the fee; `false` to dismiss and forfeit.
+    ///
+    /// # Authorization
+    /// Only the contract `admin` may call this function.
+    ///
+    /// # Errors
+    /// * `HarvestaError::NotInitialized` — if the contract has not been initialized.
+    /// * `HarvestaError::NoOpenDispute` — if no open dispute exists for `farmer`.
+    pub fn resolve_dispute(env: Env, farmer: Address, uphold: bool) {
+        let _guard = ReentrancyGuard::acquire(&env);
+        let (admin, _) = Self::config(&env);
+        admin.require_auth();
+
+        let dispute_key = DataKey::Dispute(farmer.clone());
+        let mut dispute: DisputeRecord = env
+            .storage()
+            .persistent()
+            .get(&dispute_key)
+            .unwrap_or_else(|| panic_with_error!(&env, HarvestaError::NoOpenDispute));
+
+        if dispute.status != DisputeStatus::Open {
+            panic_with_error!(&env, HarvestaError::NoOpenDispute);
+        }
+
+        dispute.status = if uphold {
+            DisputeStatus::Upheld
+        } else {
+            DisputeStatus::Dismissed
+        };
+        dispute.resolved_at = env.ledger().timestamp();
+
+        let recipient = if uphold {
+            dispute.disputant.clone()
+        } else {
+            admin.clone()
+        };
+        let fee_amount = dispute.fee_amount;
+        let token = dispute.token.clone();
+
+        // CEI: update state and extend TTL before external token transfer
+        env.storage().persistent().set(&dispute_key, &dispute);
+        env.storage().persistent().extend_ttl(
+            &dispute_key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_TTL_EXTEND_TO,
+        );
+
+        token::Client::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            &recipient,
+            &fee_amount,
+        );
+
+        env.events().publish(
+            (symbol_short!("dsp_rslv"), farmer),
+            (uphold, recipient, fee_amount),
+        );
+    }
+
+    /// Returns the dispute record for `farmer`'s escrow, or `None` if no dispute
+    /// has been filed.
+    pub fn get_dispute(env: Env, farmer: Address) -> Option<DisputeRecord> {
+        env.storage().persistent().get(&DataKey::Dispute(farmer))
+    }
+
     // ── Query ─────────────────────────────────────────────────────────────────
 
     /// Query insurance status for a farmer's escrow: (has_insurance, insurance_fee, expires_at, is_active)
@@ -1077,6 +1335,14 @@ impl TreeEscrow {
             .instance()
             .get(&DataKey::Config)
             .unwrap_or_else(|| panic_with_error!(env, HarvestaError::NotInitialized))
+    }
+
+    fn has_open_dispute(env: &Env, farmer: &Address) -> bool {
+        env.storage()
+            .persistent()
+            .get::<_, DisputeRecord>(&DataKey::Dispute(farmer.clone()))
+            .map(|d| d.status == DisputeStatus::Open)
+            .unwrap_or(false)
     }
 
     fn token_unit(env: &Env, token: &Address) -> i128 {
@@ -1824,5 +2090,217 @@ mod tests {
         ctx.client.approve_wholesale_order(&a1, &1);
         ctx.client.approve_wholesale_order(&a2, &1); // finalises
         ctx.client.cancel_wholesale_order(&ctx.donor, &1);
+    }
+
+    // ── Refundable Dispute Fee tests ──────────────────────────────────────────
+
+    #[test]
+    fn test_configure_dispute_fee_success() {
+        let ctx = setup();
+        assert_eq!(ctx.client.get_dispute_fee(), 0);
+        ctx.client.configure_dispute_fee(&500);
+        assert_eq!(ctx.client.get_dispute_fee(), 500);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #119)")]
+    fn test_configure_dispute_fee_zero_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&0);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #119)")]
+    fn test_configure_dispute_fee_negative_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&-100);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #121)")]
+    fn test_open_dispute_without_configured_fee_rejected() {
+        let ctx = setup();
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 1));
+    }
+
+    #[test]
+    fn test_open_dispute_by_donor_collects_fee_and_stores_record() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+
+        let donor_before = bal(&ctx.env, &ctx.token, &ctx.donor);
+        let contract_before = bal(&ctx.env, &ctx.token, &ctx.client.address);
+        let reason = proof(&ctx.env, 7);
+
+        ctx.client.open_dispute(&ctx.donor, &ctx.farmer, &reason);
+
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.donor), donor_before - 500);
+        assert_eq!(
+            bal(&ctx.env, &ctx.token, &ctx.client.address),
+            contract_before + 500
+        );
+
+        let dispute = ctx.client.get_dispute(&ctx.farmer).unwrap();
+        assert_eq!(dispute.farmer, ctx.farmer);
+        assert_eq!(dispute.disputant, ctx.donor);
+        assert_eq!(dispute.fee_amount, 500);
+        assert_eq!(dispute.reason_hash, reason);
+        assert_eq!(dispute.status, DisputeStatus::Open);
+        assert_eq!(dispute.resolved_at, 0);
+    }
+
+    #[test]
+    fn test_open_dispute_by_farmer_collects_fee() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&300);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        token::StellarAssetClient::new(&ctx.env, &ctx.token).mint(&ctx.farmer, &1_000);
+
+        let farmer_before = bal(&ctx.env, &ctx.token, &ctx.farmer);
+        ctx.client
+            .open_dispute(&ctx.farmer, &ctx.farmer, &proof(&ctx.env, 9));
+
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.farmer), farmer_before - 300);
+        let dispute = ctx.client.get_dispute(&ctx.farmer).unwrap();
+        assert_eq!(dispute.disputant, ctx.farmer);
+        assert_eq!(dispute.status, DisputeStatus::Open);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #120)")]
+    fn test_open_dispute_by_stranger_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        let stranger = Address::generate(&ctx.env);
+        token::StellarAssetClient::new(&ctx.env, &ctx.token).mint(&stranger, &1_000);
+        ctx.client
+            .open_dispute(&stranger, &ctx.farmer, &proof(&ctx.env, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #38)")]
+    fn test_open_duplicate_dispute_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 1));
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 2));
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #40)")]
+    fn test_open_dispute_on_refunded_escrow_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client.refund(&ctx.farmer);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 1));
+    }
+
+    #[test]
+    fn test_resolve_dispute_upheld_refunds_fee_to_disputant() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+
+        let donor_before = bal(&ctx.env, &ctx.token, &ctx.donor);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 3));
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.donor), donor_before - 500);
+
+        ctx.env.ledger().set_timestamp(100);
+        ctx.client.resolve_dispute(&ctx.farmer, &true);
+
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.donor), donor_before);
+        let dispute = ctx.client.get_dispute(&ctx.farmer).unwrap();
+        assert_eq!(dispute.status, DisputeStatus::Upheld);
+        assert_eq!(dispute.resolved_at, 100);
+    }
+
+    #[test]
+    fn test_resolve_dispute_dismissed_forfeits_fee_to_admin() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+
+        let donor_before = bal(&ctx.env, &ctx.token, &ctx.donor);
+        let admin_before = bal(&ctx.env, &ctx.token, &ctx.admin);
+
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 4));
+        ctx.env.ledger().set_timestamp(200);
+        ctx.client.resolve_dispute(&ctx.farmer, &false);
+
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.donor), donor_before - 500);
+        assert_eq!(bal(&ctx.env, &ctx.token, &ctx.admin), admin_before + 500);
+        let dispute = ctx.client.get_dispute(&ctx.farmer).unwrap();
+        assert_eq!(dispute.status, DisputeStatus::Dismissed);
+        assert_eq!(dispute.resolved_at, 200);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #39)")]
+    fn test_resolve_dispute_when_none_open_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client.resolve_dispute(&ctx.farmer, &true);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #39)")]
+    fn test_resolve_dispute_twice_rejected() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 5));
+        ctx.client.resolve_dispute(&ctx.farmer, &true);
+        ctx.client.resolve_dispute(&ctx.farmer, &false);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #38)")]
+    fn test_verify_planting_blocked_while_dispute_open() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 6));
+        ctx.client
+            .verify_planting(&ctx.farmer, &proof(&ctx.env, 1), &5);
+    }
+
+    #[test]
+    fn test_verify_planting_succeeds_after_dispute_resolved() {
+        let ctx = setup();
+        ctx.client.configure_dispute_fee(&500);
+        ctx.client
+            .deposit(&ctx.donor, &ctx.farmer, &ctx.token, &10_000, &5, &0);
+        ctx.client
+            .open_dispute(&ctx.donor, &ctx.farmer, &proof(&ctx.env, 6));
+        ctx.client.resolve_dispute(&ctx.farmer, &false);
+        ctx.client
+            .verify_planting(&ctx.farmer, &proof(&ctx.env, 1), &5);
+        let rec = ctx.client.get_record(&ctx.farmer).unwrap();
+        assert_eq!(rec.status, EscrowStatus::Planted);
     }
 }

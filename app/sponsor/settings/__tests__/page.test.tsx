@@ -10,6 +10,10 @@ import {
   validateNotificationSettings,
 } from "@/lib/sponsor-notifications";
 
+vi.mock("@/components/organisms/RecurringTree/RecurringTreeForest", () => ({
+  RecurringTreeForest: () => <div>Manage recurring tree plans</div>,
+}));
+
 describe("sponsor-notifications helpers", () => {
   it("validates default settings with zero errors", () => {
     const errors = validateNotificationSettings(

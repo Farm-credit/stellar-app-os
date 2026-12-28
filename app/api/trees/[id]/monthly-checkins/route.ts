@@ -5,6 +5,11 @@ import {
   listTreeMonthlyCheckIns,
   nextCheckInDate,
 } from '@/lib/tree-growth/monthly-checkins';
+import {
+  listTreeHealthPredictions,
+  predictTreeHealthFromUrl,
+  saveTreeHealthPrediction,
+} from '@/lib/tree-health/image-prediction';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -12,10 +17,12 @@ export async function GET(_request: Request, { params }: RouteContext) {
   const { id } = await params;
   try {
     const checkIns = await listTreeMonthlyCheckIns(id);
+    const healthPredictions = await listTreeHealthPredictions(id);
     const checkinMonth = currentCheckInMonth();
     return NextResponse.json(
       {
         checkIns,
+        healthPredictions,
         checkinMonth,
         canCheckIn: !checkIns.some((checkIn) => checkIn.checkinMonth === checkinMonth),
         nextCheckInAt: nextCheckInDate(),
@@ -59,7 +66,10 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
   }
   if (caption !== undefined && (typeof caption !== 'string' || caption.length > 500)) {
-    return NextResponse.json({ error: 'caption must be 500 characters or fewer.' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'caption must be 500 characters or fewer.' },
+      { status: 400 }
+    );
   }
   if (
     heightCm !== undefined &&
@@ -84,7 +94,21 @@ export async function POST(request: Request, { params }: RouteContext) {
         { status: 409 }
       );
     }
-    return NextResponse.json({ checkIn }, { status: 201 });
+    let healthPrediction = null;
+    try {
+      const prediction = await predictTreeHealthFromUrl(imageUrl);
+      healthPrediction = await saveTreeHealthPrediction({
+        treeId: id,
+        checkInId: checkIn.id,
+        prediction,
+      });
+    } catch (predictionError) {
+      console.error(
+        '[tree-monthly-checkins] Could not save the image health prediction:',
+        predictionError
+      );
+    }
+    return NextResponse.json({ checkIn, healthPrediction }, { status: 201 });
   } catch (error) {
     console.error('[tree-monthly-checkins] Could not save check-in:', error);
     return NextResponse.json({ error: 'Could not save monthly check-in.' }, { status: 500 });

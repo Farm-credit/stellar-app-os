@@ -1,12 +1,21 @@
 import type { Metadata } from 'next';
-import { redirect } from 'next/navigation';
-import { FUNDABLE_OFFRAMP_URL } from '@/lib/config/fundable';
+import { OffRampStatusTracker } from '@/components/organisms/OffRampStatusTracker/OffRampStatusTracker';
 
 export const metadata: Metadata = {
   title: 'Off-ramp | FarmCredit',
-  description: 'Convert your Stellar USDC to local currency with Fundable.',
+  description:
+    'Track your Stellar USDC to local currency off-ramp status with Fundable.',
 };
 
-export default function OffRampPage(): never {
-  redirect(FUNDABLE_OFFRAMP_URL);
+interface OffRampPageProps {
+  searchParams?: Promise<{ payoutId?: string }>;
+}
+
+export default async function OffRampPage({ searchParams }: OffRampPageProps) {
+  const params = searchParams ? await searchParams : {};
+  return (
+    <main className="min-h-screen bg-background">
+      <OffRampStatusTracker initialPayoutId={params.payoutId} />
+    </main>
+  );
 }

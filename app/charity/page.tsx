@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, FormEvent, ChangeEvent } from 'react';
+import { useState, type FormEvent, type ChangeEvent } from 'react';
 import Link from 'next/link';
 
 interface FormData {
@@ -58,9 +58,7 @@ export default function CharityPartnershipPage() {
   const [applicationId, setApplicationId] = useState<string>('');
   const [error, setError] = useState<string>('');
 
-  const handleChange = (
-    e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
-  ) => {
+  const handleChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
@@ -102,7 +100,8 @@ export default function CharityPartnershipPage() {
       });
 
       if (!response.ok) {
-        throw new Error('Application submission failed.');
+        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? 'Application submission failed.');
       }
 
       const result = (await response.json().catch(() => ({}))) as {
@@ -110,15 +109,18 @@ export default function CharityPartnershipPage() {
       };
 
       setApplicationId(result.applicationId ?? '');
+      if (result.applicationId) {
+        try {
+          window.localStorage.setItem('charityApplicationId', result.applicationId);
+        } catch {
+          // storage is optional; the dashboard link still carries the id
+        }
+      }
       setSubmitted(true);
       setFormData(initialFormData);
       setLogoName('');
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Something went wrong. Please try again.'
-      );
+      setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -131,13 +133,10 @@ export default function CharityPartnershipPage() {
           <p className="mb-3 text-sm font-semibold uppercase tracking-wider text-emerald-100">
             Charity &amp; NGO Partnership Portal
           </p>
-          <h1 className="text-4xl font-bold sm:text-5xl">
-            Partner with us to amplify your impact
-          </h1>
+          <h1 className="text-4xl font-bold sm:text-5xl">Partner with us to amplify your impact</h1>
           <p className="mt-4 max-w-2xl text-lg text-emerald-50">
-            Join a growing network of charities and NGOs using co-branded
-            campaigns, charity codes, and shared impact reporting to raise more
-            and prove their results.
+            Join a growing network of charities and NGOs using co-branded campaigns, charity codes,
+            and shared impact reporting to raise more and prove their results.
           </p>
           <div className="mt-8 flex flex-wrap gap-4">
             <a
@@ -157,35 +156,27 @@ export default function CharityPartnershipPage() {
       </section>
 
       <section className="mx-auto max-w-5xl px-6 py-14">
-        <h2 className="text-2xl font-bold text-gray-900">
-          What the partnership program offers
-        </h2>
+        <h2 className="text-2xl font-bold text-gray-900">What the partnership program offers</h2>
         <div className="mt-8 grid gap-6 sm:grid-cols-3">
           <div className="rounded-xl bg-white p-6 shadow-sm ring-1 ring-gray-100">
-            <h3 className="text-lg font-semibold text-gray-900">
-              Co-branded campaigns
-            </h3>
+            <h3 className="text-lg font-semibold text-gray-900">Co-branded campaigns</h3>
             <p className="mt-2 text-sm text-gray-600">
-              Launch fundraising campaigns that display your charity logo
-              alongside ours, building trust and visibility with every donor.
+              Launch fundraising campaigns that display your charity logo alongside ours, building
+              trust and visibility with every donor.
             </p>
           </div>
           <div className="rounded-xl bg-white p-6 shadow-sm ring-1 ring-gray-100">
-            <h3 className="text-lg font-semibold text-gray-900">
-              Charity codes
-            </h3>
+            <h3 className="text-lg font-semibold text-gray-900">Charity codes</h3>
             <p className="mt-2 text-sm text-gray-600">
-              Give supporters a simple code to enter at checkout so a share of
-              every purchase flows directly to your organization.
+              Give supporters a simple code to enter at checkout so a share of every purchase flows
+              directly to your organization.
             </p>
           </div>
           <div className="rounded-xl bg-white p-6 shadow-sm ring-1 ring-gray-100">
-            <h3 className="text-lg font-semibold text-gray-900">
-              Joint impact reporting
-            </h3>
+            <h3 className="text-lg font-semibold text-gray-900">Joint impact reporting</h3>
             <p className="mt-2 text-sm text-gray-600">
-              Download shared impact reports that both parties can use to
-              demonstrate outcomes to donors, boards, and grantmakers.
+              Download shared impact reports that both parties can use to demonstrate outcomes to
+              donors, boards, and grantmakers.
             </p>
           </div>
         </div>
@@ -193,12 +184,9 @@ export default function CharityPartnershipPage() {
 
       <section id="onboarding" className="bg-white py-14">
         <div className="mx-auto max-w-5xl px-6">
-          <h2 className="text-2xl font-bold text-gray-900">
-            Onboarding flow
-          </h2>
+          <h2 className="text-2xl font-bold text-gray-900">Onboarding flow</h2>
           <p className="mt-2 max-w-2xl text-gray-600">
-            From application to your first campaign, here is how we bring new
-            partners on board.
+            From application to your first campaign, here is how we bring new partners on board.
           </p>
           <ol className="mt-8 space-y-6">
             {onboardingSteps.map((step, index) => (
@@ -207,12 +195,8 @@ export default function CharityPartnershipPage() {
                   {index + 1}
                 </span>
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900">
-                    {step.title}
-                  </h3>
-                  <p className="mt-1 text-sm text-gray-600">
-                    {step.description}
-                  </p>
+                  <h3 className="text-lg font-semibold text-gray-900">{step.title}</h3>
+                  <p className="mt-1 text-sm text-gray-600">{step.description}</p>
                 </div>
               </li>
             ))}
@@ -221,12 +205,10 @@ export default function CharityPartnershipPage() {
       </section>
 
       <section id="apply" className="mx-auto max-w-3xl px-6 py-14">
-        <h2 className="text-2xl font-bold text-gray-900">
-          Partner application
-        </h2>
+        <h2 className="text-2xl font-bold text-gray-900">Partner application</h2>
         <p className="mt-2 text-gray-600">
-          Tell us about your organization. Our partnerships team will review
-          your application and follow up by email.
+          Tell us about your organization. Our partnerships team will review your application and
+          follow up by email.
         </p>
 
         {submitted ? (
@@ -234,13 +216,11 @@ export default function CharityPartnershipPage() {
             <h3 className="text-lg font-semibold text-emerald-800">
               Thank you — your application has been received!
             </h3>
-            <p className="mt-2 text-sm text-emerald-700">
-              Here is what happens next:
-            </p>
+            <p className="mt-2 text-sm text-emerald-700">Here is what happens next:</p>
             {applicationId && (
               <p className="mt-2 text-sm text-emerald-700">
-                Your application reference is{' '}
-                <span className="font-semibold">{applicationId}</span>.
+                Your application reference is <span className="font-semibold">{applicationId}</span>
+                .
               </p>
             )}
             <ol className="mt-4 space-y-3">
@@ -248,18 +228,14 @@ export default function CharityPartnershipPage() {
                 <li key={step} className="flex items-center gap-3">
                   <span
                     className={`flex h-7 w-7 flex-none items-center justify-center rounded-full text-xs font-bold ${
-                      index === 0
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-emerald-100 text-emerald-700'
+                      index === 0 ? 'bg-emerald-600 text-white' : 'bg-emerald-100 text-emerald-700'
                     }`}
                   >
                     {index === 0 ? '✓' : index + 1}
                   </span>
                   <span
                     className={`text-sm ${
-                      index === 0
-                        ? 'font-semibold text-emerald-800'
-                        : 'text-emerald-700'
+                      index === 0 ? 'font-semibold text-emerald-800' : 'text-emerald-700'
                     }`}
                   >
                     {step}
@@ -270,7 +246,11 @@ export default function CharityPartnershipPage() {
             </ol>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link
-                href="/charity/dashboard"
+                href={
+                  applicationId
+                    ? `/charity/dashboard?applicationId=${encodeURIComponent(applicationId)}`
+                    : '/charity/dashboard'
+                }
                 className="rounded-lg bg-emerald-600 px-5 py-2 font-semibold text-white hover:bg-emerald-700"
               >
                 Go to partner dashboard
@@ -296,10 +276,7 @@ export default function CharityPartnershipPage() {
         ) : (
           <form onSubmit={handleSubmit} className="mt-8 space-y-5">
             <div>
-              <label
-                htmlFor="organizationName"
-                className="block text-sm font-medium text-gray-700"
-              >
+              <label htmlFor="organizationName" className="block text-sm font-medium text-gray-700">
                 Organization name <span className="text-red-500">*</span>
               </label>
               <input
@@ -314,10 +291,7 @@ export default function CharityPartnershipPage() {
             </div>
 
             <div>
-              <label
-                htmlFor="contactEmail"
-                className="block text-sm font-medium text-gray-700"
-              >
+              <label htmlFor="contactEmail" className="block text-sm font-medium text-gray-700">
                 Contact email <span className="text-red-500">*</span>
               </label>
               <input
@@ -336,8 +310,7 @@ export default function CharityPartnershipPage() {
                 htmlFor="registrationNumber"
                 className="block text-sm font-medium text-gray-700"
               >
-                Charity registration number{' '}
-                <span className="text-red-500">*</span>
+                Charity registration number <span className="text-red-500">*</span>
               </label>
               <input
                 id="registrationNumber"
@@ -351,10 +324,7 @@ export default function CharityPartnershipPage() {
             </div>
 
             <div>
-              <label
-                htmlFor="mission"
-                className="block text-sm font-medium text-gray-700"
-              >
+              <label htmlFor="mission" className="block text-sm font-medium text-gray-700">
                 Mission statement <span className="text-red-500">*</span>
               </label>
               <textarea
@@ -369,10 +339,7 @@ export default function CharityPartnershipPage() {
             </div>
 
             <div>
-              <label
-                htmlFor="logo"
-                className="block text-sm font-medium text-gray-700"
-              >
+              <label htmlFor="logo" className="block text-sm font-medium text-gray-700">
                 Charity logo
               </label>
               <input
@@ -383,17 +350,11 @@ export default function CharityPartnershipPage() {
                 onChange={handleLogoChange}
                 className="mt-1 block w-full text-sm text-gray-600 file:mr-4 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-4 file:py-2 file:font-semibold file:text-white hover:file:bg-emerald-700"
               />
-              {logoName && (
-                <p className="mt-1 text-xs text-gray-500">
-                  Selected: {logoName}
-                </p>
-              )}
+              {logoName && <p className="mt-1 text-xs text-gray-500">Selected: {logoName}</p>}
             </div>
 
             {error && (
-              <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">
-                {error}
-              </p>
+              <p className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{error}</p>
             )}
 
             <button
@@ -412,10 +373,7 @@ export default function CharityPartnershipPage() {
             Go to your partner dashboard
           </Link>{' '}
           or download your{' '}
-          <Link
-            href="/charity/impact-report"
-            className="text-emerald-700 underline"
-          >
+          <Link href="/charity/impact-report" className="text-emerald-700 underline">
             shared impact report
           </Link>
           .

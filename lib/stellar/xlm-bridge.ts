@@ -37,7 +37,7 @@ function getNetworkPassphrase(network: NetworkType): string {
   return network === 'mainnet' ? Networks.PUBLIC : Networks.TESTNET;
 }
 
-export function getBridgeContractId(network: NetworkType): string {
+export function getBridgeContractId(_network: NetworkType): string {
   const id = process.env.NEXT_PUBLIC_CONTRACT_XLM_BRIDGE;
   if (!id) throw new Error('NEXT_PUBLIC_CONTRACT_XLM_BRIDGE is not set');
   return id;
@@ -46,6 +46,17 @@ export function getBridgeContractId(network: NetworkType): string {
 // ── Types (mirrors contracts/xlm-bridge/src/lib.rs) ──────────────────────────
 
 export type BridgeLockStatus = 'Locked' | 'Executed' | 'Cancelled';
+
+export const EVM_SOURCE_CHAINS = ['ethereum', 'polygon', 'arbitrum', 'optimism', 'base'] as const;
+export type EvmSourceChain = (typeof EVM_SOURCE_CHAINS)[number];
+
+export function isValidEvmAddress(value: unknown): value is string {
+  return typeof value === 'string' && /^0x[0-9a-fA-F]{40}$/.test(value.trim());
+}
+
+export function isValidBridgeSourceAddress(chain: string, value: unknown): boolean {
+  return (EVM_SOURCE_CHAINS as readonly string[]).includes(chain) && isValidEvmAddress(value);
+}
 
 export interface BridgeLock {
   id: number;
@@ -61,6 +72,7 @@ export interface BridgeLock {
   lockedAt: number;
   status: BridgeLockStatus;
   treesBought: string;
+  finality: 'pending' | 'final';
 }
 
 export interface BridgeConfig {
@@ -116,6 +128,7 @@ function lockFromScVal(v: ReturnType<typeof scValToNative>): BridgeLock {
     lockedAt: Number(v.locked_at),
     status: Object.keys(v.status)[0] as BridgeLockStatus,
     treesBought: String(v.trees_bought),
+    finality: Object.keys(v.status)[0] === 'Locked' ? 'pending' : 'final',
   };
 }
 

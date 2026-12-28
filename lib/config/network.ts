@@ -27,12 +27,14 @@ export interface NetworkConfig {
     locationProof: string;
     nullifierRegistry: string;
     carbonCredits: string;
+    carbonMarketplace: string;
   };
   addresses: {
     planting: string;
     replantingBuffer: string;
     bulkRecipient: string;
     treeDistributor: string;
+    carbonMarketplaceTreasury: string;
   };
   anchor: {
     apiUrl: string;
@@ -90,12 +92,22 @@ function loadNetworkConfig(): NetworkConfig {
       locationProof: requireEnv('NEXT_PUBLIC_CONTRACT_LOCATION_PROOF'),
       nullifierRegistry: requireEnv('NEXT_PUBLIC_CONTRACT_NULLIFIER_REGISTRY'),
       carbonCredits: requireEnv('NEXT_PUBLIC_CONTRACT_CARBON_CREDITS'),
+      carbonMarketplace:
+        (network === 'mainnet'
+          ? process.env.NEXT_PUBLIC_CONTRACT_CARBON_MARKETPLACE_MAINNET
+          : process.env.NEXT_PUBLIC_CONTRACT_CARBON_MARKETPLACE_TESTNET) ||
+        requireEnv('NEXT_PUBLIC_CONTRACT_CARBON_MARKETPLACE'),
     },
     addresses: {
       planting: requireEnv('NEXT_PUBLIC_PLANTING_ADDRESS'),
       replantingBuffer: requireEnv('NEXT_PUBLIC_REPLANTING_BUFFER_ADDRESS'),
       bulkRecipient: requireEnv('NEXT_PUBLIC_BULK_RECIPIENT_ADDRESS'),
       treeDistributor: requireEnv('NEXT_PUBLIC_TREE_DISTRIBUTOR'),
+      carbonMarketplaceTreasury:
+        (network === 'mainnet'
+          ? process.env.NEXT_PUBLIC_CARBON_MARKETPLACE_TREASURY_MAINNET
+          : process.env.NEXT_PUBLIC_CARBON_MARKETPLACE_TREASURY_TESTNET) ||
+        requireEnv('NEXT_PUBLIC_CARBON_MARKETPLACE_TREASURY'),
     },
     anchor: {
       apiUrl: requireEnv('NEXT_PUBLIC_ANCHOR_API_URL'),

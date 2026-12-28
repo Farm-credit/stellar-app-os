@@ -23,6 +23,11 @@ import {
   getHistoricalCarbonData,
   type HistoricalMarketPoint,
 } from '@/lib/api/historical-carbon-data';
+import {
+  predictFarmerIncomeV1,
+  type FarmerIncomePredictionResponse,
+  type PredictFarmerIncomeInput,
+} from './farmer-income-v1-compat';
 
 // ── Model constants ───────────────────────────────────────────────────────────
 
@@ -311,7 +316,7 @@ export function rampUpFactor(year: number, rampUpYears: number): number {
 }
 
 /** Project a farmer's carbon income for the requested land and practice. */
-export function predictFarmerIncome(
+function projectIncomePrediction(
   input: IncomePredictionInput,
   now: Date = new Date()
 ): IncomePrediction {
@@ -374,4 +379,24 @@ export function predictFarmerIncome(
     disclaimer:
       'Estimate only. Actual credits depend on verified measurements, and actual income on the prices buyers pay at the time of sale.',
   };
+}
+
+export * from './farmer-income-v1-compat';
+
+export function predictFarmerIncome(input: IncomePredictionInput, now?: Date): IncomePrediction;
+export function predictFarmerIncome(
+  input: PredictFarmerIncomeInput
+): FarmerIncomePredictionResponse;
+export function predictFarmerIncome(
+  input: IncomePredictionInput | PredictFarmerIncomeInput,
+  now: Date = new Date()
+): IncomePrediction | FarmerIncomePredictionResponse {
+  if (
+    typeof input === 'object' &&
+    input !== null &&
+    (('historicalPrices' in input && Array.isArray(input.historicalPrices)) || 'location' in input)
+  ) {
+    return predictFarmerIncomeV1(input as PredictFarmerIncomeInput);
+  }
+  return projectIncomePrediction(input as IncomePredictionInput, now);
 }

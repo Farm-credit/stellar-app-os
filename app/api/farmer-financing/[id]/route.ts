@@ -11,6 +11,17 @@ import type { RecordCarbonSaleInput } from '@/lib/types/farmer-financing';
 
 export const runtime = 'nodejs';
 
+function buildSchedule(line: Awaited<ReturnType<typeof getCreditLine>>) {
+  return {
+    principalUsd: line.principalUsd,
+    outstandingUsd: line.outstandingUsd,
+    collateralizedCredits: line.collateralizedCredits,
+    repaymentProgressPercent:
+      line.principalUsd === 0 ? 100 : Math.round((line.repaidUsd / line.principalUsd) * 100),
+    escrow: line.escrow,
+  };
+}
+
 type Ctx = { params: Promise<{ id: string }> };
 
 function errorResponse(error: unknown): NextResponse {
@@ -30,7 +41,11 @@ function errorResponse(error: unknown): NextResponse {
 export async function GET(_request: Request, { params }: Ctx) {
   try {
     const { id } = await params;
-    return NextResponse.json({ success: true, creditLine: getCreditLine(id) });
+    return NextResponse.json({
+      success: true,
+      creditLine: getCreditLine(id),
+      schedule: buildSchedule(getCreditLine(id)),
+    });
   } catch (error) {
     return errorResponse(error);
   }

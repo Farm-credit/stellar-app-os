@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from 'next/server';
 import React from 'react';
 import { renderToBuffer, Document, Page, Text, View, StyleSheet, Image } from '@react-pdf/renderer';
 import QRCode from 'qrcode';
-import { getMockTrees } from '@/lib/api/mock/trees';
+import { getLiveTreeCertificate } from '@/lib/certificates/live-tree';
 import {
   generateTreeCertificatePng,
   getTreeCertificateDetails,
@@ -427,12 +427,12 @@ export async function GET(
 ): Promise<NextResponse> {
   const { tree_id } = await params;
 
-  const trees = getMockTrees();
-  const tree = trees.find((t) => t.id === tree_id || t.treeId === tree_id);
+  const certificate = await getLiveTreeCertificate(tree_id);
 
-  if (!tree) {
+  if (!certificate) {
     return NextResponse.json({ error: 'Tree not found' }, { status: 404 });
   }
+  const tree = certificate.tree;
 
   if (gdprDeletedTreeIds.has(tree.treeId)) {
     return NextResponse.json({ error: 'Tree not found' }, { status: 404 });
@@ -504,6 +504,9 @@ export async function GET(
           locationDetails: certDetails.formattedLocation,
           projectName: tree.projectName,
           sponsorName: certDetails.sponsorName,
+          planterName: certificate.planterName,
+          verifiedAt: certificate.verifiedAt,
+          nft: certificate.nft,
           plantedAt,
           carbonMetrics,
           distanceFromSponsor: distanceFromSponsor ?? null,
@@ -570,14 +573,12 @@ export async function DELETE(
 ): Promise<NextResponse> {
   const { tree_id } = await params;
 
-  const trees = getMockTrees();
-  const treeIndex = trees.findIndex((t) => t.id === tree_id || t.treeId === tree_id);
+  const certificate = await getLiveTreeCertificate(tree_id);
 
-  if (treeIndex === -1) {
+  if (!certificate) {
     return NextResponse.json({ error: 'Tree not found' }, { status: 404 });
   }
-
-  const [tree] = trees.splice(treeIndex, 1);
+  const tree = certificate.tree;
 
   gdprDeletedTreeIds.add(tree.treeId);
 

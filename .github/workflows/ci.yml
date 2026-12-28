@@ -71,9 +71,23 @@ jobs:
           if-no-files-found: ignore
 
   migration-files:
-    name: Migration files
+    name: Migration execution and validation
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stellar_migrations_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stellar_migrations_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -83,6 +97,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:migrate:validate
+      - run: pnpm db:migrate:verify
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/stellar_migrations_test
 
   # ── Phase 2: build (waits for all phase-1 gates) ───────────────────────────
 

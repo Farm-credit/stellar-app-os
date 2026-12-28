@@ -94,6 +94,7 @@ contracts/
 
 - [Planter Onboarding & Tree Verification Guide](docs/PLANTER_ONBOARDING_GUIDE.md) — Step-by-step field verification, photo rules, GPS accuracy thresholds, and milestone payout workflow.
 - [Carbon Offset Website Embed](docs/carbon-offset-embed.md) — White-label widget, API key setup, checkout, and Stripe webhook configuration.
+- [Backend Observability and Sponsorship Contracts](docs/backend-observability-and-batch-sponsorship.md) — Structured logs, OpenTelemetry trace propagation, batch sponsorship, and verifier lockup rewards.
 - [Interactive API Documentation](/api-docs) — Interactive developer API reference and OpenAPI live console.
 
 ---

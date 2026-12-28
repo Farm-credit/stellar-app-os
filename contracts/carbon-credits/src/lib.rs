@@ -59,6 +59,10 @@ pub enum CarbonCreditsError {
     FieldCreditAlreadyRecorded = 27,
     /// No field credit record exists for the supplied evidence digest.
     FieldCreditNotFound = 28,
+    /// A sponsor payment settlement has already been recorded for this reference.
+    SettlementAlreadyRecorded = 29,
+    /// No sponsor payment settlement exists for the supplied reference.
+    SettlementNotFound = 30,
 }
 
 // ── Units ─────────────────────────────────────────────────────────────────────
@@ -258,6 +262,22 @@ pub struct FieldCreditRecord {
     pub ledger: u32,
 }
 
+/// Immutable record of a sponsor impact purchase settled on-chain.
+///
+/// Written exactly once per `payment_ref` (the off-chain payment id), which
+/// makes settlement idempotent: replaying the same payment reference returns
+/// the original record instead of minting credits twice.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SponsorSettlement {
+    pub payment_ref: Symbol,
+    pub sponsor: Address,
+    pub project_id: Symbol,
+    pub grams: u64,
+    pub settled_at: u64,
+    pub ledger: u32,
+}
+
 // ── Storage keys ──────────────────────────────────────────────────────────────
 
 #[contracttype]
@@ -300,6 +320,8 @@ enum DataKey {
     FieldCreditAvailable(BytesN<32>),
     /// Evidence digest for a retail lot opened from field-issued credits.
     FieldRetailLotDigest(u64),
+    /// Immutable sponsor payment settlement, keyed by payment reference.
+    Settlement(Symbol),
 }
 
 // ── Contract ──────────────────────────────────────────────────────────────────
@@ -426,6 +448,73 @@ impl CarbonCredits {
             (symbol_short!("field"), symbol_short!("credit")),
             (evidence_digest, amount_grams, sponsor, project_id),
         );
+    }
+
+    /// Admin-only: settle a sponsor impact purchase on-chain.
+    ///
+    /// Credits `amount_grams` to `sponsor` and writes an immutable
+    /// [`SponsorSettlement`] keyed by `payment_ref`. Settlement is idempotent:
+    /// calling again with the same `payment_ref` returns the original record
+    /// without minting additional credits, so a retried API request can never
+    /// double-credit a sponsor.
+    pub fn settle_sponsor_payment(
+        env: Env,
+        payment_ref: Symbol,
+        sponsor: Address,
+        project_id: Symbol,
+        amount_grams: u64,
+    ) -> SponsorSettlement {
+        Self::require_admin(&env);
+        if amount_grams == 0 {
+            panic_with_error!(&env, CarbonCreditsError::InvalidAmount);
+        }
+
+        let settlement_key = DataKey::Settlement(payment_ref.clone());
+        if let Some(existing) = env
+            .storage()
+            .persistent()
+            .get::<_, SponsorSettlement>(&settlement_key)
+        {
+            return existing;
+        }
+
+        let balance_key = DataKey::TotalOffset(sponsor.clone());
+        let balance: u64 = env.storage().persistent().get(&balance_key).unwrap_or(0u64);
+        let updated = balance
+            .checked_add(amount_grams)
+            .unwrap_or_else(|| panic_with_error!(&env, CarbonCreditsError::InvalidAmount));
+        env.storage().persistent().set(&balance_key, &updated);
+        Self::add_issued(&env, amount_grams);
+
+        let settlement = SponsorSettlement {
+            payment_ref: payment_ref.clone(),
+            sponsor: sponsor.clone(),
+            project_id: project_id.clone(),
+            grams: amount_grams,
+            settled_at: env.ledger().timestamp(),
+            ledger: env.ledger().sequence(),
+        };
+        env.storage().persistent().set(&settlement_key, &settlement);
+        env.storage().persistent().extend_ttl(
+            &settlement_key,
+            RETIREMENT_BUMP_THRESHOLD,
+            RETIREMENT_BUMP_AMOUNT,
+        );
+
+        env.events().publish(
+            (symbol_short!("settle"), symbol_short!("paid")),
+            (payment_ref, sponsor, project_id, amount_grams),
+        );
+
+        settlement
+    }
+
+    /// Returns the immutable settlement record for a payment reference.
+    pub fn get_sponsor_settlement(env: Env, payment_ref: Symbol) -> SponsorSettlement {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Settlement(payment_ref))
+            .unwrap_or_else(|| panic_with_error!(&env, CarbonCreditsError::SettlementNotFound))
     }
 
     /// Returns the immutable field credit record for an evidence digest.
@@ -1513,6 +1602,111 @@ mod tests {
     fn test_get_missing_field_credit_panics() {
         let (env, _, client) = setup();
         client.get_field_credit(&digest(&env, 11));
+    }
+
+    #[test]
+    fn test_settle_sponsor_payment_credits_sponsor_and_records_settlement() {
+        use soroban_sdk::testutils::Ledger as _;
+
+        let (env, _, client) = setup();
+        env.ledger().with_mut(|ledger| {
+            ledger.timestamp = 1_700_000_000;
+            ledger.sequence_number = 77;
+        });
+        let sponsor = Address::generate(&env);
+        let payment_ref = Symbol::new(&env, "pay_001");
+        let project = Symbol::new(&env, "proj1");
+
+        let settlement =
+            client.settle_sponsor_payment(&payment_ref, &sponsor, &project, &2_500_000_u64);
+
+        assert_eq!(settlement.payment_ref, payment_ref);
+        assert_eq!(settlement.sponsor, sponsor);
+        assert_eq!(settlement.project_id, project);
+        assert_eq!(settlement.grams, 2_500_000);
+        assert_eq!(settlement.settled_at, 1_700_000_000);
+        assert_eq!(settlement.ledger, 77);
+        assert_eq!(client.total_offset_for_sponsor(&sponsor), 2_500_000);
+        assert_eq!(client.credit_supply().issued, 2_500_000);
+        assert_eq!(client.get_sponsor_settlement(&payment_ref), settlement);
+    }
+
+    #[test]
+    fn test_settle_sponsor_payment_is_idempotent_for_same_reference() {
+        let (env, _, client) = setup();
+        let sponsor = Address::generate(&env);
+        let payment_ref = Symbol::new(&env, "pay_002");
+        let project = Symbol::new(&env, "proj1");
+
+        let first =
+            client.settle_sponsor_payment(&payment_ref, &sponsor, &project, &1_000_000_u64);
+        let second =
+            client.settle_sponsor_payment(&payment_ref, &sponsor, &project, &1_000_000_u64);
+
+        // Replay returns the original record and does not mint again.
+        assert_eq!(first, second);
+        assert_eq!(client.total_offset_for_sponsor(&sponsor), 1_000_000);
+        assert_eq!(client.credit_supply().issued, 1_000_000);
+    }
+
+    #[test]
+    fn test_settle_sponsor_payment_distinct_references_accumulate() {
+        let (env, _, client) = setup();
+        let sponsor = Address::generate(&env);
+        let project = Symbol::new(&env, "proj1");
+
+        client.settle_sponsor_payment(
+            &Symbol::new(&env, "pay_a"),
+            &sponsor,
+            &project,
+            &1_000_000_u64,
+        );
+        client.settle_sponsor_payment(
+            &Symbol::new(&env, "pay_b"),
+            &sponsor,
+            &project,
+            &500_000_u64,
+        );
+
+        assert_eq!(client.total_offset_for_sponsor(&sponsor), 1_500_000);
+        assert_eq!(client.credit_supply().issued, 1_500_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #3)")]
+    fn test_settle_sponsor_payment_rejects_zero_amount() {
+        let (env, _, client) = setup();
+        let sponsor = Address::generate(&env);
+        client.settle_sponsor_payment(
+            &Symbol::new(&env, "pay_zero"),
+            &sponsor,
+            &Symbol::new(&env, "proj1"),
+            &0_u64,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #30)")]
+    fn test_get_missing_sponsor_settlement_panics() {
+        let (env, _, client) = setup();
+        client.get_sponsor_settlement(&Symbol::new(&env, "pay_missing"));
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Auth, InvalidAction)")]
+    fn test_settle_sponsor_payment_requires_admin_auth() {
+        let env = Env::default();
+        let contract_id = env.register_contract(None, CarbonCredits);
+        let client = CarbonCreditsClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin);
+        let sponsor = Address::generate(&env);
+        client.settle_sponsor_payment(
+            &Symbol::new(&env, "pay_unauth"),
+            &sponsor,
+            &Symbol::new(&env, "proj1"),
+            &1_000_000_u64,
+        );
     }
 
     #[test]

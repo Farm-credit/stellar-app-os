@@ -1,48 +1,23 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import {
+  CharityApplicationError,
+  isValidCharityEmail,
+  listCharityApplications,
+  submitCharityApplication,
+} from '@/lib/charity/store';
 
-// In-memory store for charity partner applications, consistent with other API routes
-interface CharityApplication {
-  id: string;
-  organizationName: string;
-  contactName: string;
-  contactEmail: string;
-  contactPhone?: string;
-  website?: string;
-  registrationNumber: string;
-  country: string;
-  mission: string;
-  campaignSlug?: string;
-  logoUrl?: string;
-  status: 'pending' | 'approved' | 'rejected';
-  createdAt: string;
-}
+export const runtime = 'nodejs';
 
-const applications: CharityApplication[] = [];
-
-function isValidEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
-
-function generateId(): string {
-  return `charity_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
   let body: unknown;
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json(
-      { error: 'Invalid JSON payload' },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: 'Invalid JSON payload' }, { status: 400 });
   }
 
-  if (!body || typeof body !== 'object') {
-    return NextResponse.json(
-      { error: 'Request body must be a JSON object' },
-      { status: 400 }
-    );
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
   }
 
   const payload = body as Record<string, unknown>;
@@ -72,49 +47,35 @@ export async function POST(request: NextRequest) {
   }
 
   const contactEmail = String(payload.contactEmail).trim();
-  if (!isValidEmail(contactEmail)) {
-    return NextResponse.json(
-      { error: 'Invalid contactEmail format' },
-      { status: 400 }
-    );
+  if (!isValidCharityEmail(contactEmail)) {
+    return NextResponse.json({ error: 'Invalid contactEmail format' }, { status: 400 });
   }
 
-  const application: CharityApplication = {
-    id: generateId(),
-    organizationName: String(payload.organizationName).trim(),
-    contactName: String(payload.contactName).trim(),
-    contactEmail,
-    contactPhone:
-      typeof payload.contactPhone === 'string'
-        ? payload.contactPhone.trim()
-        : undefined,
-    website:
-      typeof payload.website === 'string' ? payload.website.trim() : undefined,
-    registrationNumber: String(payload.registrationNumber).trim(),
-    country: String(payload.country).trim(),
-    mission: String(payload.mission).trim(),
-    campaignSlug:
-      typeof payload.campaignSlug === 'string'
-        ? payload.campaignSlug.trim()
-        : undefined,
-    logoUrl:
-      typeof payload.logoUrl === 'string' ? payload.logoUrl.trim() : undefined,
-    status: 'pending',
-    createdAt: new Date().toISOString(),
-  };
-
-  applications.push(application);
-
-  return NextResponse.json(
-    {
-      message: 'Charity partnership application received',
-      application,
-    },
-    { status: 201 }
-  );
+  try {
+    const application = submitCharityApplication(payload);
+    return NextResponse.json(
+      {
+        message: 'Charity partnership application received',
+        application,
+      },
+      { status: 201 }
+    );
+  } catch (error) {
+    if (error instanceof CharityApplicationError) {
+      return NextResponse.json(
+        {
+          error: error.message,
+          ...(error.missingFields.length > 0 ? { missingFields: error.missingFields } : {}),
+        },
+        { status: error.status }
+      );
+    }
+    return NextResponse.json({ error: 'Unable to submit application' }, { status: 500 });
+  }
 }
 
-export async function GET() {
+export function GET() {
+  const applications = listCharityApplications();
   return NextResponse.json({
     applications,
     count: applications.length,

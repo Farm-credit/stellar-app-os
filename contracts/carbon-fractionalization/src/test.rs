@@ -196,3 +196,110 @@ fn unknown_project_and_double_initialize_are_rejected() {
         Err(Ok(FractionError::AlreadyInitialized.into()))
     );
 }
+
+#[test]
+fn micro_purchases_aggregate_into_a_single_holding() {
+    let ctx = setup();
+    let buyer = funded_buyer(&ctx, PRICE * 10);
+
+    for _ in 0..5 {
+        ctx.client.buy(&buyer, &ctx.project_id, &1);
+    }
+
+    assert_eq!(ctx.client.holding(&ctx.project_id, &buyer), 5);
+    assert_eq!(ctx.client.get_project(&ctx.project_id).sold_tonnes, 5);
+    assert_eq!(ctx.client.available(&ctx.project_id), 495);
+    assert_eq!(balance(&ctx, &buyer), PRICE * 5);
+    assert_eq!(balance(&ctx, &ctx.owner), PRICE * 5);
+}
+
+#[test]
+fn micro_purchase_quote_scales_linearly_with_quantity() {
+    let ctx = setup();
+    assert_eq!(ctx.client.quote(&ctx.project_id, &1), PRICE);
+    assert_eq!(ctx.client.quote(&ctx.project_id, &2), PRICE * 2);
+    assert_eq!(ctx.client.quote(&ctx.project_id, &25), PRICE * 25);
+}
+
+#[test]
+fn purchase_with_insufficient_token_balance_is_rejected() {
+    let ctx = setup();
+    let buyer = funded_buyer(&ctx, PRICE - 1);
+
+    assert!(ctx.client.try_buy(&buyer, &ctx.project_id, &1).is_err());
+    assert_eq!(ctx.client.holding(&ctx.project_id, &buyer), 0);
+    assert_eq!(ctx.client.available(&ctx.project_id), 500);
+    assert_eq!(balance(&ctx, &buyer), PRICE - 1);
+}
+
+#[test]
+fn transfer_of_zero_or_more_than_held_is_rejected() {
+    let ctx = setup();
+    let buyer = funded_buyer(&ctx, PRICE * 2);
+    let friend = Address::generate(&ctx.env);
+    ctx.client.buy(&buyer, &ctx.project_id, &2);
+
+    assert_eq!(
+        ctx.client.try_transfer(&buyer, &friend, &ctx.project_id, &0),
+        Err(Ok(FractionError::BelowMinimumPurchase.into()))
+    );
+    assert_eq!(
+        ctx.client.try_transfer(&buyer, &friend, &ctx.project_id, &3),
+        Err(Ok(FractionError::InsufficientHolding.into()))
+    );
+    assert_eq!(ctx.client.holding(&ctx.project_id, &buyer), 2);
+    assert_eq!(ctx.client.holding(&ctx.project_id, &friend), 0);
+}
+
+#[test]
+fn retiring_zero_or_more_than_held_is_rejected() {
+    let ctx = setup();
+    let buyer = funded_buyer(&ctx, PRICE * 2);
+    ctx.client.buy(&buyer, &ctx.project_id, &2);
+
+    assert_eq!(
+        ctx.client.try_retire(&buyer, &ctx.project_id, &0),
+        Err(Ok(FractionError::BelowMinimumPurchase.into()))
+    );
+    assert_eq!(
+        ctx.client.try_retire(&buyer, &ctx.project_id, &3),
+        Err(Ok(FractionError::InsufficientHolding.into()))
+    );
+    assert_eq!(ctx.client.holding(&ctx.project_id, &buyer), 2);
+    assert_eq!(ctx.client.retired_by(&ctx.project_id, &buyer), 0);
+    assert_eq!(ctx.client.get_project(&ctx.project_id).retired_tonnes, 0);
+}
+
+#[test]
+fn recombining_holdings_after_transfers_restores_full_position() {
+    let ctx = setup();
+    let a = funded_buyer(&ctx, PRICE * 4);
+    let b = funded_buyer(&ctx, PRICE * 4);
+    ctx.client.buy(&a, &ctx.project_id, &4);
+    ctx.client.transfer(&a, &b, &ctx.project_id, &2);
+
+    assert_eq!(ctx.client.holding(&ctx.project_id, &a), 2);
+    assert_eq!(ctx.client.holding(&ctx.project_id, &b), 2);
+
+    ctx.client.transfer(&b, &a, &ctx.project_id, &2);
+
+    assert_eq!(ctx.client.holding(&ctx.project_id, &a), 4);
+    assert_eq!(ctx.client.holding(&ctx.project_id, &b), 0);
+    assert_eq!(ctx.client.get_project(&ctx.project_id).sold_tonnes, 4);
+}
+
+#[test]
+fn multiple_projects_track_holdings_independently() {
+    let ctx = setup();
+    let second = ctx.client.list_project(&ctx.owner, &200, &PRICE);
+    let buyer = funded_buyer(&ctx, PRICE * 6);
+
+    ctx.client.buy(&buyer, &ctx.project_id, &2);
+    ctx.client.buy(&buyer, &second, &4);
+
+    assert_eq!(ctx.client.holding(&ctx.project_id, &buyer), 2);
+    assert_eq!(ctx.client.holding(&second, &buyer), 4);
+    assert_eq!(ctx.client.available(&ctx.project_id), 498);
+    assert_eq!(ctx.client.available(&second), 196);
+    assert_eq!(balance(&ctx, &ctx.owner), PRICE * 6);
+}

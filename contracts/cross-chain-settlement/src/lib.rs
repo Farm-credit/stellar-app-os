@@ -52,7 +52,7 @@ use admin_controls::AdminControlsClient;
 use harvesta_errors::HarvestaError;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    Address, Bytes, BytesN, Env, String, Vec,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, String,
 };
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -68,6 +68,16 @@ const MAX_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 const REMOTE_GRACE_SECS: u64 = 6 * 60 * 60;
 /// Supported remote-chain identifiers (CAIP-2-ish short names).
 const SUPPORTED_CHAINS: [&str; 4] = ["polygon", "ethereum", "solana", "cosmos"];
+/// Domain separator included in every signed bridge attestation digest.
+const ATTESTATION_DOMAIN: &[u8] = b"FARMCREDIT_XCHAIN_SETTLE_V1";
+/// Consumed bridge nonces are persisted replay-protection records. Bump their
+/// TTL once consumed so they cannot silently expire and reopen a replay window.
+const NONCE_TTL_THRESHOLD: u32 = 518_400; // ~30 days at 5s/ledger
+const NONCE_TTL_EXTEND_TO: u32 = 6_312_000; // ~1 year (network max entry TTL)
+/// Maximum lifetime an attestation may be signed for. Keeping this well below
+/// the consumed-nonce retention window guarantees the replay record still
+/// exists for the entire time the attestation is redeemable.
+const MAX_ATTESTATION_VALIDITY_SECS: u64 = 30 * 24 * 60 * 60;
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -82,6 +92,51 @@ pub enum DataKey {
     /// Boolean: is `Address` a registered relayer (may submit claims on
     /// behalf of a counterparty whose chain cannot sign Stellar txs)?
     Relayer(Address),
+    /// Ed25519 attestor configuration for EVM-to-Soroban bridge settlements.
+    AttestationConfig,
+    /// `(source_chain_id, nonce)` — true once the bridged settlement nonce has
+    /// been consumed.  The chain id is part of the key so nonces are
+    /// domain-separated across chains.
+    ConsumedNonce(u64, u64),
+}
+
+/// Signed bridge attestation proving an EVM-side settlement reached finality.
+///
+/// `payload_hash` binds the attestation to a specific business action (for
+/// this contract: `settlement_payload_hash(secret_hash)`), while
+/// `source_chain_id` and `destination_contract` bind it to a single bridge
+/// deployment.  Signatures are Ed25519 signatures over
+/// `attestation_digest(attestation)`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BridgeAttestation {
+    /// EVM chain id of the source chain (e.g. Polygon = 137).
+    pub source_chain_id: u64,
+    /// The Soroban contract address this attestation is valid for.
+    pub destination_contract: Address,
+    /// Strictly increasing single-use settlement nonce from the source chain.
+    pub nonce: u64,
+    /// Hash of the settlement action parameters bound to this attestation.
+    pub payload_hash: BytesN<32>,
+    /// Source-chain block containing the settlement event.
+    pub source_block: u64,
+    /// Source-chain finalized block observed when the attestation was signed.
+    pub finalized_block: u64,
+    /// Ledger timestamp after which the attestation is no longer valid.
+    pub expires_at: u64,
+}
+
+/// Attestor and finality settings for signed bridge attestations.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttestationConfig {
+    /// Raw Ed25519 public key of the off-chain attestor (extracted from its
+    /// Stellar G-address when configured).
+    pub attestor_pubkey: BytesN<32>,
+    /// Expected source EVM chain id.
+    pub source_chain_id: u64,
+    /// Minimum number of blocks between `source_block` and `finalized_block`.
+    pub min_confirmations: u64,
 }
 
 /// Swap lifecycle.
@@ -150,6 +205,26 @@ pub enum SwapError {
     NotInitiator = 10,
     /// Only the counterparty (or a registered relayer) may claim.
     NotCounterparty = 11,
+    /// No attestor/finality configuration has been set by the admin.
+    AttestationNotConfigured = 12,
+    /// The source block has not reached the required finality depth.
+    AttestationNotFinalized = 13,
+    /// The attestation expiry timestamp has passed.
+    AttestationExpired = 14,
+    /// The attestation's source chain id does not match configuration.
+    AttestationChainMismatch = 15,
+    /// The attestation targets a different destination contract.
+    AttestationDestinationMismatch = 16,
+    /// This `(source_chain_id, nonce)` has already been consumed.
+    NonceAlreadyUsed = 17,
+    /// The attestation payload hash does not match this settlement action.
+    AttestationPayloadMismatch = 18,
+    /// The attestation expiry is further in the future than the allowed window.
+    AttestationValidityTooLong = 19,
+    /// The configured attestor must be a Stellar Ed25519 account address.
+    InvalidAttestor = 20,
+    /// Minimum finality confirmations must be strictly positive.
+    InvalidConfirmations = 21,
 }
 
 // ── Contract ─────────────────────────────────────────────────────────────────
@@ -182,21 +257,19 @@ impl CrossChainSettlement {
         env.storage()
             .instance()
             .set(&DataKey::Relayer(relayer.clone()), &true);
-        env.events().publish(
-            (symbol_short!("RelReg"), relayer),
-            env.ledger().timestamp(),
-        );
+        env.events()
+            .publish((symbol_short!("RelReg"), relayer), env.ledger().timestamp());
     }
 
     /// Revoke a relayer.
     pub fn revoke_relayer(env: Env, admin: Address, relayer: Address) {
         admin.require_auth();
         Self::require_admin(&env, &admin);
-        env.storage().instance().remove(&DataKey::Relayer(relayer));
-        env.events().publish(
-            (symbol_short!("RelRev"), relayer),
-            env.ledger().timestamp(),
-        );
+        env.storage()
+            .instance()
+            .remove(&DataKey::Relayer(relayer.clone()));
+        env.events()
+            .publish((symbol_short!("RelRev"), relayer), env.ledger().timestamp());
     }
 
     pub fn is_relayer(env: Env, relayer: Address) -> bool {
@@ -204,6 +277,61 @@ impl CrossChainSettlement {
             .instance()
             .get::<_, bool>(&DataKey::Relayer(relayer))
             .unwrap_or(false)
+    }
+
+    // ── Bridge attestation configuration (admin-only) ─────────────────────
+
+    /// Configure the Ed25519 attestor, expected source EVM chain id, and
+    /// minimum finality confirmations for attested settlements.
+    pub fn configure_attestation(
+        env: Env,
+        admin: Address,
+        attestor: Address,
+        source_chain_id: u64,
+        min_confirmations: u64,
+    ) {
+        admin.require_auth();
+        Self::require_admin(&env, &admin);
+
+        if min_confirmations == 0 {
+            panic_with_error!(&env, SwapError::InvalidConfirmations);
+        }
+        let attestor_pubkey = Self::extract_ed25519_pubkey(&env, &attestor);
+        let cfg = AttestationConfig {
+            attestor_pubkey,
+            source_chain_id,
+            min_confirmations,
+        };
+        env.storage()
+            .instance()
+            .set(&DataKey::AttestationConfig, &cfg);
+
+        env.events().publish(
+            (symbol_short!("AttCfg"), admin),
+            (source_chain_id, min_confirmations),
+        );
+    }
+
+    /// Returns the current bridge attestation configuration, if configured.
+    pub fn get_attestation_config(env: Env) -> Option<AttestationConfig> {
+        env.storage().instance().get(&DataKey::AttestationConfig)
+    }
+
+    /// Returns true once `nonce` for `source_chain_id` has been consumed.
+    pub fn is_nonce_consumed(env: Env, source_chain_id: u64, nonce: u64) -> bool {
+        env.storage()
+            .persistent()
+            .has(&DataKey::ConsumedNonce(source_chain_id, nonce))
+    }
+
+    /// Domain-separated digest that the attestor signs for a bridge settlement.
+    pub fn attestation_digest(env: Env, attestation: BridgeAttestation) -> BytesN<32> {
+        Self::attestation_digest_internal(&env, &attestation)
+    }
+
+    /// Deterministic payload hash binding an attestation to `secret_hash`.
+    pub fn settlement_payload_hash(env: Env, secret_hash: BytesN<32>) -> BytesN<32> {
+        Self::settlement_payload_hash_internal(&env, &secret_hash)
     }
 
     // ── Swap lifecycle ───────────────────────────────────────────────────────
@@ -243,7 +371,7 @@ impl CrossChainSettlement {
         }
         Self::assert_supported_chain(&env, &remote_chain);
 
-        let key = DataKey::Swap(secret_hash);
+        let key = DataKey::Swap(secret_hash.clone());
         if env.storage().persistent().has(&key) {
             panic_with_error!(&env, SwapError::SwapAlreadyExists);
         }
@@ -255,7 +383,7 @@ impl CrossChainSettlement {
         );
 
         let swap = Swap {
-            secret_hash,
+            secret_hash: secret_hash.clone(),
             initiator: initiator.clone(),
             counterparty,
             token,
@@ -272,7 +400,7 @@ impl CrossChainSettlement {
 
         env.events().publish(
             (symbol_short!("Init"), initiator),
-            (secret_hash, amount, swap.deadline),
+            (secret_hash.clone(), amount, swap.deadline),
         );
     }
 
@@ -294,7 +422,7 @@ impl CrossChainSettlement {
         Self::assert_not_paused(&env);
         claimer.require_auth();
 
-        let key = DataKey::Swap(secret_hash);
+        let key = DataKey::Swap(secret_hash.clone());
         let mut swap: Swap = env
             .storage()
             .persistent()
@@ -341,6 +469,86 @@ impl CrossChainSettlement {
         );
     }
 
+    /// Claim the Stellar escrow using a signed, finality-checked EVM bridge
+    /// attestation together with the secret preimage.
+    ///
+    /// The attestation must be signed by the configured Ed25519 attestor and
+    /// bind the configured `source_chain_id`, this contract's address, the
+    /// settlement payload hash, and a single-use nonce.  The nonce is marked
+    /// consumed atomically in the same invocation that marks the swap claimed
+    /// and transfers the escrowed tokens.
+    ///
+    /// # Errors
+    /// - `AttestationNotConfigured` — admin has not configured an attestor
+    /// - `AttestationChainMismatch` — chain id does not match configuration
+    /// - `AttestationDestinationMismatch` — wrong destination contract
+    /// - `AttestationNotFinalized` — source block lacks required confirmations
+    /// - `AttestationExpired` — attestation expiry has passed
+    /// - `AttestationPayloadMismatch` — payload hash does not bind this swap
+    /// - `NonceAlreadyUsed` — replay of a consumed settlement nonce
+    /// - Plus all single-proof errors from [`Self::claim`]
+    pub fn claim_with_attestation(
+        env: Env,
+        claimer: Address,
+        secret_hash: BytesN<32>,
+        secret: Bytes,
+        attestation: BridgeAttestation,
+        signature: BytesN<64>,
+    ) {
+        Self::assert_not_paused(&env);
+        claimer.require_auth();
+
+        Self::verify_attestation(&env, &attestation, &signature);
+
+        if attestation.payload_hash != Self::settlement_payload_hash_internal(&env, &secret_hash) {
+            panic_with_error!(&env, SwapError::AttestationPayloadMismatch);
+        }
+        Self::assert_nonce_unused(&env, &attestation);
+
+        let key = DataKey::Swap(secret_hash.clone());
+        let mut swap: Swap = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(&env, SwapError::SwapNotFound));
+
+        if swap.status != SwapStatus::Initiated {
+            panic_with_error!(&env, SwapError::InvalidSwapState);
+        }
+        if env.ledger().timestamp() >= swap.deadline {
+            panic_with_error!(&env, SwapError::DeadlinePassed);
+        }
+        if claimer != swap.counterparty && !Self::_is_relayer(&env, &claimer) {
+            panic_with_error!(&env, SwapError::NotCounterparty);
+        }
+
+        let computed: BytesN<32> = env.crypto().sha256(&secret).into();
+        if computed != secret_hash {
+            panic_with_error!(&env, SwapError::SecretMismatch);
+        }
+
+        let counterparty = swap.counterparty.clone();
+        let amount = swap.amount;
+        let token = swap.token.clone();
+
+        // CEI: consume the nonce and update swap state before moving tokens.
+        Self::consume_nonce(&env, &attestation);
+        swap.status = SwapStatus::Claimed;
+        swap.claimed_at = env.ledger().timestamp();
+        env.storage().persistent().set(&key, &swap);
+
+        token::Client::new(&env, &token).transfer(
+            &env.current_contract_address(),
+            &counterparty,
+            &amount,
+        );
+
+        env.events().publish(
+            (symbol_short!("ClaimAtt"), secret_hash),
+            (counterparty, attestation.nonce, swap.claimed_at),
+        );
+    }
+
     /// Refund the escrow to the initiator after the deadline passes.
     ///
     /// # Errors
@@ -352,7 +560,7 @@ impl CrossChainSettlement {
         Self::assert_not_paused(&env);
         initiator.require_auth();
 
-        let key = DataKey::Swap(secret_hash);
+        let key = DataKey::Swap(secret_hash.clone());
         let mut swap: Swap = env
             .storage()
             .persistent()
@@ -384,7 +592,7 @@ impl CrossChainSettlement {
         );
 
         env.events().publish(
-            (symbol_short!("Refund"), secret_hash),
+            (symbol_short!("Refund"), secret_hash.clone()),
             (initiator_addr, amount),
         );
     }
@@ -406,8 +614,7 @@ impl CrossChainSettlement {
             .get::<_, Swap>(&DataKey::Swap(secret_hash))
         {
             Some(swap) => {
-                swap.status == SwapStatus::Initiated
-                    && env.ledger().timestamp() < swap.deadline
+                swap.status == SwapStatus::Initiated && env.ledger().timestamp() < swap.deadline
             }
             None => false,
         }
@@ -428,6 +635,103 @@ impl CrossChainSettlement {
     }
 
     // ── Internal ─────────────────────────────────────────────────────────────
+
+    fn attestation_config(env: &Env) -> AttestationConfig {
+        env.storage()
+            .instance()
+            .get(&DataKey::AttestationConfig)
+            .unwrap_or_else(|| panic_with_error!(env, SwapError::AttestationNotConfigured))
+    }
+
+    fn build_attestation_message(env: &Env, att: &BridgeAttestation) -> Bytes {
+        let mut msg = Bytes::new(env);
+        msg.extend_from_slice(ATTESTATION_DOMAIN);
+        msg.extend_from_array(&att.source_chain_id.to_be_bytes());
+        msg.append(&att.destination_contract.clone().to_xdr(env));
+        msg.extend_from_array(&att.nonce.to_be_bytes());
+        msg.extend_from_array(&att.payload_hash.to_array());
+        msg.extend_from_array(&att.source_block.to_be_bytes());
+        msg.extend_from_array(&att.finalized_block.to_be_bytes());
+        msg.extend_from_array(&att.expires_at.to_be_bytes());
+        msg
+    }
+
+    fn attestation_digest_internal(env: &Env, att: &BridgeAttestation) -> BytesN<32> {
+        let msg = Self::build_attestation_message(env, att);
+        env.crypto().sha256(&msg).into()
+    }
+
+    fn settlement_payload_hash_internal(env: &Env, secret_hash: &BytesN<32>) -> BytesN<32> {
+        let mut msg = Bytes::new(env);
+        msg.extend_from_slice(b"SETTLE_CLAIM");
+        msg.extend_from_array(&secret_hash.to_array());
+        env.crypto().sha256(&msg).into()
+    }
+
+    fn verify_attestation(env: &Env, att: &BridgeAttestation, signature: &BytesN<64>) {
+        let cfg = Self::attestation_config(env);
+        if att.destination_contract != env.current_contract_address() {
+            panic_with_error!(env, SwapError::AttestationDestinationMismatch);
+        }
+        if att.source_chain_id != cfg.source_chain_id {
+            panic_with_error!(env, SwapError::AttestationChainMismatch);
+        }
+        if att.finalized_block < att.source_block
+            || att.finalized_block - att.source_block < cfg.min_confirmations
+        {
+            panic_with_error!(env, SwapError::AttestationNotFinalized);
+        }
+        let now = env.ledger().timestamp();
+        if now >= att.expires_at {
+            panic_with_error!(env, SwapError::AttestationExpired);
+        }
+        if att.expires_at - now > MAX_ATTESTATION_VALIDITY_SECS {
+            panic_with_error!(env, SwapError::AttestationValidityTooLong);
+        }
+
+        let digest = Self::attestation_digest_internal(env, att);
+        env.crypto()
+            .ed25519_verify(&cfg.attestor_pubkey, &digest.into(), signature);
+    }
+
+    fn assert_nonce_unused(env: &Env, att: &BridgeAttestation) {
+        let key = DataKey::ConsumedNonce(att.source_chain_id, att.nonce);
+        if env.storage().persistent().has(&key) {
+            panic_with_error!(env, SwapError::NonceAlreadyUsed);
+        }
+    }
+
+    fn consume_nonce(env: &Env, att: &BridgeAttestation) {
+        let key = DataKey::ConsumedNonce(att.source_chain_id, att.nonce);
+        env.storage()
+            .persistent()
+            .set(&key, &env.ledger().timestamp());
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, NONCE_TTL_THRESHOLD, NONCE_TTL_EXTEND_TO);
+    }
+
+    fn extract_ed25519_pubkey(env: &Env, addr: &Address) -> BytesN<32> {
+        let xdr = addr.clone().to_xdr(env);
+        // ScVal::Address -> ScAddress::Account -> PublicKey::Ed25519 encodes
+        // three 4-byte discriminants followed by the 32-byte raw public key.
+        // Reject contract and other non-account addresses instead of slicing
+        // arbitrary payload bytes into a silently corrupted key.
+        const ACCOUNT_ADDRESS_TAG: [u8; 12] = [0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0, 0];
+        if xdr.len() != 44 {
+            panic_with_error!(env, SwapError::InvalidAttestor);
+        }
+        for (index, expected) in ACCOUNT_ADDRESS_TAG.iter().enumerate() {
+            if xdr.get(index as u32) != Some(*expected) {
+                panic_with_error!(env, SwapError::InvalidAttestor);
+            }
+        }
+        let mut raw = [0u8; 32];
+        for (i, byte) in raw.iter_mut().enumerate() {
+            *byte = xdr.get(12 + i as u32).unwrap_or(0);
+        }
+        BytesN::from_array(env, &raw)
+    }
 
     fn config(env: &Env) -> (Address, Address) {
         env.storage()
@@ -469,9 +773,12 @@ impl CrossChainSettlement {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
     use soroban_sdk::{
-        testutils::{Address as _, Ledger},
+        testutils::{storage::Persistent as _, Address as _, Ledger},
         Env,
     };
 
@@ -501,14 +808,24 @@ mod tests {
         client.initialize(&admin, &ac_id);
 
         let token_admin = Address::generate(&env);
-        let token = env.register_stellar_asset_contract_v2(token_admin.clone()).address();
+        let token = env
+            .register_stellar_asset_contract_v2(token_admin.clone())
+            .address();
 
         let farmer_a = Address::generate(&env);
         let farmer_b = Address::generate(&env);
         let relayer = Address::generate(&env);
         token::StellarAssetClient::new(&env, &token).mint(&farmer_a, &1_000_000);
 
-        Ctx { env, admin, farmer_a, farmer_b, token, relayer, client }
+        Ctx {
+            env,
+            admin,
+            farmer_a,
+            farmer_b,
+            token,
+            relayer,
+            client,
+        }
     }
 
     /// Deterministic (secret, hash) pair for a seed.
@@ -571,7 +888,7 @@ mod tests {
             &chain(&ctx.env),
             &remote_bytes(&ctx.env, 1),
             &remote_bytes(&ctx.env, 2),
-            &24 * 60 * 60,
+            &(24 * 60 * 60),
             &hash,
         );
     }
@@ -589,7 +906,7 @@ mod tests {
             &chain(&ctx.env),
             &remote_bytes(&ctx.env, 1),
             &remote_bytes(&ctx.env, 2),
-            &59 * 60, // < 1 h
+            &(59 * 60), // < 1 h
             &hash,
         );
     }
@@ -607,7 +924,7 @@ mod tests {
             &chain(&ctx.env),
             &remote_bytes(&ctx.env, 1),
             &remote_bytes(&ctx.env, 2),
-            &8 * 24 * 60 * 60, // > 7 d
+            &(8 * 24 * 60 * 60), // > 7 d
             &hash,
         );
     }
@@ -625,7 +942,7 @@ mod tests {
             &String::from_str(&ctx.env, "avalanche"),
             &remote_bytes(&ctx.env, 1),
             &remote_bytes(&ctx.env, 2),
-            &24 * 60 * 60,
+            &(24 * 60 * 60),
             &hash,
         );
     }
@@ -644,7 +961,7 @@ mod tests {
                 &chain(&ctx.env),
                 &remote_bytes(&ctx.env, 1),
                 &remote_bytes(&ctx.env, 2),
-                &24 * 60 * 60,
+                &(24 * 60 * 60),
                 &hash,
             );
         }
@@ -788,9 +1105,9 @@ mod tests {
         // The "abort" path of the atomic swap: preimage never revealed on
         // either chain → both legs refund; nobody loses value.
         let ctx = setup();
+        let a_before = token::Client::new(&ctx.env, &ctx.token).balance(&ctx.farmer_a);
         let (_, hash) = open_swap(&ctx, 2, 24 * 60 * 60);
 
-        let a_before = token::Client::new(&ctx.env, &ctx.token).balance(&ctx.farmer_a);
         ctx.env.ledger().set_timestamp(10_000 + 24 * 60 * 60 + 1);
         ctx.client.refund(&ctx.farmer_a, &hash);
         assert_eq!(
@@ -809,8 +1126,7 @@ mod tests {
 
         ctx.client.claim(&ctx.farmer_b, &hash, &secret);
         assert_eq!(
-            token::Client::new(&ctx.env, &ctx.token)
-                .balance(&ctx.client.address),
+            token::Client::new(&ctx.env, &ctx.token).balance(&ctx.client.address),
             0
         );
     }
@@ -854,5 +1170,317 @@ mod tests {
             ctx.client.get_swap(&hash).unwrap().status,
             SwapStatus::Claimed
         );
+    }
+    // ── cross-chain attestation replay protection (#1980) ────────────────────
+
+    const SOURCE_CHAIN_ID: u64 = 1;
+    const MIN_CONFIRMATIONS: u64 = 12;
+
+    fn keyed_address(env: &Env, sk: &SigningKey) -> Address {
+        let strkey = stellar_strkey::ed25519::PublicKey(sk.verifying_key().to_bytes()).to_string();
+        Address::from_string(&String::from_str(env, &strkey))
+    }
+
+    fn configure_attestor(ctx: &Ctx, sk: &SigningKey) {
+        let attestor = keyed_address(&ctx.env, sk);
+        ctx.client.configure_attestation(
+            &ctx.admin,
+            &attestor,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+    }
+
+    fn sign_attestation(ctx: &Ctx, sk: &SigningKey, att: &BridgeAttestation) -> BytesN<64> {
+        let digest = ctx.client.attestation_digest(att);
+        BytesN::from_array(&ctx.env, &sk.sign(&digest.to_array()).to_bytes())
+    }
+
+    fn signed_attestation(
+        ctx: &Ctx,
+        sk: &SigningKey,
+        secret_hash: &BytesN<32>,
+        nonce: u64,
+    ) -> (BridgeAttestation, BytesN<64>) {
+        let att = BridgeAttestation {
+            source_chain_id: SOURCE_CHAIN_ID,
+            destination_contract: ctx.client.address.clone(),
+            nonce,
+            payload_hash: ctx.client.settlement_payload_hash(secret_hash),
+            source_block: 1_000,
+            finalized_block: 1_000 + MIN_CONFIRMATIONS,
+            expires_at: ctx.env.ledger().timestamp() + 3_600,
+        };
+        let sig = sign_attestation(ctx, sk, &att);
+        (att, sig)
+    }
+
+    #[test]
+    fn claim_with_valid_attestation_succeeds_and_consumes_nonce() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 10, 24 * 60 * 60);
+        let (att, sig) = signed_attestation(&ctx, &sk, &hash, 42);
+
+        let before = token::Client::new(&ctx.env, &ctx.token).balance(&ctx.farmer_b);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+
+        assert_eq!(
+            token::Client::new(&ctx.env, &ctx.token).balance(&ctx.farmer_b),
+            before + 5_000
+        );
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Claimed
+        );
+        assert!(ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &42));
+        let nonce_ttl = ctx.env.as_contract(&ctx.client.address, || {
+            ctx.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::ConsumedNonce(SOURCE_CHAIN_ID, 42))
+        });
+        assert!(nonce_ttl >= NONCE_TTL_THRESHOLD);
+        assert!(nonce_ttl <= NONCE_TTL_EXTEND_TO);
+        assert!(!ctx.client.is_claimable(&hash));
+    }
+
+    #[test]
+    fn claim_with_invalid_attestation_signature_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 11, 24 * 60 * 60);
+        let (att, sig) = signed_attestation(&ctx, &sk, &hash, 7);
+        let mut raw = sig.to_array();
+        raw[63] ^= 0x01;
+        let bad_sig = BytesN::from_array(&ctx.env, &raw);
+
+        let result =
+            ctx.client
+                .try_claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &bad_sig);
+        assert!(result.is_err());
+        assert!(!ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &7));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Initiated
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #17)")]
+    fn claim_with_replayed_nonce_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        // First settlement consumes nonce 99.
+        let (secret_a, hash_a) = open_swap(&ctx, 12, 24 * 60 * 60);
+        let (att_a, sig_a) = signed_attestation(&ctx, &sk, &hash_a, 99);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash_a, &secret_a, &att_a, &sig_a);
+
+        // A second, differently-signed settlement reusing nonce 99 must fail.
+        let (secret_b, hash_b) = open_swap(&ctx, 13, 24 * 60 * 60);
+        let (att_b, sig_b) = signed_attestation(&ctx, &sk, &hash_b, 99);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash_b, &secret_b, &att_b, &sig_b);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #15)")]
+    fn claim_with_wrong_source_chain_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 14, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 1);
+        att.source_chain_id = 137;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #16)")]
+    fn claim_for_wrong_destination_contract_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 15, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 2);
+        att.destination_contract = Address::generate(&ctx.env);
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #13)")]
+    fn claim_without_enough_finality_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 16, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 3);
+        att.finalized_block = att.source_block + MIN_CONFIRMATIONS - 1;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #14)")]
+    fn claim_with_expired_attestation_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 17, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 4);
+        att.expires_at = ctx.env.ledger().timestamp() - 1;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #18)")]
+    fn claim_with_mismatched_payload_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 18, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 5);
+        att.payload_hash = ctx
+            .client
+            .settlement_payload_hash(&BytesN::from_array(&ctx.env, &[0xAA; 32]));
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #12)")]
+    fn claim_without_attestation_config_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+
+        let (secret, hash) = open_swap(&ctx, 19, 24 * 60 * 60);
+        let (att, sig) = signed_attestation(&ctx, &sk, &hash, 6);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #19)")]
+    fn claim_with_overlong_attestation_validity_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 20, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 8);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 1;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+    }
+
+    #[test]
+    fn claim_with_overlong_attestation_leaves_swap_and_nonce_untouched() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 21, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 9);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS + 86_400;
+        let sig = sign_attestation(&ctx, &sk, &att);
+
+        let result =
+            ctx.client
+                .try_claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(result.is_err());
+        assert!(!ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &9));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Initiated
+        );
+    }
+
+    #[test]
+    fn claim_at_max_attestation_validity_boundary_succeeds() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 22, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 10);
+        att.expires_at = ctx.env.ledger().timestamp() + MAX_ATTESTATION_VALIDITY_SECS;
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
+        assert!(ctx.client.is_nonce_consumed(&SOURCE_CHAIN_ID, &10));
+        assert_eq!(
+            ctx.client.get_swap(&hash).unwrap().status,
+            SwapStatus::Claimed
+        );
+    }
+
+    #[test]
+    fn configure_attestation_rejects_zero_confirmations() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        let attestor = keyed_address(&ctx.env, &sk);
+
+        let result =
+            ctx.client
+                .try_configure_attestation(&ctx.admin, &attestor, &SOURCE_CHAIN_ID, &0);
+        let error: soroban_sdk::Error = result
+            .expect_err("zero confirmations must not disable finality checks")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidConfirmations.into());
+        assert!(ctx.client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    fn configure_attestation_rejects_non_account_attestor() {
+        let ctx = setup();
+
+        let result = ctx.client.try_configure_attestation(
+            &ctx.admin,
+            &ctx.client.address,
+            &SOURCE_CHAIN_ID,
+            &MIN_CONFIRMATIONS,
+        );
+        let error: soroban_sdk::Error = result
+            .expect_err("contract addresses cannot be used as Ed25519 attestors")
+            .unwrap();
+        assert_eq!(error, SwapError::InvalidAttestor.into());
+        assert!(ctx.client.get_attestation_config().is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #14)")]
+    fn claim_at_exact_expiry_is_rejected() {
+        let ctx = setup();
+        let sk = SigningKey::from_bytes(&[9u8; 32]);
+        configure_attestor(&ctx, &sk);
+
+        let (secret, hash) = open_swap(&ctx, 23, 24 * 60 * 60);
+        let (mut att, _) = signed_attestation(&ctx, &sk, &hash, 11);
+        att.expires_at = ctx.env.ledger().timestamp();
+        let sig = sign_attestation(&ctx, &sk, &att);
+        ctx.client
+            .claim_with_attestation(&ctx.farmer_b, &hash, &secret, &att, &sig);
     }
 }

@@ -31,6 +31,7 @@ export interface AdminUser {
   id: string;
   email: string;
   walletAddress: string;
+  role?: string;
   totalDonations: number;
   totalCredits: number;
   status: AdminUserStatus;

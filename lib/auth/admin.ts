@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
+import { NextResponse } from 'next/server';
 
 const ADMIN_ROLE_COOKIE_NAME = 'farmcredit_role';
 const ADMIN_ROLE_VALUE = 'admin';
@@ -25,6 +26,26 @@ export async function requireNewsletterEditorAccess(): Promise<void> {
   if (!isAdmin) {
     redirect('/');
   }
+}
+
+/**
+ * Guard for `/api/admin/*` route handlers.
+ *
+ * Returns a 401 `NextResponse` when the caller is not an admin, or `null` when
+ * the request is authorized. Unlike `requireAdminAccess`, this never redirects
+ * so API clients receive a proper JSON error payload.
+ */
+export async function requireAdminApi(): Promise<NextResponse | null> {
+  const isAdmin = await isAdminRequest();
+
+  if (!isAdmin) {
+    return NextResponse.json(
+      { error: 'Unauthorized: admin access required' },
+      { status: 401 },
+    );
+  }
+
+  return null;
 }
 
 export type NewsletterStatus = 'draft' | 'scheduled' | 'sent';

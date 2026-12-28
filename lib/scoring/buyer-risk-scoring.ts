@@ -84,13 +84,6 @@ function clamp(value: number, min = 0, max = 100): number {
 }
 
 /**
- * Utility: round to 1 decimal place
- */
-function round1(value: number): number {
-  return Math.round(value * 10) / 10;
-}
-
-/**
  * Calculate Verifier Reputation Sub-Score (0-100)
  *
  * Data inputs:
@@ -232,10 +225,10 @@ export function calculateFarmerTrackRecordScore(farmer: FarmerProfileForScoring)
     ratingBonus = (farmer.averageRating / 5) * 15;
   }
 
-  // Review count bonus (0-15 points, capped at 5+ reviews)
+  // Review count bonus (0-15 points, capped at 5+ reviews → 15 points)
   let reviewBonus = 0;
   if (farmer.reviewCount && farmer.reviewCount > 0) {
-    reviewBonus = Math.min(15, farmer.reviewCount / 3); // 5 reviews → 15 points
+    reviewBonus = Math.min(15, (farmer.reviewCount / 5) * 15); // 5 reviews → full 15 points
   }
 
   score = score + ratingBonus + reviewBonus;

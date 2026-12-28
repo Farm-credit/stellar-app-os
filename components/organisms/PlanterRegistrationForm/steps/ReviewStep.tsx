@@ -92,6 +92,13 @@ export function ReviewStep({
           </div>
         )}
 
+        {/* Country */}
+        <SummaryRow
+          icon={<MapPin className="h-4 w-4" />}
+          label="Country code"
+          value={<span className="text-sm">{values.countryCode || '—'}</span>}
+        />
+
         {/* Regions */}
         <SummaryRow
           icon={<MapPin className="h-4 w-4" />}

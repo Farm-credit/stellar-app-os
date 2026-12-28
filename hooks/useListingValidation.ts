@@ -1,7 +1,35 @@
 import { useState, useCallback } from 'react';
-import { validateCreditOwnership, checkExistingListings } from '@/lib/stellar/listing';
+import {
+  validateCreditOwnership,
+  checkExistingListings,
+  validateVerifiedProject,
+} from '@/lib/stellar/listing';
 import { useWalletContext } from '@/contexts/WalletContext';
 import type { Credit, ListingFormData } from '@/lib/types/listing';
+
+export interface CreateListingFormValues {
+  /** Selected carbon credit type (e.g. 'reforestation', 'renewable_energy') */
+  creditType: string;
+  /** Quantity of credits to list, in tons */
+  quantity: number;
+  /** Price per ton of credits */
+  pricePerTon: number;
+  /** Verification method used by the project (e.g. 'verra', 'gold_standard') */
+  verificationMethod: string;
+  /** Identifier of the verified project the credits originate from */
+  projectId: string;
+  /** Human-readable name of the verified project */
+  projectName: string;
+}
+
+export type CreateListingValidationErrors = Partial<
+  Record<keyof CreateListingFormValues, string>
+>;
+
+export interface CreateListingValidationResult {
+  valid: boolean;
+  errors: CreateListingValidationErrors;
+}
 
 export interface AuctionBidValidationData {
   /** Amount the bidder is offering (in the auction's pricing unit) */
@@ -148,5 +176,84 @@ export function useListingValidation(selectedCredit: Credit | null) {
     [wallet?.publicKey]
   );
 
-  return { validateListing, validateAuctionBid, validationError };
+  const validateCreateListing = useCallback(
+    (data: CreateListingFormValues): CreateListingValidationResult => {
+      const errors: CreateListingValidationErrors = {};
+
+      if (!data.creditType || !data.creditType.trim()) {
+        errors.creditType = 'Please select a credit type';
+      }
+
+      if (
+        typeof data.quantity !== 'number' ||
+        !Number.isFinite(data.quantity) ||
+        data.quantity <= 0
+      ) {
+        errors.quantity = 'Quantity must be a positive number';
+      }
+
+      if (
+        typeof data.pricePerTon !== 'number' ||
+        !Number.isFinite(data.pricePerTon) ||
+        data.pricePerTon <= 0
+      ) {
+        errors.pricePerTon = 'Price per ton must be a positive number';
+      }
+
+      if (!data.verificationMethod || !data.verificationMethod.trim()) {
+        errors.verificationMethod = 'Please select a verification method';
+      }
+
+      if (!data.projectId || !data.projectId.trim()) {
+        errors.projectId = 'Project ID is required';
+      }
+
+      if (!data.projectName || !data.projectName.trim()) {
+        errors.projectName = 'Project name is required';
+      }
+
+      return { valid: Object.keys(errors).length === 0, errors };
+    },
+    []
+  );
+
+  const validateAndCheckProject = useCallback(
+    async (data: CreateListingFormValues): Promise<boolean> => {
+      setValidationError(null);
+
+      const { valid, errors } = validateCreateListing(data);
+      if (!valid) {
+        setValidationError(Object.values(errors)[0] ?? 'Invalid listing details');
+        return false;
+      }
+
+      try {
+        const isVerified = await validateVerifiedProject(
+          data.projectId,
+          data.verificationMethod
+        );
+
+        if (!isVerified) {
+          setValidationError(
+            'The selected project is not verified under the chosen verification method'
+          );
+          return false;
+        }
+
+        return true;
+      } catch {
+        setValidationError('Unable to verify project. Please try again.');
+        return false;
+      }
+    },
+    [validateCreateListing]
+  );
+
+  return {
+    validateListing,
+    validateAuctionBid,
+    validateCreateListing,
+    validateAndCheckProject,
+    validationError,
+  };
 }

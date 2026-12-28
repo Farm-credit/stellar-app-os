@@ -492,6 +492,162 @@ fn transfer_guards() {
 }
 
 #[test]
+fn micro_share_purchase_allocates_fractional_certificates() {
+    let ctx = setup();
+    let [a, b, c] = fund_plot(&ctx);
+    ctx.client.mint_shares(&ctx.verifier, &ctx.plot_id);
+
+    let a_id = ctx.client.certificate_of(&ctx.plot_id, &a).unwrap();
+    let b_id = ctx.client.certificate_of(&ctx.plot_id, &b).unwrap();
+    let c_id = ctx.client.certificate_of(&ctx.plot_id, &c).unwrap();
+
+    // Retail micro-benefactors buy small slices of the high-impact certificate.
+    let micro_one = Address::generate(&ctx.env);
+    let micro_two = Address::generate(&ctx.env);
+    ctx.client.transfer_shares(&a, &micro_one, &a_id, &5);
+    ctx.client.transfer_shares(&b, &micro_one, &b_id, &10);
+    ctx.client.transfer_shares(&c, &micro_two, &c_id, &15);
+
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &micro_one), 15);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &micro_two), 15);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &a), 35);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &b), 20);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &c), 15);
+
+    let micro_cert = ctx
+        .client
+        .get_certificate(&ctx.client.certificate_of(&ctx.plot_id, &micro_one).unwrap())
+        .unwrap();
+    assert_eq!(micro_cert.owner, micro_one);
+    assert_eq!(micro_cert.shares, 15);
+    assert_eq!(micro_cert.plot_id, ctx.plot_id);
+    assert_eq!(micro_cert.steward, ctx.steward);
+}
+
+#[test]
+fn portfolio_aggregates_shares_across_plots() {
+    let ctx = setup();
+    let [a, b, c] = fund_plot(&ctx);
+    ctx.client.mint_shares(&ctx.verifier, &ctx.plot_id);
+
+    // Register a second plot with the same share economics.
+    let second_plot = ctx
+        .client
+        .register_plot(&ctx.verifier, &params(&ctx.env, &ctx.steward, &ctx.token, NOW + 7200));
+    let d = funded(&ctx, 4_000_000);
+    let e = funded(&ctx, 3_000_000);
+    let f = funded(&ctx, 3_000_000);
+    ctx.client.contribute(&d, &second_plot, &4_000_000);
+    ctx.client.contribute(&e, &second_plot, &3_000_000);
+    ctx.client.contribute(&f, &second_plot, &3_000_000);
+    ctx.client.mint_shares(&ctx.verifier, &second_plot);
+
+    let investor = Address::generate(&ctx.env);
+    let a_id = ctx.client.certificate_of(&ctx.plot_id, &a).unwrap();
+    let d_id = ctx.client.certificate_of(&second_plot, &d).unwrap();
+    ctx.client.transfer_shares(&a, &investor, &a_id, &10);
+    ctx.client.transfer_shares(&d, &investor, &d_id, &25);
+
+    let first_shares = ctx.client.shares_of(&ctx.plot_id, &investor);
+    let second_shares = ctx.client.shares_of(&second_plot, &investor);
+    assert_eq!(first_shares, 10);
+    assert_eq!(second_shares, 25);
+    assert_eq!(first_shares + second_shares, 35);
+
+    // Proportional CO2 offset: 35/100 of each plot's 24_000 kg offset.
+    let plot_one = ctx.client.get_plot(&ctx.plot_id);
+    let plot_two = ctx.client.get_plot(&second_plot);
+    let offset_one = plot_one.metadata.co2_offset_kg * first_shares / plot_one.total_shares;
+    let offset_two = plot_two.metadata.co2_offset_kg * second_shares / plot_two.total_shares;
+    assert_eq!(offset_one, 2_400);
+    assert_eq!(offset_two, 6_000);
+    assert_eq!(offset_one + offset_two, 8_400);
+
+    let investor_cert = ctx
+        .client
+        .get_certificate(&ctx.client.certificate_of(&ctx.plot_id, &investor).unwrap())
+        .unwrap();
+    assert_eq!(investor_cert.shares, 10);
+    assert_eq!(investor_cert.owner, investor);
+}
+
+#[test]
+fn full_share_holder_recombines_fractions_to_redeem_certificate() {
+    let ctx = setup();
+    let [a, b, c] = fund_plot(&ctx);
+    ctx.client.mint_shares(&ctx.verifier, &ctx.plot_id);
+
+    let a_id = ctx.client.certificate_of(&ctx.plot_id, &a).unwrap();
+    let b_id = ctx.client.certificate_of(&ctx.plot_id, &b).unwrap();
+    let c_id = ctx.client.certificate_of(&ctx.plot_id, &c).unwrap();
+
+    // A full-share holder (a) recombines the remaining fractions back into one position.
+    ctx.client.transfer_shares(&b, &a, &b_id, &30);
+    ctx.client.transfer_shares(&c, &a, &c_id, &30);
+
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &a), SHARES);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &b), 0);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &c), 0);
+    assert_eq!(ctx.client.certificate_of(&ctx.plot_id, &b), None);
+    assert_eq!(ctx.client.certificate_of(&ctx.plot_id, &c), None);
+
+    // The consolidated certificate is redeemable as the underlying NFT.
+    let redeemed = ctx.client.redeem_certificate(&a, &a_id);
+    assert_eq!(redeemed.owner, a);
+    assert_eq!(redeemed.shares, SHARES);
+    assert_eq!(redeemed.plot_id, ctx.plot_id);
+    assert_eq!(redeemed.steward, ctx.steward);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &a), 0);
+    assert_eq!(ctx.client.certificate_of(&ctx.plot_id, &a), None);
+    assert_eq!(ctx.client.get_certificate(&a_id), None);
+}
+
+#[test]
+fn recombination_guards_reject_partial_and_unauthorized_redemptions() {
+    let ctx = setup();
+    let [a, b, c] = fund_plot(&ctx);
+    ctx.client.mint_shares(&ctx.verifier, &ctx.plot_id);
+    let a_id = ctx.client.certificate_of(&ctx.plot_id, &a).unwrap();
+    let b_id = ctx.client.certificate_of(&ctx.plot_id, &b).unwrap();
+    let c_id = ctx.client.certificate_of(&ctx.plot_id, &c).unwrap();
+    let outsider = Address::generate(&ctx.env);
+
+    // Partial holdings cannot be redeemed.
+    assert_eq!(
+        ctx.client.try_redeem_certificate(&a, &a_id),
+        Err(Ok(ImpactFractionError::InsufficientShares.into()))
+    );
+    // Only the certificate owner may redeem.
+    assert_eq!(
+        ctx.client.try_redeem_certificate(&outsider, &a_id),
+        Err(Ok(ImpactFractionError::NotCertificateOwner.into()))
+    );
+    // Unknown certificates are rejected.
+    assert_eq!(
+        ctx.client.try_redeem_certificate(&a, &999),
+        Err(Ok(ImpactFractionError::CertificateNotFound.into()))
+    );
+
+    // Recombining from a non-owner is also rejected.
+    assert_eq!(
+        ctx.client.try_transfer_shares(&outsider, &a, &b_id, &30),
+        Err(Ok(ImpactFractionError::NotCertificateOwner.into()))
+    );
+    assert_eq!(
+        ctx.client.try_transfer_shares(&b, &a, &b_id, &31),
+        Err(Ok(ImpactFractionError::InsufficientShares.into()))
+    );
+
+    // After a valid recombination the full holder can redeem through the alias.
+    ctx.client.transfer_shares(&b, &a, &b_id, &30);
+    ctx.client.transfer_shares(&c, &a, &c_id, &30);
+    let redeemed = ctx.client.recombine_fractions(&a, &a_id);
+    assert_eq!(redeemed.shares, SHARES);
+    assert_eq!(ctx.client.shares_of(&ctx.plot_id, &a), 0);
+    assert_eq!(ctx.client.get_certificate(&a_id), None);
+}
+
+#[test]
 fn missing_plot_and_non_authority_are_rejected() {
     let ctx = setup();
     let outsider = Address::generate(&ctx.env);
