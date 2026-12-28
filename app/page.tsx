@@ -15,6 +15,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/molecules/Card';
+import { SuccessStoriesGrid } from '@/components/success-stories/SuccessStoriesGrid';
 
 export default function HomePage() {
   return (
@@ -62,6 +63,19 @@ export default function HomePage() {
       </section>
 
       <DonorRecognitionWall />
+
+      <section className="py-12 bg-background">
+        <div className="max-w-6xl mx-auto px-4">
+          <h2 className="text-2xl font-bold tracking-tighter text-gray-900 mb-4">
+            Success Stories
+          </h2>
+          <p className="text-sm text-gray-600 mb-6">
+            Curated stories showcasing completed reforestation projects with before/
+            after imagery, sponsor testimonials, and measured impact data.
+          </p>
+          <SuccessStoriesGrid limit={4} />
+        </div>
+      </section>
 
       <section className="w-full max-w-md">
         <Card data-tour-id="get-started-card">

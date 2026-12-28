@@ -1,17 +1,17 @@
 import type { Metadata } from 'next';
-import { FarmerSuccessStories } from '@/components/organisms/FarmerSuccessStories';
+import { SuccessStoriesGrid } from '@/components/success-stories/SuccessStoriesGrid';
 
 export const metadata: Metadata = {
-  title: 'Farmer Success Stories | FarmCredit',
+  title: 'Success Stories | FarmCredit',
   description:
-    'Case studies of farmers restoring degraded land through FarmCredit carbon projects — income earned, land transformation, and environmental impact achieved.',
+    'Curated success stories showcasing completed reforestation projects with before/after imagery, sponsor testimonials, and measured impact data.',
   alternates: {
     canonical: '/success-stories',
   },
   openGraph: {
-    title: 'Farmer Success Stories | FarmCredit',
+    title: 'Success Stories | FarmCredit',
     description:
-      'Real farmers restoring degraded land: verified income earned, land transformation, and environmental impact.',
+      'Real reforestation projects with measurable impact: before/after photos, sponsor quotes, and verified environmental outcomes.',
     type: 'website',
     url: '/success-stories',
   },
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 export default function SuccessStoriesPage() {
   return (
     <main className="min-h-screen bg-background text-foreground">
-      <FarmerSuccessStories />
+      <SuccessStoriesGrid limit={6} />
     </main>
   );
 }
