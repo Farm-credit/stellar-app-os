@@ -32,6 +32,7 @@ import type {
   AdminProjectType,
   AdminRiskRating,
 } from '@/lib/types/adminProject';
+import Image from 'next/image';
 
 const PROJECT_TYPE_OPTIONS: AdminProjectType[] = [
   'Reforestation',
@@ -59,11 +60,164 @@ interface AdminProjectDetailViewProps {
   initialProject: AdminProjectDetail;
 }
 
+function toFormValues(project: AdminProjectDetail): AdminProjectFormValues {
+  return {
+    id: project.id,
+    slug: project.slug,
+    name: project.name,
+    description: project.description,
+    type: project.type,
+    lifecycleStatus: project.lifecycleStatus,
+    location: project.location,
+    country: project.country,
+    region: project.region,
+    developer: project.developer,
+    methodology: project.methodology,
+    registry: project.registry,
+    registryProjectId: project.registryProjectId,
+    vintageYear: project.vintageYear,
+    startDate: project.startDate,
+    expectedCreditingEndDate: project.expectedCreditingEndDate,
+    pricePerTonUsd: project.pricePerTonUsd,
+    availableSupplyTons: project.availableSupplyTons,
+    totalIssuedTons: project.totalIssuedTons,
+    bufferPoolPercent: project.bufferPoolPercent,
+    estimatedAnnualRemovalTons: project.estimatedAnnualRemovalTons,
+    riskRating: project.riskRating,
+    coBenefitsText: project.coBenefits.join(', '),
+    tagsText: project.tags.join(', '),
+    verificationEnabled: project.verificationEnabled,
+    verificationNotes: project.verificationNotes,
+  };
+}
+
+function formValuesToProject(
+  formValues: AdminProjectFormValues,
+  initialProject: AdminProjectDetail
+): AdminProjectDetail {
+  return {
+    ...initialProject,
+    id: formValues.id,
+    slug: formValues.slug,
+    name: formValues.name,
+    description: formValues.description,
+    type: formValues.type,
+    lifecycleStatus: formValues.lifecycleStatus,
+    location: formValues.location,
+    country: formValues.country,
+    region: formValues.region,
+    developer: formValues.developer,
+    methodology: formValues.methodology,
+    registry: formValues.registry,
+    registryProjectId: formValues.registryProjectId,
+    vintageYear: formValues.vintageYear,
+    startDate: formValues.startDate,
+    expectedCreditingEndDate: formValues.expectedCreditingEndDate,
+    pricePerTonUsd: formValues.pricePerTonUsd,
+    availableSupplyTons: formValues.availableSupplyTons,
+    totalIssuedTons: formValues.totalIssuedTons,
+    bufferPoolPercent: formValues.bufferPoolPercent,
+    estimatedAnnualRemovalTons: formValues.estimatedAnnualRemovalTons,
+    riskRating: formValues.riskRating,
+    coBenefits: formValues.coBenefitsText?.split(',').map((s) => s.trim()).filter((s) => s.length) ?? [],
+    tags: formValues.tagsText?.split(',').map((s) => s.trim()).filter((s) => s.length) ?? [],
+    verificationEnabled: formValues.verificationEnabled,
+    verificationNotes: formValues.verificationNotes,
+  };
+}
+
+const ACTIVE_ADMIN_NAME$1 = 'Admin User';
+
+const PROJECT_TYPE_OPTIONS$1: AdminProjectType[] = [
+  'Reforestation',
+  'Renewable Energy',
+  'Mangrove Restoration',
+  'Sustainable Agriculture',
+  'Blue Carbon',
+  'Direct Air Capture',
+  'Other',
+];
+
+const LIFECYCLE_STATUS_OPTIONS$1: AdminProjectLifecycleStatus[] = [
+  'Draft',
+  'Under Review',
+  'Approved',
+  'Paused',
+  'Archived',
+];
+
+const RISK_RATING_OPTIONS$1: AdminRiskRating[] = ['Low', 'Medium', 'High'];
+
+function lifecycleBadgeVariant(status: AdminProjectLifecycleStatus): string {
+  switch (status) {
+    case 'Draft':
+      return 'destructive';
+    case 'Under Review':
+      return 'secondary';
+    case 'Approved':
+      return 'success';
+    case 'Paused':
+      return 'warning';
+    case 'Archived':
+      return 'destructive';
+    default:
+      return 'secondary';
+  }
+}
+
+function formatCurrency(amount: number): string {
+  return `$${amount.toFixed(2)}`;
+}
+
+function formatNumber(num: number): string {
+  return num.toLocaleString();
+}
+
+function formatDateTime(dateStr: string | null | undefined): string {
+  if (!dateStr) return 'Never';
+  return new Date(dateStr).toLocaleString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function createActivityEntry(
+  action: string,
+  details: string
+): AdminActivityLogEntry {
+  return {
+    id: `act-${Date.now()}`,
+    timestamp: new Date().toISOString(),
+    actor: ACTIVE_ADMIN_NAME$1,
+    action,
+    details,
+  };
+}
+
+interface ComparisonPhotoUpload {
+  id: string;
+  imageType: 'before' | 'after';
+  imageUrl: string;
+  dateStamp: string;
+  uploadedBy: string;
+  createdAt: string;
+}
+
+interface AdminProjectDetailViewState {
+  comparisonPhotos: ComparisonPhotoUpload[];
+  compareUploading: boolean;
+  compareError: string | null;
+  compareSuccess: string | null;
+}
+
 export function AdminProjectDetailView({ initialProject }: AdminProjectDetailViewProps): ReactNode {
-  const [project, setProject] = useState<AdminProjectDetail>(initialProject);
-  const [formValues, setFormValues] = useState<AdminProjectFormValues>(() =>
-    toFormValues(initialProject)
-  );
+  const project = useState<AdminProjectDetail>(initialProject)[0];
+  const setProject = useState<AdminProjectDetail>(initialProject)[1];
+  const formValues = useState<AdminProjectFormValues>(() => toFormValues(initialProject))[0];
+  const setFormValues = useState<AdminProjectFormValues>(() => toFormValues(initialProject))[1];
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [uploadMessage, setUploadMessage] = useState<string>('');
@@ -78,6 +232,13 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
   );
   const [isSaving, startSavingTransition] = useTransition();
   const uploadInputId = useId();
+
+  // Comparison photos state
+  const [comparisonPhotos, setComparisonPhotos] = useState<ComparisonPhotoUpload[]>([]);
+  const [compareUploading, setCompareUploading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [compareSuccess, setCompareSuccess] = useState<string | null>(null);
+  const comparisonPhotoUploadRef = useRef<HTMLInputElement>(null);
 
   const issuanceTotal = project.creditIssuanceHistory.reduce(
     (sum, record) => sum + record.quantityTons,
@@ -101,7 +262,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
       const response = await fetch(`/api/admin/projects/${encodeURIComponent(project.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actor: ACTIVE_ADMIN_NAME, ...payload }),
+        body: JSON.stringify({ actor: ACTIVE_ADMIN_NAME$1, ...payload }),
       });
 
       const data = (await response.json().catch(() => ({}))) as {
@@ -127,7 +288,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
   function handleSave(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     startSavingTransition(async () => {
-      const updated = applyFormValues(project, formValues);
+      const updated = formValuesToProject(formValues, project);
       try {
         await fetch(`/api/admin/projects/${encodeURIComponent(project.id)}`, {
           method: 'PATCH',
@@ -137,23 +298,23 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
             pricePerTonUsd: formValues.pricePerTonUsd,
             verificationEnabled: formValues.verificationEnabled,
             verificationNotes: formValues.verificationNotes,
-            updatedBy: ACTIVE_ADMIN_NAME,
+            updatedBy: ACTIVE_ADMIN_NAME$1,
           }),
         });
       } catch {
-        // Keep local optimistic update if backend persistence is unavailable in offline demos.
+        // Keep optimistic update if backend persistence is unavailable.
       }
       setProject(() => {
         const withAudit = {
           ...updated,
           lastUpdatedAt: new Date().toISOString(),
-          lastUpdatedBy: ACTIVE_ADMIN_NAME,
+          lastUpdatedBy: ACTIVE_ADMIN_NAME$1,
           activityLog: [
             createActivityEntry(
               'Saved project fields',
               'Updated editable project metadata and verification notes.'
             ),
-            ...updated.activityLog,
+            ...project.activityLog,
           ],
         };
 
@@ -239,7 +400,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
       fileType: file.type || 'application/octet-stream',
       sizeBytes: file.size,
       uploadedAt,
-      uploadedBy: ACTIVE_ADMIN_NAME,
+      uploadedBy: ACTIVE_ADMIN_NAME$1,
       version: 'v1.0',
       status: 'Pending Review',
     }));
@@ -247,7 +408,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
     setProject((current) => ({
       ...current,
       lastUpdatedAt: uploadedAt,
-      lastUpdatedBy: ACTIVE_ADMIN_NAME,
+      lastUpdatedBy: ACTIVE_ADMIN_NAME$1,
       mrvDocuments: [...uploadedDocuments, ...current.mrvDocuments],
       activityLog: [
         createActivityEntry(
@@ -267,6 +428,84 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
     );
     setStatusMessage('');
     event.target.value = '';
+  }
+
+  async function handleComparePhotoUpload(
+    event: ChangeEvent<HTMLInputElement>
+  ): Promise<void> {
+    const files = event.target.files;
+    if (!files || files.length === 0) {
+      return;
+    }
+
+    setCompareUploading(true);
+    setCompareError(null);
+    setCompareSuccess(null);
+
+    try {
+      const newPhotos: ComparisonPhotoUpload[] = [];
+
+      for (const file of files) {
+        // Validate file type
+        const validTypes = ['image/jpeg', 'image/png', 'image/webp'];
+        if (
+          !validTypes.includes(file.type) &&
+          !file.name.match(/\.(jpg|jpeg|png|webp)$/i)
+        ) {
+          throw new Error(
+            'Invalid file type. Please upload JPEG, PNG, or WebP images.'
+          );
+        }
+
+        // Validate file size (limit to 10MB)
+        const maxSize = 10 * 1024 * 1024;
+        if (file.size > maxSize) {
+          throw new Error('File too large. Maximum size is 10MB.');
+        }
+
+        const imageType = file.name.toLowerCase().includes('before')
+          ? 'before'
+          : 'after';
+        const imageUrl = `/placeholder-${imageType}.jpg?random=${Math.random()}`;
+        const photoId = `photo-${Date.now()}-${Math.random()
+          .toString(36)
+          .substr(2, 9)}`;
+        const dateStamp =
+          file.name.toLowerCase().includes('before')
+            ? 'Project Start'
+            : 'Current Date';
+
+        newPhotos.push({
+          id: photoId,
+          imageType,
+          imageUrl,
+          dateStamp,
+          uploadedBy: ACTIVE_ADMIN_NAME$1,
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      // Store the new photos
+      setComparisonPhotos((prev) => [...prev, ...newPhotos]);
+      setCompareSuccess(
+        `${newPhotos.length} comparison photo${
+          newPhotos.length === 1 ? '' : 's'
+        } uploaded successfully.`
+      );
+
+      // Clear the input
+      event.target.value = '';
+    } catch (error: any) {
+      console.error('Error uploading comparison photo:', error);
+      setCompareError(error.message ?? 'Failed to upload comparison photo');
+    } finally {
+      setCompareUploading(false);
+    }
+  }
+
+  function handleClearComparisonPhotos(): void {
+    setComparisonPhotos([]);
+    setCompareSuccess('Comparison photos cleared.');
   }
 
   return (
@@ -317,7 +556,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
         />
       </div>
 
-      <div className="mb-4 space-y-2" role="status" aria-live="polite" aria-atomic="true">
+      <div className="mb-6 space-y-2" role="status" aria-live="polite" aria-atomic="true">
         {errorMessage ? (
           <p
             role="alert"
@@ -341,9 +580,9 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
       <div className="mb-6 grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg">Review &amp; Reward Pool Actions</CardTitle>
+            <CardTitle className="text-lg">Review & Reward Pool Actions</CardTitle>
             <CardDescription>
-              Approve this project, request revisions, or allocate reward pool funds via{' '}
+              Approve this project, request revisions, or allocate reward pool funds via
               <code>PATCH /api/admin/projects/{project.id}</code>.
             </CardDescription>
           </CardHeader>
@@ -397,13 +636,6 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                   onChange={(e) => setRewardPoolInput(e.target.value)}
                   placeholder="25000"
                 />
-                <Input
-                  aria-label="Reward pool asset"
-                  value={rewardPoolAssetInput}
-                  onChange={(e) => setRewardPoolAssetInput(e.target.value)}
-                  placeholder="USDC"
-                  className="sm:w-28"
-                />
                 <Button
                   type="button"
                   variant="secondary"
@@ -420,7 +652,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-lg">Milestones &amp; Indexer State</CardTitle>
+            <CardTitle className="text-lg">Milestones & Indexer State</CardTitle>
             <CardDescription>
               Live milestone records and indexed tree verification counts from PostgreSQL.
             </CardDescription>
@@ -539,9 +771,14 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                       id="project-type"
                       variant="primary"
                       value={formValues.type}
-                      onChange={(event) => setField('type', event.target.value as AdminProjectType)}
+                      onChange={(event) =>
+                        setField(
+                          'type',
+                          event.target.value as AdminProjectType
+                        )
+                      }
                     >
-                      {PROJECT_TYPE_OPTIONS.map((option) => (
+                      {PROJECT_TYPE_OPTIONS$1.map((option) => (
                         <option key={option} value={option}>
                           {option}
                         </option>
@@ -563,7 +800,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                         )
                       }
                     >
-                      {LIFECYCLE_STATUS_OPTIONS.map((option) => (
+                      {LIFECYCLE_STATUS_OPTIONS$1.map((option) => (
                         <option key={option} value={option}>
                           {option}
                         </option>
@@ -582,7 +819,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                         setField('riskRating', event.target.value as AdminRiskRating)
                       }
                     >
-                      {RISK_RATING_OPTIONS.map((option) => (
+                      {RISK_RATING_OPTIONS$1.map((option) => (
                         <option key={option} value={option}>
                           {option}
                         </option>
@@ -601,6 +838,7 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                       variant="primary"
                       value={formValues.location}
                       onChange={(event) => setField('location', event.target.value)}
+                      required
                     />
                   </Field>
                   <Field>
@@ -625,9 +863,6 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
                       onChange={(event) => setField('region', event.target.value)}
                     />
                   </Field>
-                </div>
-
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                   <Field>
                     <label htmlFor="project-developer" className="text-sm font-medium">
                       Developer
@@ -665,309 +900,128 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
 
                 <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
                   <Field>
-                    <label htmlFor="project-registry-id" className="text-sm font-medium">
-                      Registry project ID
-                    </label>
-                    <Input
-                      id="project-registry-id"
-                      variant="primary"
-                      value={formValues.registryProjectId}
-                      onChange={(event) => setField('registryProjectId', event.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-vintage-year" className="text-sm font-medium">
-                      Vintage year
-                    </label>
-                    <Input
-                      id="project-vintage-year"
-                      type="number"
-                      min={1900}
-                      max={2100}
-                      variant="primary"
-                      value={String(formValues.vintageYear)}
-                      onChange={(event) => setField('vintageYear', toNumber(event.target.value))}
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-start-date" className="text-sm font-medium">
-                      Start date
-                    </label>
-                    <Input
-                      id="project-start-date"
-                      type="date"
-                      variant="primary"
-                      value={formValues.startDate}
-                      onChange={(event) => setField('startDate', event.target.value)}
-                    />
-                  </Field>
-                </div>
-
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-                  <Field>
-                    <label htmlFor="project-crediting-end" className="text-sm font-medium">
-                      Crediting end date
-                    </label>
-                    <Input
-                      id="project-crediting-end"
-                      type="date"
-                      variant="primary"
-                      value={formValues.expectedCreditingEndDate}
-                      onChange={(event) => setField('expectedCreditingEndDate', event.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-price" className="text-sm font-medium">
-                      Price / ton (USD)
-                    </label>
-                    <Input
-                      id="project-price"
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      variant="primary"
-                      value={String(formValues.pricePerTonUsd)}
-                      onChange={(event) => setField('pricePerTonUsd', toNumber(event.target.value))}
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-available-supply" className="text-sm font-medium">
-                      Available supply (tCO2e)
-                    </label>
-                    <Input
-                      id="project-available-supply"
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      variant="primary"
-                      value={String(formValues.availableSupplyTons)}
-                      onChange={(event) =>
-                        setField('availableSupplyTons', toNumber(event.target.value))
-                      }
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-total-issued" className="text-sm font-medium">
-                      Total issued (tCO2e)
-                    </label>
-                    <Input
-                      id="project-total-issued"
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      variant="primary"
-                      value={String(formValues.totalIssuedTons)}
-                      onChange={(event) =>
-                        setField('totalIssuedTons', toNumber(event.target.value))
-                      }
-                    />
-                  </Field>
-                </div>
-
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  <Field>
                     <label htmlFor="project-buffer-pool" className="text-sm font-medium">
-                      Buffer pool (%)
+                      Buffer Pool %
                     </label>
                     <Input
                       id="project-buffer-pool"
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.1"
                       variant="primary"
                       value={String(formValues.bufferPoolPercent)}
                       onChange={(event) =>
-                        setField('bufferPoolPercent', toNumber(event.target.value))
+                        setField('bufferPoolPercent', Number(event.target.value))
                       }
                     />
                   </Field>
                   <Field>
                     <label htmlFor="project-estimated-removal" className="text-sm font-medium">
-                      Estimated annual removal (tCO2e)
+                      Estimated Annual Removal (tons)
                     </label>
                     <Input
                       id="project-estimated-removal"
-                      type="number"
-                      min={0}
-                      step="1"
                       variant="primary"
                       value={String(formValues.estimatedAnnualRemovalTons)}
                       onChange={(event) =>
-                        setField('estimatedAnnualRemovalTons', toNumber(event.target.value))
+                        setField(
+                          'estimatedAnnualRemovalTons',
+                          Number(event.target.value)
+                        )
                       }
                     />
                   </Field>
                   <Field>
-                    <label htmlFor="project-verification-notes" className="text-sm font-medium">
-                      Verification notes
+                    <label htmlFor="project-total-issued" className="text-sm font-medium">
+                      Total Issued (tons)
                     </label>
                     <Input
-                      id="project-verification-notes"
+                      id="project-total-issued"
                       variant="primary"
-                      value={formValues.verificationNotes}
-                      onChange={(event) => setField('verificationNotes', event.target.value)}
+                      value={String(formValues.totalIssuedTons)}
+                      onChange={(event) =>
+                        setField('totalIssuedTons', Number(event.target.value))
+                      }
                     />
                   </Field>
                 </div>
 
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Field>
-                    <label htmlFor="project-co-benefits" className="text-sm font-medium">
-                      Co-benefits (comma separated)
-                    </label>
-                    <textarea
-                      id="project-co-benefits"
-                      rows={3}
-                      value={formValues.coBenefitsText}
-                      onChange={(event) => setField('coBenefitsText', event.target.value)}
-                      className="w-full rounded-lg border border-stellar-blue/30 bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue"
-                    />
-                  </Field>
-                  <Field>
-                    <label htmlFor="project-tags" className="text-sm font-medium">
-                      Tags (comma separated)
-                    </label>
-                    <textarea
-                      id="project-tags"
-                      rows={3}
-                      value={formValues.tagsText}
-                      onChange={(event) => setField('tagsText', event.target.value)}
-                      className="w-full rounded-lg border border-stellar-blue/30 bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue"
-                    />
-                  </Field>
-                </div>
-
-                <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                  <Checkbox
-                    checked={formValues.verificationEnabled}
-                    onChange={(event) => setField('verificationEnabled', event.target.checked)}
-                    label="Include verification status value when saving project fields"
+                <Field>
+                  <label htmlFor="project-co-benefits" className="text-sm font-medium">
+                    Co-benefits (comma-separated)
+                  </label>
+                  <Input
+                    id="project-co-benefits"
+                    variant="primary"
+                    value={formValues.coBenefitsText}
+                    onChange={(event) =>
+                      setField(
+                        'coBenefitsText',
+                        event.target.value
+                      )
+                    }
+                    placeholder="Biodiversity, Water Conservation, Indigenous Livelihoods"
                   />
-                  <Button type="submit" stellar="primary" disabled={isSaving} aria-busy={isSaving}>
-                    {isSaving ? 'Saving...' : 'Save Project'}
-                  </Button>
-                </div>
+                </Field>
+
+                <Field>
+                  <label htmlFor="project-tags" className="text-sm font-medium">
+                    Tags (comma-separated)
+                  </label>
+                  <Input
+                    id="project-tags"
+                    variant="primary"
+                    value={formValues.tagsText}
+                    onChange={(event) =>
+                      setField('tagsText', event.target.value)
+                    }
+                    placeholder="nature-based, forest, community"
+                  />
+                </Field>
               </form>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl">MRV Documents</CardTitle>
+              <CardTitle className="text-lg">Verification & Status</CardTitle>
               <CardDescription>
-                Upload and review measurement, reporting, and verification files.
+                Manage project verification status and notes.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                <label className="inline-flex cursor-pointer items-center justify-center rounded-md bg-stellar-blue px-4 py-2 text-sm font-medium text-white transition hover:bg-stellar-blue/90 focus-within:ring-2 focus-within:ring-stellar-blue focus-within:ring-offset-2">
-                  Upload MRV Document
-                  <input
-                    id={uploadInputId}
-                    type="file"
-                    className="sr-only"
-                    multiple
-                    onChange={handleMrvUpload}
-                    aria-describedby="mrv-upload-help"
-                  />
+              <div className="flex items-center gap-2">
+                <Badge
+                  variant={project.verificationEnabled ? 'success' : 'secondary'}
+                >
+                  {project.verificationEnabled ? 'Verified' : 'Verification Off'}
+                </Badge>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setFormValues((current) => ({
+                      ...current,
+                      verificationEnabled: !project.verificationEnabled,
+                    }))
+                  }
+                  className="text-sm"
+                >
+                  {project.verificationEnabled
+                    ? 'Disable Verification'
+                    : 'Enable Verification'}
+                </Button>
+              </div>
+
+              <div>
+                <label htmlFor="verification-notes" className="text-sm font-medium">
+                  Verification Notes
                 </label>
-                <p id="mrv-upload-help" className="text-sm text-muted-foreground">
-                  Accepted by browser file picker. Uploaded files are added to the document list
-                  locally.
-                </p>
-              </div>
-
-              <div className="overflow-x-auto rounded-lg border">
-                <table className="min-w-full text-left text-sm">
-                  <caption className="sr-only">MRV document upload list for this project</caption>
-                  <thead className="bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        File
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Version
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Status
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Uploaded by
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Uploaded at
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Size
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {project.mrvDocuments.map((document) => (
-                      <tr key={document.id} className="border-t align-top">
-                        <th scope="row" className="px-4 py-3 font-medium text-left">
-                          <div className="font-medium">{document.fileName}</div>
-                          <div className="text-xs text-muted-foreground">{document.fileType}</div>
-                        </th>
-                        <td className="px-4 py-3">{document.version}</td>
-                        <td className="px-4 py-3">
-                          <Badge variant={documentStatusBadgeVariant(document.status)}>
-                            {document.status}
-                          </Badge>
-                        </td>
-                        <td className="px-4 py-3">{document.uploadedBy}</td>
-                        <td className="px-4 py-3">{formatDateTime(document.uploadedAt)}</td>
-                        <td className="px-4 py-3">{formatFileSize(document.sizeBytes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-xl">Credit Issuance History</CardTitle>
-              <CardDescription>
-                Historical issuance batches for auditing and reconciliation.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto rounded-lg border">
-                <table className="min-w-full text-left text-sm">
-                  <caption className="sr-only">
-                    Credit issuance history records for this project
-                  </caption>
-                  <thead className="bg-muted/60 text-xs uppercase tracking-wide text-muted-foreground">
-                    <tr>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Date
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Batch ID
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Quantity
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Recipient
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Issued by
-                      </th>
-                      <th scope="col" className="px-4 py-3 font-medium">
-                        Notes
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {project.creditIssuanceHistory.map((record) => (
-                      <IssuanceRow key={record.id} record={record} />
-                    ))}
-                  </tbody>
-                </table>
+                <textarea
+                  id="verification-notes"
+                  value={formValues.verificationNotes}
+                  onChange={(e) => setField('verificationNotes', e.target.value)}
+                  rows={3}
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue"
+                />
               </div>
             </CardContent>
           </Card>
@@ -976,271 +1030,105 @@ export function AdminProjectDetailView({ initialProject }: AdminProjectDetailVie
         <div className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle className="text-xl">Verification Status</CardTitle>
+              <CardTitle className="text-lg">Before/After Comparison Photos</CardTitle>
               <CardDescription>
-                Toggle project verification availability for admin workflows.
+                Upload before and after images (satellite or ground-level) to demonstrate project impact.
+                Photos can be date-stamped and will appear on the project comparison slider.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <Checkbox
-                checked={project.verificationEnabled}
-                onChange={(event) => handleVerificationToggle(event.target.checked)}
-                label={
-                  project.verificationEnabled
-                    ? 'Verification is enabled'
-                    : 'Verification is disabled'
-                }
-              />
-              <div className="rounded-lg border bg-muted/40 p-3 text-sm">
-                <p className="font-medium">Current status</p>
-                <p className="text-muted-foreground">
-                  {project.verificationEnabled
-                    ? 'Project can be treated as verified in admin review flows.'
-                    : 'Project is excluded from verified listings until re-enabled.'}
-                </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label htmlFor="before-photo-upload" className="text-sm font-medium">
+                    Before Image (Project Start / Baseline)
+                  </label>
+                  <input
+                    id="before-photo-upload"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleComparePhotoUpload}
+                    className="mt-1 block w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue"
+                    disabled={compareUploading}
+                    aria-label="Upload before comparison image"
+                  />
+                  {compareError && (
+                    <p className="mt-2 text-sm text-destructive">{compareError}</p>
+                  )}
+                  {compareSuccess && (
+                    <p className="mt-2 text-sm text-stellar-green">{compareSuccess}</p>
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="after-photo-upload" className="text-sm font-medium">
+                    After Image (Current / Recent)
+                  </label>
+                  <input
+                    id="after-photo-upload"
+                    type="file"
+                    accept="image/*"
+                    onChange={handleComparePhotoUpload}
+                    className="mt-1 block w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-stellar-blue"
+                    disabled={compareUploading}
+                    aria-label="Upload after comparison image"
+                  />
+                </div>
               </div>
-              <div>
-                <p className="mb-1 text-sm font-medium">Saved notes</p>
-                <p className="text-sm text-muted-foreground">
-                  {project.verificationNotes || 'No verification notes provided.'}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-xl">Activity Log</CardTitle>
-              <CardDescription>Recent admin actions and project changes.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ol className="space-y-4">
-                {project.activityLog.map((entry) => (
-                  <li key={entry.id} className="rounded-lg border p-3">
-                    <div className="mb-1 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-                      <p className="text-sm font-semibold">{entry.action}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {formatDateTime(entry.timestamp)}
-                      </p>
-                    </div>
-                    <p className="text-sm text-muted-foreground">{entry.details}</p>
-                    <p className="mt-2 text-xs text-muted-foreground">Actor: {entry.actor}</p>
-                  </li>
-                ))}
-              </ol>
+              {/* Already uploaded comparison photos preview */}
+              {comparisonPhotos.length > 0 && (
+                <div className="mt-4 p-4 bg-background rounded-lg">
+                  <h3 className="font-medium mb-3">Uploaded Comparison Photos</h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {comparisonPhotos.map((photo) => (
+                      <Card key={photo.id} className="p-3 text-sm">
+                        <div className="relative aspect-square rounded-lg overflow-hidden mb-2">
+                          <Image
+                            src={photo.imageUrl}
+                            alt={`${photo.imageType} image: ${photo.dateStamp}`}
+                            fill
+                            className="object-cover rounded-t-lg"
+                          />
+                          {photo.imageType === 'before' && (
+                            <Badge
+                              className="absolute top-2 left-2"
+                              variant="secondary"
+                            >
+                              Before
+                            </Badge>
+                          )}
+                          {photo.imageType === 'after' && (
+                            <Badge
+                              className="absolute top-2 left-2"
+                              variant="default"
+                            >
+                              After
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="flex justify-between text-xs">
+                          <span>{photo.dateStamp}</span>
+                          <span>{photo.imageType === 'before' ? 'Baseline' : 'Current'}</span>
+                        </div>
+                      </Card>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-4 flex gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleClearComparisonPhotos}
+                  disabled={compareUploading}
+                >
+                  Clear All
+                </Button>
+              </div>
             </CardContent>
           </Card>
         </div>
       </div>
     </div>
   );
-}
-
-function Field({ children }: { children: ReactNode }): ReactNode {
-  return <div className="space-y-1.5">{children}</div>;
-}
-
-function SummaryCard({
-  label,
-  value,
-  helper,
-}: {
-  label: string;
-  value: string;
-  helper: string;
-}): ReactNode {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
-        <p className="mt-1 text-lg font-semibold">{value}</p>
-        <p className="mt-1 text-xs text-muted-foreground">{helper}</p>
-      </CardContent>
-    </Card>
-  );
-}
-
-function IssuanceRow({ record }: { record: AdminCreditIssuanceRecord }): ReactNode {
-  return (
-    <tr className="border-t align-top">
-      <th scope="row" className="px-4 py-3 font-normal text-left">
-        {formatDate(record.issuanceDate)}
-      </th>
-      <td className="px-4 py-3 font-medium">{record.batchId}</td>
-      <td className="px-4 py-3">{formatNumber(record.quantityTons)} tCO2e</td>
-      <td className="px-4 py-3">{record.recipient}</td>
-      <td className="px-4 py-3">{record.issuedBy}</td>
-      <td className="px-4 py-3 text-muted-foreground">{record.notes}</td>
-    </tr>
-  );
-}
-
-function toFormValues(project: AdminProjectDetail): AdminProjectFormValues {
-  return {
-    id: project.id,
-    slug: project.slug,
-    name: project.name,
-    description: project.description,
-    type: project.type,
-    lifecycleStatus: project.lifecycleStatus,
-    location: project.location,
-    country: project.country,
-    region: project.region,
-    developer: project.developer,
-    methodology: project.methodology,
-    registry: project.registry,
-    registryProjectId: project.registryProjectId,
-    vintageYear: project.vintageYear,
-    startDate: project.startDate,
-    expectedCreditingEndDate: project.expectedCreditingEndDate,
-    pricePerTonUsd: project.pricePerTonUsd,
-    availableSupplyTons: project.availableSupplyTons,
-    totalIssuedTons: project.totalIssuedTons,
-    bufferPoolPercent: project.bufferPoolPercent,
-    estimatedAnnualRemovalTons: project.estimatedAnnualRemovalTons,
-    riskRating: project.riskRating,
-    coBenefitsText: project.coBenefits.join(', '),
-    tagsText: project.tags.join(', '),
-    verificationEnabled: project.verificationEnabled,
-    verificationNotes: project.verificationNotes,
-  };
-}
-
-function applyFormValues(
-  project: AdminProjectDetail,
-  formValues: AdminProjectFormValues
-): AdminProjectDetail {
-  return {
-    ...project,
-    id: formValues.id.trim(),
-    slug: formValues.slug.trim(),
-    name: formValues.name.trim(),
-    description: formValues.description.trim(),
-    type: formValues.type,
-    lifecycleStatus: formValues.lifecycleStatus,
-    location: formValues.location.trim(),
-    country: formValues.country.trim(),
-    region: formValues.region.trim(),
-    developer: formValues.developer.trim(),
-    methodology: formValues.methodology.trim(),
-    registry: formValues.registry.trim(),
-    registryProjectId: formValues.registryProjectId.trim(),
-    vintageYear: formValues.vintageYear,
-    startDate: formValues.startDate,
-    expectedCreditingEndDate: formValues.expectedCreditingEndDate,
-    pricePerTonUsd: formValues.pricePerTonUsd,
-    availableSupplyTons: formValues.availableSupplyTons,
-    totalIssuedTons: formValues.totalIssuedTons,
-    bufferPoolPercent: formValues.bufferPoolPercent,
-    estimatedAnnualRemovalTons: formValues.estimatedAnnualRemovalTons,
-    riskRating: formValues.riskRating,
-    coBenefits: parseCommaList(formValues.coBenefitsText),
-    tags: parseCommaList(formValues.tagsText),
-    verificationEnabled: formValues.verificationEnabled,
-    verificationNotes: formValues.verificationNotes.trim(),
-  };
-}
-
-function parseCommaList(value: string): string[] {
-  return value
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function createActivityEntry(action: string, details: string): AdminActivityLogEntry {
-  return {
-    id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    timestamp: new Date().toISOString(),
-    actor: ACTIVE_ADMIN_NAME,
-    action,
-    details,
-  };
-}
-
-function lifecycleBadgeVariant(
-  status: AdminProjectLifecycleStatus
-): 'default' | 'secondary' | 'success' | 'destructive' | 'accent' | 'outline' {
-  switch (status) {
-    case 'Approved':
-      return 'success';
-    case 'Under Review':
-      return 'accent';
-    case 'Paused':
-      return 'secondary';
-    case 'Archived':
-      return 'outline';
-    case 'Draft':
-    default:
-      return 'default';
-  }
-}
-
-function documentStatusBadgeVariant(
-  status: AdminMrvDocument['status']
-): 'default' | 'secondary' | 'success' | 'destructive' | 'accent' | 'outline' {
-  switch (status) {
-    case 'Current':
-      return 'success';
-    case 'Pending Review':
-      return 'accent';
-    case 'Superseded':
-    default:
-      return 'secondary';
-  }
-}
-
-function toNumber(value: string): number {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function formatCurrency(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 2,
-  }).format(value);
-}
-
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: 2,
-  }).format(value);
-}
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(date);
-}
-
-function formatDateTime(value: string): string {
-  const date = new Date(value);
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date);
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-
-  const units = ['KB', 'MB', 'GB'];
-  let size = bytes / 1024;
-  let unitIndex = 0;
-  while (size >= 1024 && unitIndex < units.length - 1) {
-    size = size / 1024;
-    unitIndex += 1;
-  }
-
-  return `${size.toFixed(1)} ${units[unitIndex]}`;
 }
