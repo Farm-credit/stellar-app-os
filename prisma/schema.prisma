@@ -709,6 +709,35 @@ model NewsletterSection {
   @@map("newsletter_sections")
 }
 
+// ── SuccessStory ────────────────────────────────────────────────────────────
+//
+// Curated success stories showcasing completed reforestation projects with
+// before/after imagery, sponsor testimonials, and measured impact data.
+// Editorial team curates stories quarterly; each story links from the project
+// page and platform homepage (Issue: success-stories).
+model SuccessStory {
+  id                String   @id @default(cuid())
+  title             String   @db.VarChar(200)
+  slug              String   @unique @db.VarChar(120)
+  region            String   @db.VarChar(100) // e.g. "Sub-Saharan Africa", "Latin America"
+  climate           String   @db.VarChar(50)  // e.g. "Tropical", "Arid", "Temperate"
+  species           String   @db.VarChar(100)
+  impactTrees       Int      @default(0) @map("impact_trees")
+  impactCo2         Float    @default(0) @map("impact_co2") @db.DoublePrecision
+  beforeImageUrl    String?  @map("before_image_url")
+  afterImageUrl     String?  @map("after_image_url")
+  sponsorQuote      String?  @map("sponsor_quote")
+  sponsorName       String?  @map("sponsor_name")
+  sponsorshipAmount Float?   @map("sponsorship_amount") @db.DoublePrecision
+  status            String   @default("active") @db.VarChar(20) // active | archived
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([region])
+  @@index([status])
+  @@map("success_stories")
+}
+
 // ── SponsorNewsletterPreference ─────────────────────────────────────────────
 //
 // Per-sponsor opt-in/out preference for the monthly newsletter (Issue #1703).

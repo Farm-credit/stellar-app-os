@@ -6,6 +6,7 @@ import { ProjectDetailView } from '@/components/organisms/ProjectDetailView/Proj
 import { ForestRegenerationSimulation } from '@/components/organisms/ForestRegenerationSimulation/ForestRegenerationSimulation';
 import { ForestProtectionZone } from '@/components/organisms/ForestProtectionZone/ForestProtectionZone';
 import { SatelliteCanopyTimelapse } from '@/components/organisms/SatelliteCanopyTimelapse/SatelliteCanopyTimelapse';
+import { BeforeAfterSlider, useBeforeAfterComparison } from '@/molecules/BeforeAfterSlider';
 import { fetchAnnualSatelliteSnapshots } from '@/lib/satellite/timelapse';
 import { mockAdminProjectDetails } from '@/lib/api/mock/adminProjectDetails';
 import { mockCarbonProjects } from '@/lib/api/mock/carbonProjects';
@@ -96,6 +97,15 @@ export default async function ProjectPage({ params }: Props) {
     baselineCanopyPercent: bufferZone?.forestBaseline?.forestCoverPercent,
   });
 
+  const { photos, loading, fetchPhotos, uploadPhoto } = useBeforeAfterComparison(
+    adminProject.id
+  );
+
+  // Fetch comparison photos on mount
+  React.useEffect(() => {
+    void fetchPhotos();
+  }, [fetchPhotos]);
+
   return (
     <>
       {hasDeforestationAlert && (
@@ -154,6 +164,15 @@ export default async function ProjectPage({ params }: Props) {
           projectName={adminProject.name}
           location={adminProject.location}
           initialData={satelliteTimelapse}
+        />
+
+        <BeforeAfterSlider
+          beforeImageUrl={`/before-after-placeholder-before.jpg?project=${adminProject.id}`}
+          afterImageUrl={`/before-after-placeholder-after.jpg?project=${adminProject.id}`}
+          beforeDate="Project Start"
+          afterDate="Current"
+          projectId={adminProject.id}
+          className="mt-6"
         />
 
         {bufferZone && (
