@@ -501,3 +501,259 @@ fn pair_creation_rejects_identical_tokens_and_invalid_fee() {
     // Unused admin handle kept for fixture completeness.
     let _ = &fx.admin;
 }
+
+#[test]
+fn imbalanced_deposit_mints_min_side_shares_and_donates_excess_to_existing_lps() {
+    let fx = DexFixture::new(FEE_BPS);
+    let lp1 = Address::generate(&fx.env);
+    let lp2 = Address::generate(&fx.env);
+    fx.mint(&fx.token_a, &lp1, 200_000);
+    fx.mint(&fx.token_b, &lp1, 200_000);
+    fx.mint(&fx.token_a, &lp2, 200_000);
+    fx.mint(&fx.token_b, &lp2, 200_000);
+
+    let lp1_shares = fx
+        .client
+        .add_liquidity(&lp1, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+    // The pool holds 150_000 A and 200_000 B after this deposit. The A side
+    // supports 50_000 shares while the B side supports 100_000, so only the
+    // minimum (50_000) is minted and the excess B accrues to existing LPs.
+    let lp2_shares = fx.client.add_liquidity(
+        &lp2,
+        &fx.token_a,
+        &fx.token_b,
+        &50_000_i128,
+        &100_000_i128,
+    );
+
+    assert_eq!(lp1_shares, 99_000);
+    assert_eq!(lp2_shares, 50_000);
+    let pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(pair.reserve_a, 150_000);
+    assert_eq!(pair.reserve_b, 200_000);
+    assert_eq!(pair.total_lp_shares, 150_000);
+    assert_eq!(fx.balance(&fx.token_a, &fx.client.address), pair.reserve_a);
+    assert_eq!(fx.balance(&fx.token_b, &fx.client.address), pair.reserve_b);
+
+    // LP2 immediately withdraws and receives only the pro-rata value of the
+    // 50_000 shares minted, leaving the donated B behind for LP1.
+    let (lp2_a, lp2_b) = fx
+        .client
+        .remove_liquidity(&lp2, &fx.token_a, &fx.token_b, &lp2_shares);
+    assert_eq!(lp2_a, 50_000);
+    assert_eq!(lp2_b, 66_666);
+    assert_eq!(fx.balance(&fx.token_a, &lp2), 200_000);
+    assert_eq!(fx.balance(&fx.token_b, &lp2), 166_666);
+
+    let (lp1_a, lp1_b) = fx
+        .client
+        .remove_liquidity(&lp1, &fx.token_a, &fx.token_b, &lp1_shares);
+    assert_eq!(lp1_a, 99_000);
+    assert_eq!(lp1_b, 132_000);
+    assert!(lp1_b > 100_000);
+
+    let pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(pair.reserve_a, LOCKED_MINIMUM);
+    assert_eq!(pair.reserve_b, 1_334);
+    assert_eq!(pair.total_lp_shares, LOCKED_MINIMUM);
+    assert_eq!(fx.balance(&fx.token_a, &fx.client.address), pair.reserve_a);
+    assert_eq!(fx.balance(&fx.token_b, &fx.client.address), pair.reserve_b);
+}
+
+#[test]
+fn zero_fee_pair_preserves_constant_product_and_pro_rata_withdrawal() {
+    let fx = DexFixture::new(0);
+    let lp = Address::generate(&fx.env);
+    let trader = Address::generate(&fx.env);
+    fx.mint(&fx.token_a, &lp, 200_000);
+    fx.mint(&fx.token_b, &lp, 200_000);
+    fx.mint(&fx.token_a, &trader, 100_000);
+
+    let shares = fx
+        .client
+        .add_liquidity(&lp, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+
+    let amount_in = 100_000_i128;
+    let quoted = fx.client.quote_swap(&fx.token_a, &fx.token_b, &amount_in);
+    assert_eq!(quoted, 50_000);
+    assert_eq!(
+        quoted,
+        expected_swap_output(amount_in, 100_000, 100_000, 0)
+    );
+
+    let received = fx
+        .client
+        .swap(&trader, &fx.token_a, &fx.token_b, &amount_in, &quoted);
+    assert_eq!(received, 50_000);
+
+    let pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(pair.reserve_a, 200_000);
+    assert_eq!(pair.reserve_b, 50_000);
+    // With a zero fee the integer division is exact here, so k is unchanged.
+    assert_eq!(pair.reserve_a * pair.reserve_b, 10_000_000_000);
+    assert_eq!(fx.balance(&fx.token_a, &trader), 0);
+    assert_eq!(fx.balance(&fx.token_b, &trader), 50_000);
+
+    let (out_a, out_b) = fx
+        .client
+        .remove_liquidity(&lp, &fx.token_a, &fx.token_b, &shares);
+    assert_eq!(out_a, 198_000);
+    assert_eq!(out_b, 49_500);
+    assert_eq!(fx.balance(&fx.token_a, &lp), 100_000 + out_a);
+    assert_eq!(fx.balance(&fx.token_b, &lp), 100_000 + out_b);
+
+    let pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(pair.reserve_a, 2_000);
+    assert_eq!(pair.reserve_b, 500);
+    assert_eq!(pair.total_lp_shares, LOCKED_MINIMUM);
+}
+
+#[test]
+fn k_invariant_is_monotonic_across_multiple_swaps_and_lp_entries() {
+    let fx = DexFixture::new(FEE_BPS);
+    let lp1 = Address::generate(&fx.env);
+    let lp2 = Address::generate(&fx.env);
+    let trader = Address::generate(&fx.env);
+    fx.mint(&fx.token_a, &lp1, 200_000);
+    fx.mint(&fx.token_b, &lp1, 200_000);
+    fx.mint(&fx.token_a, &lp2, 200_000);
+    fx.mint(&fx.token_b, &lp2, 200_000);
+    fx.mint(&fx.token_a, &trader, 100_000);
+
+    let lp1_shares = fx
+        .client
+        .add_liquidity(&lp1, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+    let lp2_shares = fx
+        .client
+        .add_liquidity(&lp2, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+
+    for amount_in in [1_000_i128, 7_500, 25_000, 60_000] {
+        let before = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+        let k_before = before.reserve_a * before.reserve_b;
+        let trader_a_before = fx.balance(&fx.token_a, &trader);
+        let trader_b_before = fx.balance(&fx.token_b, &trader);
+
+        let quoted = fx
+            .client
+            .quote_swap(&fx.token_a, &fx.token_b, &amount_in);
+        assert_eq!(
+            quoted,
+            expected_swap_output(amount_in, before.reserve_a, before.reserve_b, FEE_BPS)
+        );
+
+        let received = fx
+            .client
+            .swap(&trader, &fx.token_a, &fx.token_b, &amount_in, &quoted);
+        assert_eq!(received, quoted);
+        assert_eq!(fx.balance(&fx.token_a, &trader), trader_a_before - amount_in);
+        assert_eq!(fx.balance(&fx.token_b, &trader), trader_b_before + quoted);
+
+        let after = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+        assert_eq!(after.reserve_a, before.reserve_a + amount_in);
+        assert_eq!(after.reserve_b, before.reserve_b - received);
+        assert!(after.reserve_a * after.reserve_b > k_before);
+        assert_eq!(fx.balance(&fx.token_a, &fx.client.address), after.reserve_a);
+        assert_eq!(fx.balance(&fx.token_b, &fx.client.address), after.reserve_b);
+    }
+
+    let before_lp1 = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    let (lp1_a, lp1_b) =
+        fx.client
+            .remove_liquidity(&lp1, &fx.token_a, &fx.token_b, &lp1_shares);
+    assert_eq!(lp1_a, lp1_shares * before_lp1.reserve_a / before_lp1.total_lp_shares);
+    assert_eq!(lp1_b, lp1_shares * before_lp1.reserve_b / before_lp1.total_lp_shares);
+
+    let before_lp2 = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    let (lp2_a, lp2_b) =
+        fx.client
+            .remove_liquidity(&lp2, &fx.token_a, &fx.token_b, &lp2_shares);
+    assert_eq!(lp2_a, lp2_shares * before_lp2.reserve_a / before_lp2.total_lp_shares);
+    assert_eq!(lp2_b, lp2_shares * before_lp2.reserve_b / before_lp2.total_lp_shares);
+
+    let final_pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(final_pair.total_lp_shares, LOCKED_MINIMUM);
+    assert_eq!(fx.balance(&fx.token_a, &fx.client.address), final_pair.reserve_a);
+    assert_eq!(fx.balance(&fx.token_b, &fx.client.address), final_pair.reserve_b);
+}
+
+#[test]
+fn tiny_swap_that_rounds_to_zero_output_fails_with_insufficient_output() {
+    let fx = DexFixture::new(FEE_BPS);
+    let lp = Address::generate(&fx.env);
+    let trader = Address::generate(&fx.env);
+    fx.mint(&fx.token_a, &lp, 200_000);
+    fx.mint(&fx.token_b, &lp, 200_000);
+    fx.mint(&fx.token_a, &trader, 10);
+    fx.client
+        .add_liquidity(&lp, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+
+    assert_eq!(
+        fx.client
+            .try_quote_swap(&fx.token_a, &fx.token_b, &1_i128)
+            .unwrap_err(),
+        Ok(Error::InsufficientOutput.into())
+    );
+    assert_eq!(
+        fx.client
+            .try_swap(&trader, &fx.token_a, &fx.token_b, &1_i128, &0_i128)
+            .unwrap_err(),
+        Ok(Error::InsufficientOutput.into())
+    );
+
+    let pair = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    assert_eq!(pair.reserve_a, 100_000);
+    assert_eq!(pair.reserve_b, 100_000);
+    assert_eq!(fx.balance(&fx.token_a, &trader), 10);
+    assert_eq!(fx.balance(&fx.token_b, &trader), 0);
+}
+
+#[test]
+fn failed_slippage_swap_leaves_pair_guard_state_and_balances_unchanged() {
+    let fx = DexFixture::new(FEE_BPS);
+    let lp = Address::generate(&fx.env);
+    let trader = Address::generate(&fx.env);
+    fx.mint(&fx.token_a, &lp, 200_000);
+    fx.mint(&fx.token_b, &lp, 200_000);
+    fx.mint(&fx.token_a, &trader, 20_000);
+    fx.client
+        .add_liquidity(&lp, &fx.token_a, &fx.token_b, &100_000_i128, &100_000_i128);
+
+    // First swap succeeds and advances the in-block guard state.
+    fx.client
+        .swap(&trader, &fx.token_a, &fx.token_b, &5_000_i128, &0_i128);
+
+    let pair_before = fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap();
+    let guard_before = fx
+        .client
+        .get_flash_loan_guard_state(&fx.token_a, &fx.token_b)
+        .unwrap();
+    let trader_a_before = fx.balance(&fx.token_a, &trader);
+    let trader_b_before = fx.balance(&fx.token_b, &trader);
+    let contract_a_before = fx.balance(&fx.token_a, &fx.client.address);
+    let contract_b_before = fx.balance(&fx.token_b, &fx.client.address);
+
+    let quoted = fx
+        .client
+        .quote_swap(&fx.token_a, &fx.token_b, &5_000_i128);
+    assert_eq!(
+        fx.client
+            .try_swap(&trader, &fx.token_a, &fx.token_b, &5_000_i128, &(quoted + 1))
+            .unwrap_err(),
+        Ok(Error::SlippageExceeded.into())
+    );
+
+    assert_eq!(
+        fx.client.get_pair(&fx.token_a, &fx.token_b).unwrap(),
+        pair_before
+    );
+    assert_eq!(
+        fx.client
+            .get_flash_loan_guard_state(&fx.token_a, &fx.token_b)
+            .unwrap(),
+        guard_before
+    );
+    assert_eq!(fx.balance(&fx.token_a, &trader), trader_a_before);
+    assert_eq!(fx.balance(&fx.token_b, &trader), trader_b_before);
+    assert_eq!(fx.balance(&fx.token_a, &fx.client.address), contract_a_before);
+    assert_eq!(fx.balance(&fx.token_b, &fx.client.address), contract_b_before);
+}
