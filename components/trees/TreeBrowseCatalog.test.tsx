@@ -5,6 +5,19 @@ import { TreeBrowseCatalog } from '@/components/trees/TreeBrowseCatalog';
 import { SPONSORABLE_TREES } from '@/lib/trees/browse';
 
 describe('TreeBrowseCatalog', () => {
+  it('shows the assessed endangered species in the dedicated browse category', () => {
+    render(<TreeBrowseCatalog trees={SPONSORABLE_TREES} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Endangered Species' }));
+    expect(screen.getAllByTestId('tree-browse-card')).toHaveLength(1);
+    expect(screen.getByRole('heading', { name: 'Teak' })).toBeInTheDocument();
+    expect(screen.getByText('Endangered', { exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'IUCN Red List assessment' })).toHaveAttribute(
+      'href',
+      'https://www.iucnredlist.org/species/62019830/62019832'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'All Species' }));
+    expect(screen.getAllByTestId('tree-browse-card')).toHaveLength(SPONSORABLE_TREES.length);
+  });
   it('supports multi-select species filtering in the browse sidebar', () => {
     render(<TreeBrowseCatalog trees={SPONSORABLE_TREES} />);
 
