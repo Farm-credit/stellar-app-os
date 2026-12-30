@@ -75,6 +75,8 @@ pub enum Error {
     SelfTransfer = 14,
     /// Trade price must be strictly positive.
     InvalidTradeAmount = 15,
+    /// A revoked receipt can no longer be transferred or traded.
+    ReceiptRevoked = 16,
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -382,6 +384,10 @@ impl SponsorReceiptContract {
             .get(&DataKey::Receipt(receipt_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::ReceiptNotFound));
 
+        if Self::receipt_is_revoked(&env, receipt_id) {
+            panic_with_error!(&env, Error::ReceiptRevoked);
+        }
+
         if receipt.sponsor != from {
             panic_with_error!(&env, Error::NotOwner);
         }
@@ -426,6 +432,10 @@ impl SponsorReceiptContract {
             .persistent()
             .get(&DataKey::Receipt(receipt_id))
             .unwrap_or_else(|| panic_with_error!(&env, Error::ReceiptNotFound));
+
+        if Self::receipt_is_revoked(&env, receipt_id) {
+            panic_with_error!(&env, Error::ReceiptRevoked);
+        }
 
         if receipt.sponsor != seller {
             panic_with_error!(&env, Error::NotOwner);

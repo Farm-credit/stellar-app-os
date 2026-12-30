@@ -298,3 +298,84 @@ fn cancellation_is_restricted_to_requester_or_admin() {
     fx.client.cancel(&fx.admin, &request_id);
     assert_eq!(fx.client.get_request(&request_id).state, RequestState::Cancelled);
 }
+
+#[test]
+fn single_signer_policy_finalises_on_propose() {
+    let fx = SealFixture::new(1, 0);
+    let evidence = fx.hash(0x12);
+    let tampered = fx.hash(0x13);
+
+    let request_id = fx.client.propose(&fx.signers[0], &evidence);
+    let snapshot = fx.client.get_request(&request_id);
+    assert_eq!(snapshot.state, RequestState::Finalised);
+    assert_eq!(snapshot.approval_count, 1);
+    assert_eq!(snapshot.threshold, 1);
+    assert_eq!(fx.client.open_request_count(), 0);
+    assert!(fx.client.has_approved(&request_id, &fx.signers[0]));
+
+    assert!(fx.client.verify_seal(&request_id, &evidence));
+    assert!(!fx.client.verify_seal(&request_id, &tampered));
+    assert_eq!(
+        fx.client
+            .try_approve(&fx.signers[1], &request_id)
+            .unwrap_err(),
+        expected_error(HarvestaError::RequestNotOpen)
+    );
+    assert_eq!(
+        fx.client
+            .try_cancel(&fx.signers[0], &request_id)
+            .unwrap_err(),
+        expected_error(HarvestaError::CannotCancelFinalised)
+    );
+}
+
+#[test]
+fn revoking_signer_invalidates_only_their_approvals_across_open_requests() {
+    let fx = SealFixture::new(3, 0);
+    let first_evidence = fx.hash(0x31);
+    let second_evidence = fx.hash(0x32);
+
+    // Request 1: s0 proposed, s1 approved (2 of 3).
+    let first_id = fx.client.propose(&fx.signers[0], &first_evidence);
+    fx.client.approve(&fx.signers[1], &first_id);
+    // Request 2: s1 proposed, s2 approved (2 of 3).
+    let second_id = fx.client.propose(&fx.signers[1], &second_evidence);
+    fx.client.approve(&fx.signers[2], &second_id);
+    assert_eq!(fx.client.open_request_count(), 2);
+
+    fx.client.revoke_signer(&fx.signers[1]);
+
+    assert!(fx.client.is_signer_revoked(&fx.signers[1]));
+    assert!(!fx.client.is_signer_revoked(&fx.signers[0]));
+    assert!(!fx.client.is_signer_revoked(&fx.signers[2]));
+
+    // s1's approval is removed from both open requests while other approvals
+    // and the open-request count remain intact.
+    let first = fx.client.get_request(&first_id);
+    assert_eq!(first.state, RequestState::Open);
+    assert_eq!(first.approval_count, 1);
+    assert!(fx.client.has_approved(&first_id, &fx.signers[0]));
+    assert!(!fx.client.has_approved(&first_id, &fx.signers[1]));
+    let second = fx.client.get_request(&second_id);
+    assert_eq!(second.state, RequestState::Open);
+    assert_eq!(second.approval_count, 1);
+    assert!(fx.client.has_approved(&second_id, &fx.signers[2]));
+    assert!(!fx.client.has_approved(&second_id, &fx.signers[1]));
+    assert!(!fx.client.verify_seal(&first_id, &first_evidence));
+    assert!(!fx.client.verify_seal(&second_id, &second_evidence));
+    assert_eq!(fx.client.open_request_count(), 2);
+
+    // Un-revoking allows s1 to approve again and complete both seals.
+    fx.client.unrevoke_signer(&fx.signers[1]);
+    assert!(!fx.client.is_signer_revoked(&fx.signers[1]));
+
+    fx.client.approve(&fx.signers[1], &first_id);
+    assert_eq!(fx.client.get_request(&first_id).state, RequestState::Open);
+    fx.client.approve(&fx.signers[2], &first_id);
+    assert!(fx.client.verify_seal(&first_id, &first_evidence));
+
+    fx.client.approve(&fx.signers[0], &second_id);
+    fx.client.approve(&fx.signers[1], &second_id);
+    assert!(fx.client.verify_seal(&second_id, &second_evidence));
+    assert_eq!(fx.client.open_request_count(), 0);
+}

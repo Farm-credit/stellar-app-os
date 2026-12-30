@@ -272,3 +272,83 @@ fn trade_settles_payment_token_and_verifies_new_owner() {
         Ok(Error::NotOwner.into())
     );
 }
+
+#[test]
+fn revoked_receipt_cannot_be_transferred_or_traded() {
+    let fx = ReceiptFixture::new();
+    let buyer = Address::generate(&fx.env);
+    let payment_token = fx
+        .env
+        .register_stellar_asset_contract_v2(fx.admin.clone())
+        .address();
+    token::StellarAssetClient::new(&fx.env, &payment_token).mint(&buyer, &1_000_i128);
+
+    let receipt_id = fx.mint(&fx.sponsor, 11);
+    let authentic_hash = fx.client.receipt_hash(&receipt_id);
+    fx.client.revoke_receipt(&receipt_id);
+
+    assert!(fx.client.is_revoked(&receipt_id));
+    assert!(!fx.client.verify_receipt(&receipt_id, &authentic_hash));
+
+    // Revoked receipts are terminal and cannot be moved by transfer.
+    assert_eq!(
+        fx.client
+            .try_transfer(&fx.sponsor, &buyer, &receipt_id)
+            .unwrap_err(),
+        Ok(Error::ReceiptRevoked.into())
+    );
+    assert_eq!(fx.client.owner_of(&receipt_id).unwrap(), fx.sponsor);
+    assert_eq!(fx.client.get_receipts_by_sponsor(&buyer).len(), 0);
+    assert_eq!(fx.client.receipt_for_tree(&buyer, &11), 0);
+
+    // Trading a revoked receipt must fail before any payment settles.
+    assert_eq!(
+        fx.client
+            .try_trade(&fx.sponsor, &buyer, &receipt_id, &payment_token, &250_i128)
+            .unwrap_err(),
+        Ok(Error::ReceiptRevoked.into())
+    );
+    assert_eq!(fx.client.owner_of(&receipt_id).unwrap(), fx.sponsor);
+    assert_eq!(token::Client::new(&fx.env, &payment_token).balance(&buyer), 1_000);
+    assert_eq!(token::Client::new(&fx.env, &payment_token).balance(&fx.sponsor), 0);
+    assert_eq!(fx.client.get_receipts_by_sponsor(&buyer).len(), 0);
+    assert!(!fx.client.verify_receipt(&receipt_id, &authentic_hash));
+}
+
+#[test]
+fn receipt_hashes_are_bound_to_their_receipt_ids() {
+    let fx = ReceiptFixture::new();
+    let first_id = fx.mint(&fx.sponsor, 1);
+    let second_id = fx.mint(&fx.sponsor, 2);
+
+    let first_hash = fx.client.receipt_hash(&first_id);
+    let second_hash = fx.client.receipt_hash(&second_id);
+    assert_ne!(first_hash, second_hash);
+
+    assert!(fx.client.verify_receipt(&first_id, &first_hash));
+    assert!(fx.client.verify_receipt(&second_id, &second_hash));
+    // A valid digest from one receipt cannot verify a different receipt.
+    assert!(!fx.client.verify_receipt(&first_id, &second_hash));
+    assert!(!fx.client.verify_receipt(&second_id, &first_hash));
+}
+
+#[test]
+fn revocation_status_is_scoped_to_the_target_receipt() {
+    let fx = ReceiptFixture::new();
+    let revoked_id = fx.mint(&fx.sponsor, 21);
+    let active_id = fx.mint(&fx.sponsor, 22);
+    let active_hash = fx.client.receipt_hash(&active_id);
+
+    fx.client.revoke_receipt(&revoked_id);
+
+    assert!(fx.client.is_revoked(&revoked_id));
+    assert!(!fx.client.is_revoked(&active_id));
+    assert!(!fx.client.verify_receipt(&revoked_id, &fx.client.receipt_hash(&revoked_id)));
+    assert!(fx.client.verify_receipt(&active_id, &active_hash));
+    assert_eq!(
+        fx.client.get_receipts_by_sponsor(&fx.sponsor),
+        vec![&fx.env, active_id]
+    );
+    assert_eq!(fx.client.receipt_for_tree(&fx.sponsor, &21), 0);
+    assert_eq!(fx.client.receipt_for_tree(&fx.sponsor, &22), active_id);
+}
